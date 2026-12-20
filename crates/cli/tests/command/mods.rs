@@ -60,6 +60,20 @@ fn mod_list_install_update_and_remove_parse() {
         })
     );
     assert_eq!(
+        action("mod enable main sodium"),
+        Action::Mod(ModAction::Enable {
+            instance: "main".to_owned(),
+            target: "sodium".to_owned(),
+        })
+    );
+    assert_eq!(
+        action("mod disable main sodium"),
+        Action::Mod(ModAction::Disable {
+            instance: "main".to_owned(),
+            target: "sodium".to_owned(),
+        })
+    );
+    assert_eq!(
         action("mod remove main sodium"),
         Action::Mod(ModAction::Remove {
             instance: "main".to_owned(),
@@ -103,4 +117,66 @@ fn mod_update_and_remove_suggest_installed_slugs() {
 
     let empty = Candidates::empty(Paths::new("/nowhere"));
     assert!(parse(&commands, &empty, "mod search").is_err());
+}
+
+#[test]
+fn mod_enable_and_disable_suggest_matching_state_mods() {
+    let dir = data_home_with_manifest("cli_mod_toggle_suggestions");
+    let paths = Paths::new(&dir);
+    let mods_dir = paths.instance_mods_dir("main");
+    let mods_json = paths.instance_mods_json("main");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("sodium.jar"), b"s").unwrap();
+    fs::write(mods_dir.join("lithium.jar.disabled"), b"l").unwrap();
+    fs::write(mods_dir.join("manual-on.jar"), b"a").unwrap();
+    fs::write(mods_dir.join("manual-off.jar.disabled"), b"b").unwrap();
+
+    let mut manifest = ModManifest::default();
+    manifest.upsert(InstalledMod {
+        project_id: "p1".to_owned(),
+        slug: "sodium".to_owned(),
+        title: "Sodium".to_owned(),
+        version_id: "v1".to_owned(),
+        version_number: "0.5.8".to_owned(),
+        filename: "sodium.jar".to_owned(),
+        sha1: "0000000000000000000000000000000000000001".to_owned(),
+        size: 1,
+        url: None,
+        sha512: None,
+        dependency: false,
+    });
+    manifest.upsert(InstalledMod {
+        project_id: "p2".to_owned(),
+        slug: "lithium".to_owned(),
+        title: "Lithium".to_owned(),
+        version_id: "v1".to_owned(),
+        version_number: "0.11.2".to_owned(),
+        filename: "lithium.jar".to_owned(),
+        sha1: "0000000000000000000000000000000000000002".to_owned(),
+        size: 1,
+        url: None,
+        sha512: None,
+        dependency: false,
+    });
+    manifest.save(&mods_json).unwrap();
+
+    let mut candidates = candidates();
+    candidates.paths = paths;
+    let commands = build();
+
+    let disable_texts: Vec<_> = commands
+        .suggest(&candidates, "mod disable main ", 17)
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    assert_eq!(disable_texts, vec!["manual-on.jar", "sodium"]);
+
+    let enable_texts: Vec<_> = commands
+        .suggest(&candidates, "mod enable main ", 16)
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    assert_eq!(enable_texts, vec!["lithium", "manual-off.jar"]);
 }

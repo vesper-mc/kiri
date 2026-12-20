@@ -127,6 +127,14 @@ pub enum ModAction {
         instance: String,
         project: Option<String>,
     },
+    Enable {
+        instance: String,
+        target: String,
+    },
+    Disable {
+        instance: String,
+        target: String,
+    },
     Remove {
         instance: String,
         project: String,

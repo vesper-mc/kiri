@@ -4,7 +4,10 @@ use anyhow::Result;
 use kiri_command::{Command, Many, Suggestion, Word};
 use kiri_core::registry::instance::InstanceRegistry;
 use kiri_mods::{
-    Error as ModError, client::ModrinthClient, manager::ModManager, manifest::ModManifest,
+    Error as ModError,
+    client::ModrinthClient,
+    manager::{ModManager, list_mods},
+    manifest::ModManifest,
 };
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -37,6 +40,8 @@ pub async fn execute(context: &Context, action: ModAction) -> Result<()> {
         ModAction::Update { instance, project } => {
             update(context, &instance, project.as_deref()).await
         }
+        ModAction::Enable { instance, target } => toggle(context, &instance, &target, true),
+        ModAction::Disable { instance, target } => toggle(context, &instance, &target, false),
         ModAction::Remove { instance, project } => remove(context, &instance, &project),
     }
 }
@@ -72,15 +77,10 @@ async fn search(context: &Context, query: &str) -> Result<()> {
 fn list(context: &Context, instance_name: &str) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
-    let (events, _receiver) = unbounded_channel();
-    let client = context.client()?;
-    let manager = ModManager::new(
-        client,
-        context.paths().instance_mods_dir(&instance.name),
-        context.paths().instance_mods_json(&instance.name),
-        &events,
-    );
-    let listed = manager.list()?;
+    let listed = list_mods(
+        &context.paths().instance_mods_dir(&instance.name),
+        &context.paths().instance_mods_json(&instance.name),
+    )?;
     let theme = context.theme().current();
     if listed.managed.is_empty() && listed.unmanaged.is_empty() {
         let style = Style::stdout(&theme);
@@ -91,17 +91,32 @@ fn list(context: &Context, instance_name: &str) -> Result<()> {
     let mut rows: Vec<Vec<String>> = listed
         .managed
         .into_iter()
-        .map(|entry| {
+        .map(|item| {
+            let entry = item.entry;
             let mut row = vec![entry.slug, entry.version_number, entry.filename];
+            let mut tags = Vec::new();
             if entry.dependency {
-                row.push("dependency".to_owned());
+                tags.push("dependency");
+            }
+
+            if !item.enabled {
+                tags.push("disabled");
+            }
+
+            if !tags.is_empty() {
+                row.push(tags.join(", "));
             }
 
             row
         })
         .collect();
-    for filename in listed.unmanaged {
-        rows.push(vec![filename, "unmanaged".to_owned()]);
+    for item in listed.unmanaged {
+        let mut row = vec![item.filename, "unmanaged".to_owned()];
+        if !item.enabled {
+            row.push("disabled".to_owned());
+        }
+
+        rows.push(row);
     }
 
     let rendered = format::table(&rows, &theme, io::stdout().is_terminal());
@@ -210,6 +225,47 @@ async fn update(context: &Context, instance_name: &str, project: Option<&str>) -
     Ok(())
 }
 
+fn toggle(context: &Context, instance_name: &str, target: &str, enabled: bool) -> Result<()> {
+    let instances = InstanceRegistry::load(context.paths())?;
+    let instance = find(&instances, instance_name)?;
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(
+        context.client()?,
+        context.paths().instance_mods_dir(&instance.name),
+        context.paths().instance_mods_json(&instance.name),
+        &events,
+    );
+    let outcome = if enabled {
+        manager.enable(target)?
+    } else {
+        manager.disable(target)?
+    };
+    let theme = context.theme().current();
+    let style = Style::stdout(&theme);
+    if !outcome.changed {
+        let status = if enabled {
+            "is already enabled"
+        } else {
+            "is already disabled"
+        };
+        println!("{} {}", style.accent(&outcome.name), style.muted(status));
+    } else if enabled {
+        println!(
+            "{} {}",
+            style.info("enabled mod"),
+            style.accent(&outcome.name),
+        );
+    } else {
+        println!(
+            "{} {}",
+            style.warning("disabled mod"),
+            style.accent(&outcome.name),
+        );
+    }
+
+    Ok(())
+}
+
 fn remove(context: &Context, instance_name: &str, project: &str) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
@@ -247,6 +303,31 @@ fn installed_mods() -> Words {
     })
 }
 
+fn toggleable_mods(only_enabled: bool) -> Words {
+    Words::new().suggests(move |ctx: Ctx| {
+        let instance = ctx.get::<String>("instance");
+        let mods_dir = ctx.source.paths.instance_mods_dir(instance);
+        let mods_json = ctx.source.paths.instance_mods_json(instance);
+        list_mods(&mods_dir, &mods_json)
+            .map(|listed| {
+                let managed = listed
+                    .managed
+                    .into_iter()
+                    .filter(|item| item.enabled == only_enabled)
+                    .map(|item| {
+                        Suggestion::described(&item.entry.slug, &item.entry.version_number)
+                    });
+                let unmanaged = listed
+                    .unmanaged
+                    .into_iter()
+                    .filter(|item| item.enabled == only_enabled)
+                    .map(|item| Suggestion::described(&item.filename, "unmanaged"));
+                managed.chain(unmanaged).collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
 fn truncate(text: &str, max_chars: usize) -> String {
     let single_line = text.replace(['\r', '\n'], " ");
     let mut chars = single_line.chars();
@@ -260,7 +341,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 pub(crate) fn command() -> Node {
     Command::literal("mod")
-        .help("Search, install, update, and remove Modrinth mods")
+        .help("Search, install, update, enable, disable, and remove mods")
         .then(
             Command::literal("search")
                 .help("Search mods on Modrinth")
@@ -335,6 +416,42 @@ pub(crate) fn command() -> Node {
                                     Ok(Action::Mod(ModAction::Update {
                                         instance: string(ctx, "instance"),
                                         project: Some(string(ctx, "mod")),
+                                    }))
+                                }),
+                        ),
+                ),
+        )
+        .then(
+            Command::literal("enable")
+                .help("Enable a disabled mod in an instance")
+                .then(
+                    Command::arg("instance", instance_names())
+                        .help("Instance name")
+                        .then(
+                            Command::arg("mod", toggleable_mods(false))
+                                .help("Mod slug, project id, or jar filename")
+                                .executes(|ctx| {
+                                    Ok(Action::Mod(ModAction::Enable {
+                                        instance: string(ctx, "instance"),
+                                        target: string(ctx, "mod"),
+                                    }))
+                                }),
+                        ),
+                ),
+        )
+        .then(
+            Command::literal("disable")
+                .help("Disable an enabled mod in an instance")
+                .then(
+                    Command::arg("instance", instance_names())
+                        .help("Instance name")
+                        .then(
+                            Command::arg("mod", toggleable_mods(true))
+                                .help("Mod slug, project id, or jar filename")
+                                .executes(|ctx| {
+                                    Ok(Action::Mod(ModAction::Disable {
+                                        instance: string(ctx, "instance"),
+                                        target: string(ctx, "mod"),
                                     }))
                                 }),
                         ),

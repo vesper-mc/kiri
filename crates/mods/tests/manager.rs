@@ -1,12 +1,16 @@
 mod common;
 
 use std::{
-    fs,
+    fs, io,
     sync::{Arc, Mutex},
 };
 
 use kiri_meta::loader::LoaderKind;
-use kiri_mods::{Error, manager::ModManager, manifest::ModManifest};
+use kiri_mods::{
+    Error,
+    manager::{ModManager, UnmanagedMod},
+    manifest::{InstalledMod, ModManifest},
+};
 use tokio::sync::mpsc::unbounded_channel;
 
 fn version_entry(
@@ -290,7 +294,14 @@ async fn list_update_and_remove_manage_jars_and_manifest() {
 
     let listed = manager.list().unwrap();
     assert_eq!(listed.managed.len(), 2);
-    assert_eq!(listed.unmanaged, vec!["manual.jar"]);
+    assert!(listed.managed.iter().all(|item| item.enabled));
+    assert_eq!(
+        listed.unmanaged,
+        vec![UnmanagedMod {
+            filename: "manual.jar".to_owned(),
+            enabled: true,
+        }]
+    );
 
     *latest_version.lock().unwrap() = 2;
     let update = manager
@@ -318,4 +329,185 @@ async fn list_update_and_remove_manage_jars_and_manifest() {
     let removed_sodium = manager.remove("sodium").unwrap();
     assert_eq!(removed_sodium.filename, "sodium-2.0.0.jar");
     assert!(!mods_dir.join("sodium-2.0.0.jar").exists());
+}
+
+fn sample_installed_mod(project_id: &str, slug: &str, filename: &str) -> InstalledMod {
+    InstalledMod {
+        project_id: project_id.to_owned(),
+        slug: slug.to_owned(),
+        title: slug.to_owned(),
+        version_id: "v1".to_owned(),
+        version_number: "1.0.0".to_owned(),
+        filename: filename.to_owned(),
+        sha1: "0000000000000000000000000000000000000001".to_owned(),
+        size: 3,
+        url: None,
+        sha512: None,
+        dependency: false,
+    }
+}
+
+#[test]
+fn enable_and_disable_toggle_managed_and_unmanaged_mods() {
+    let dir = common::fresh_dir("mods_enable_disable");
+    let mods_dir = dir.join("mods");
+    let manifest_path = dir.join("mods.json");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("sodium-1.0.0.jar"), b"sod").unwrap();
+    fs::write(mods_dir.join("manual.jar"), b"man").unwrap();
+
+    let mut manifest = ModManifest::default();
+    manifest.upsert(sample_installed_mod("p-sod", "sodium", "sodium-1.0.0.jar"));
+    manifest.save(&manifest_path).unwrap();
+
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events);
+
+    let disabled = manager.disable("sodium").unwrap();
+    assert_eq!(disabled.name, "sodium");
+    assert!(!disabled.enabled);
+    assert!(disabled.changed);
+    assert!(!mods_dir.join("sodium-1.0.0.jar").exists());
+    assert!(mods_dir.join("sodium-1.0.0.jar.disabled").is_file());
+
+    let repeat_disable = manager.disable("p-sod").unwrap();
+    assert!(!repeat_disable.changed);
+    assert!(!repeat_disable.enabled);
+
+    let unmanaged_disabled = manager.disable("manual.jar").unwrap();
+    assert_eq!(unmanaged_disabled.name, "manual.jar");
+    assert!(unmanaged_disabled.changed);
+    assert!(mods_dir.join("manual.jar.disabled").is_file());
+
+    let listed = manager.list().unwrap();
+    assert_eq!(listed.managed.len(), 1);
+    assert!(!listed.managed[0].enabled);
+    assert_eq!(
+        listed.unmanaged,
+        vec![UnmanagedMod {
+            filename: "manual.jar".to_owned(),
+            enabled: false,
+        }]
+    );
+
+    let enabled = manager.enable("p-sod").unwrap();
+    assert!(enabled.enabled);
+    assert!(enabled.changed);
+    assert!(mods_dir.join("sodium-1.0.0.jar").is_file());
+
+    let repeat_enable = manager.enable("sodium").unwrap();
+    assert!(!repeat_enable.changed);
+    assert!(repeat_enable.enabled);
+
+    let unmanaged_enabled = manager.enable("manual.jar.disabled").unwrap();
+    assert_eq!(unmanaged_enabled.filename, "manual.jar");
+    assert!(unmanaged_enabled.changed);
+    assert!(mods_dir.join("manual.jar").is_file());
+}
+
+#[test]
+fn remove_deletes_disabled_managed_jar() {
+    let dir = common::fresh_dir("mods_remove_disabled");
+    let mods_dir = dir.join("mods");
+    let manifest_path = dir.join("mods.json");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("sodium-1.0.0.jar.disabled"), b"sod").unwrap();
+
+    let mut manifest = ModManifest::default();
+    manifest.upsert(sample_installed_mod("p-sod", "sodium", "sodium-1.0.0.jar"));
+    manifest.save(&manifest_path).unwrap();
+
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events);
+
+    let removed = manager.remove("sodium").unwrap();
+    assert_eq!(removed.slug, "sodium");
+    assert!(!mods_dir.join("sodium-1.0.0.jar.disabled").exists());
+}
+
+#[tokio::test]
+async fn update_preserves_disabled_state_and_removes_old_disabled_jar() {
+    let dir = common::fresh_dir("mods_update_disabled");
+    let mods_dir = dir.join("mods");
+    let manifest_path = dir.join("mods.json");
+    let jar_v2 = b"sodium-v2";
+    let base_url = Arc::new(Mutex::new(String::new()));
+
+    let server = {
+        let base_url = Arc::clone(&base_url);
+        common::Server::serve(move |path| {
+            let base = base_url.lock().unwrap().clone();
+            let path = path.split('?').next().unwrap_or(path);
+            match path {
+                "/project/p-sod/version" => {
+                    let body = format!(
+                        "[{}]",
+                        version_entry(
+                            "v2",
+                            "p-sod",
+                            "2.0.0",
+                            "sodium-2.0.0.jar",
+                            &format!("{base}/files/sodium-2.0.0.jar"),
+                            jar_v2,
+                            "[]",
+                        )
+                    );
+                    (200, body.into_bytes())
+                }
+                "/files/sodium-2.0.0.jar" => (200, jar_v2.to_vec()),
+                _ => (404, b"missing".to_vec()),
+            }
+        })
+        .await
+    };
+    *base_url.lock().unwrap() = server.url.clone();
+
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("sodium-1.0.0.jar.disabled"), b"sodium-v1").unwrap();
+    let mut manifest = ModManifest::default();
+    manifest.upsert(sample_installed_mod("p-sod", "sodium", "sodium-1.0.0.jar"));
+    manifest.save(&manifest_path).unwrap();
+
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager =
+        ModManager::new(&http, mods_dir.clone(), manifest_path, &events).with_base_url(&server.url);
+
+    let outcome = manager
+        .update(Some("sodium"), "1.20.1", LoaderKind::Fabric)
+        .await
+        .unwrap();
+    assert_eq!(outcome.updated.len(), 1);
+    assert!(!mods_dir.join("sodium-1.0.0.jar.disabled").exists());
+    assert!(!mods_dir.join("sodium-2.0.0.jar").exists());
+    assert!(mods_dir.join("sodium-2.0.0.jar.disabled").is_file());
+    assert!(!manager.list().unwrap().managed[0].enabled);
+}
+
+#[test]
+fn enable_and_disable_report_not_found_unsafe_and_conflict() {
+    let dir = common::fresh_dir("mods_toggle_errors");
+    let mods_dir = dir.join("mods");
+    let manifest_path = dir.join("mods.json");
+    fs::create_dir_all(&mods_dir).unwrap();
+
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events);
+
+    let missing = manager.disable("unknown").unwrap_err();
+    assert!(matches!(missing, Error::NotFound { .. }));
+
+    let unsafe_path = manager.disable("../evil.jar").unwrap_err();
+    assert!(matches!(unsafe_path, Error::UnsafePath(_)));
+
+    fs::write(mods_dir.join("dup.jar"), b"enabled").unwrap();
+    fs::write(mods_dir.join("dup.jar.disabled"), b"disabled").unwrap();
+    let conflict = manager.enable("dup.jar").unwrap_err();
+    assert!(matches!(
+        conflict,
+        Error::Io { source, .. } if source.kind() == io::ErrorKind::AlreadyExists
+    ));
 }

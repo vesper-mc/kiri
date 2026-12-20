@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     collections::{HashSet, VecDeque},
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use kiri_meta::{
@@ -21,10 +21,32 @@ use crate::{
     manifest::{InstalledMod, ModManifest},
 };
 
+const DISABLED_SUFFIX: &str = ".disabled";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedMod {
+    pub entry: InstalledMod,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmanagedMod {
+    pub filename: String,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModList {
-    pub managed: Vec<InstalledMod>,
-    pub unmanaged: Vec<String>,
+    pub managed: Vec<ManagedMod>,
+    pub unmanaged: Vec<UnmanagedMod>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModToggle {
+    pub name: String,
+    pub filename: String,
+    pub enabled: bool,
+    pub changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +71,58 @@ pub struct UpdateOutcome {
 struct PlannedInstall {
     entry: InstalledMod,
     url: String,
+    preserve_disabled: bool,
+}
+
+pub fn list_mods(mods_dir: &Path, manifest_path: &Path) -> Result<ModList> {
+    let manifest = ModManifest::load(manifest_path)?;
+    let mut managed = Vec::new();
+    let mut managed_files = HashSet::new();
+    for entry in manifest.entries().iter().cloned() {
+        let enabled = !is_disabled(mods_dir, &entry.filename);
+        managed_files.insert(disabled_filename(&entry.filename));
+        managed_files.insert(entry.filename.clone());
+        managed.push(ManagedMod { entry, enabled });
+    }
+
+    let mut unmanaged = Vec::new();
+    match fs::read_dir(mods_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|source| Error::io(mods_dir, source))?;
+                let name = entry.file_name();
+                let Some(filename) = name.to_str() else {
+                    continue;
+                };
+                if managed_files.contains(filename) {
+                    continue;
+                }
+
+                if filename.ends_with(".jar") {
+                    unmanaged.push(UnmanagedMod {
+                        filename: filename.to_owned(),
+                        enabled: true,
+                    });
+                } else if let Some(base) = filename.strip_suffix(DISABLED_SUFFIX)
+                    && base.ends_with(".jar")
+                {
+                    unmanaged.push(UnmanagedMod {
+                        filename: base.to_owned(),
+                        enabled: false,
+                    });
+                }
+            }
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(Error::io(mods_dir, source)),
+    }
+
+    unmanaged.sort_by(|left, right| {
+        left.filename
+            .cmp(&right.filename)
+            .then_with(|| right.enabled.cmp(&left.enabled))
+    });
+    Ok(ModList { managed, unmanaged })
 }
 
 pub struct ModManager<'a> {
@@ -81,32 +155,116 @@ impl<'a> ModManager<'a> {
     }
 
     pub fn list(&self) -> Result<ModList> {
+        list_mods(&self.mods_dir, &self.manifest_path)
+    }
+
+    pub fn enable(&self, target: &str) -> Result<ModToggle> {
+        self.set_enabled(target, true)
+    }
+
+    pub fn disable(&self, target: &str) -> Result<ModToggle> {
+        self.set_enabled(target, false)
+    }
+
+    fn set_enabled(&self, target: &str, enabled: bool) -> Result<ModToggle> {
         let manifest = ModManifest::load(&self.manifest_path)?;
-        let managed: Vec<InstalledMod> = manifest.entries().iter().cloned().collect();
-        let managed_files: HashSet<&str> = managed
-            .iter()
-            .map(|entry| entry.filename.as_str())
-            .collect();
-        let mut unmanaged = Vec::new();
-        match fs::read_dir(&self.mods_dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|source| Error::io(&self.mods_dir, source))?;
-                    let name = entry.file_name();
-                    let Some(filename) = name.to_str() else {
-                        continue;
-                    };
-                    if filename.ends_with(".jar") && !managed_files.contains(filename) {
-                        unmanaged.push(filename.to_owned());
-                    }
+        let stripped = target.strip_suffix(DISABLED_SUFFIX).unwrap_or(target);
+        let managed_match = manifest
+            .get(target)
+            .or_else(|| manifest.get_by_project_id(target))
+            .or_else(|| {
+                manifest
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.filename.eq_ignore_ascii_case(stripped))
+            });
+        let (name, filename, is_managed) = match managed_match {
+            Some(entry) => (
+                entry.slug.clone(),
+                kiri_fs::safe_segment(&entry.filename)?.to_owned(),
+                true,
+            ),
+            None => {
+                kiri_fs::safe_segment(stripped)?;
+                if !stripped.ends_with(".jar") {
+                    return Err(Error::NotFound {
+                        what: "mod",
+                        name: target.to_owned(),
+                    });
                 }
+
+                (stripped.to_owned(), stripped.to_owned(), false)
             }
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(Error::io(&self.mods_dir, source)),
+        };
+
+        let enabled_path = self.mods_dir.join(&filename);
+        let disabled_path = self.mods_dir.join(disabled_filename(&filename));
+        let enabled_exists = enabled_path.is_file();
+        let disabled_exists = disabled_path.is_file();
+        if enabled_exists && disabled_exists {
+            let conflict_path = if enabled {
+                &enabled_path
+            } else {
+                &disabled_path
+            };
+            return Err(Error::io(
+                conflict_path,
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "both enabled and disabled mod files exist",
+                ),
+            ));
         }
 
-        unmanaged.sort();
-        Ok(ModList { managed, unmanaged })
+        if !enabled_exists && !disabled_exists {
+            let (what, missing_name) = if is_managed {
+                ("mod file", filename)
+            } else {
+                ("mod", target.to_owned())
+            };
+            return Err(Error::NotFound {
+                what,
+                name: missing_name,
+            });
+        }
+
+        if enabled {
+            if enabled_exists {
+                return Ok(ModToggle {
+                    name,
+                    filename,
+                    enabled: true,
+                    changed: false,
+                });
+            }
+
+            fs::rename(&disabled_path, &enabled_path)
+                .map_err(|source| Error::io(&disabled_path, source))?;
+            Ok(ModToggle {
+                name,
+                filename,
+                enabled: true,
+                changed: true,
+            })
+        } else {
+            if disabled_exists {
+                return Ok(ModToggle {
+                    name,
+                    filename,
+                    enabled: false,
+                    changed: false,
+                });
+            }
+
+            fs::rename(&enabled_path, &disabled_path)
+                .map_err(|source| Error::io(&enabled_path, source))?;
+            Ok(ModToggle {
+                name,
+                filename,
+                enabled: false,
+                changed: true,
+            })
+        }
     }
 
     pub async fn install(
@@ -151,6 +309,7 @@ impl<'a> ModManager<'a> {
         planned.push(PlannedInstall {
             entry: root_entry,
             url: root_file.url.clone(),
+            preserve_disabled: false,
         });
 
         self.resolve_dependencies(
@@ -238,6 +397,7 @@ impl<'a> ModManager<'a> {
                     .filter(|dependency| dependency.dependency_type == DependencyType::Required)
                     .cloned(),
             );
+            let preserve_disabled = is_disabled(&self.mods_dir, &current.filename);
             planned.push(PlannedInstall {
                 entry: InstalledMod {
                     project_id: current.project_id,
@@ -253,6 +413,7 @@ impl<'a> ModManager<'a> {
                     dependency: current.dependency,
                 },
                 url: file.url.clone(),
+                preserve_disabled,
             });
         }
 
@@ -290,14 +451,9 @@ impl<'a> ModManager<'a> {
             what: "mod",
             name: slug_or_id.to_owned(),
         })?;
-        let file = self
-            .mods_dir
-            .join(kiri_fs::safe_segment(&removed.filename)?);
-        match fs::remove_file(&file) {
-            Ok(()) => {}
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(Error::io(&file, source)),
-        }
+        let filename = kiri_fs::safe_segment(&removed.filename)?;
+        remove_if_present(&self.mods_dir.join(filename))?;
+        remove_if_present(&self.mods_dir.join(disabled_filename(filename)))?;
 
         manifest.save(&self.manifest_path)?;
         Ok(removed)
@@ -369,6 +525,7 @@ impl<'a> ModManager<'a> {
             planned.push(PlannedInstall {
                 entry,
                 url: file.url.clone(),
+                preserve_disabled: false,
             });
         }
 
@@ -396,18 +553,27 @@ impl<'a> ModManager<'a> {
     ) -> Result<Vec<InstalledMod>> {
         let mut installed = Vec::with_capacity(planned.len());
         for item in planned {
-            let new_filename = item.entry.filename.clone();
-            if let Some(previous) = manifest.upsert(item.entry.clone())
-                && previous.filename != new_filename
-            {
-                let old_file = self
-                    .mods_dir
-                    .join(kiri_fs::safe_segment(&previous.filename)?);
-                match fs::remove_file(&old_file) {
-                    Ok(()) => {}
-                    Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-                    Err(source) => {
-                        tracing::warn!(path = %old_file.display(), %source, "could not remove replaced mod jar");
+            let new_filename = kiri_fs::safe_segment(&item.entry.filename)?.to_owned();
+            if item.preserve_disabled {
+                let enabled_path = self.mods_dir.join(&new_filename);
+                let disabled_path = self.mods_dir.join(disabled_filename(&new_filename));
+                fs::rename(&enabled_path, &disabled_path)
+                    .map_err(|source| Error::io(&enabled_path, source))?;
+            }
+
+            if let Some(previous) = manifest.upsert(item.entry.clone()) {
+                let prev_filename = kiri_fs::safe_segment(&previous.filename)?;
+                if prev_filename != new_filename {
+                    let old_file = self.mods_dir.join(prev_filename);
+                    if let Err(error) = remove_if_present(&old_file) {
+                        tracing::warn!(path = %old_file.display(), %error, "could not remove replaced mod jar");
+                    }
+                }
+
+                if prev_filename != new_filename || !item.preserve_disabled {
+                    let old_disabled = self.mods_dir.join(disabled_filename(prev_filename));
+                    if let Err(error) = remove_if_present(&old_disabled) {
+                        tracing::warn!(path = %old_disabled.display(), %error, "could not remove replaced disabled mod jar");
                     }
                 }
             }
@@ -417,6 +583,22 @@ impl<'a> ModManager<'a> {
 
         manifest.save(&self.manifest_path)?;
         Ok(installed)
+    }
+}
+
+fn disabled_filename(filename: &str) -> String {
+    format!("{filename}{DISABLED_SUFFIX}")
+}
+
+fn is_disabled(mods_dir: &Path, filename: &str) -> bool {
+    mods_dir.join(disabled_filename(filename)).is_file() && !mods_dir.join(filename).is_file()
+}
+
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::io(path, source)),
     }
 }
 

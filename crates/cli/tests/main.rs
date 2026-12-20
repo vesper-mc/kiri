@@ -552,3 +552,65 @@ fn corrupt_config_fails_fast_and_names_config_file() {
         stderr(&output)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mod_disable_list_and_enable_toggle_jars_in_place() {
+    let data_home = data_home_with_installable_version("cli-mod-toggle");
+    let add = kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
+    assert!(add.status.success(), "{}", stderr(&add));
+
+    let instance_dir = data_home.join("kiri/instances/main");
+    let mods_dir = instance_dir.join(".minecraft/mods");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("sodium-0.5.8.jar"), b"sodium").unwrap();
+    fs::write(mods_dir.join("manual.jar"), b"manual").unwrap();
+    fs::write(
+        instance_dir.join("mods.json"),
+        r#"[{"projectId":"p1","slug":"sodium","title":"Sodium","versionId":"v1","versionNumber":"0.5.8","filename":"sodium-0.5.8.jar","sha1":"0000000000000000000000000000000000000001","size":6,"dependency":false}]"#,
+    )
+    .unwrap();
+
+    let disable_managed = kiri_in(&data_home, &["mod", "disable", "main", "sodium"]);
+    assert!(
+        disable_managed.status.success(),
+        "{}",
+        stderr(&disable_managed)
+    );
+    assert!(stdout(&disable_managed).contains("disabled mod sodium"));
+    assert!(mods_dir.join("sodium-0.5.8.jar.disabled").is_file());
+
+    let disable_unmanaged = kiri_in(&data_home, &["mod", "disable", "main", "manual.jar"]);
+    assert!(
+        disable_unmanaged.status.success(),
+        "{}",
+        stderr(&disable_unmanaged)
+    );
+    assert!(mods_dir.join("manual.jar.disabled").is_file());
+
+    let listed = kiri_in(&data_home, &["mod", "list", "main"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let listing = stdout(&listed);
+    assert!(
+        listing.contains("sodium") && listing.contains("disabled"),
+        "{listing}"
+    );
+    assert!(
+        listing.contains("manual.jar") && listing.contains("unmanaged"),
+        "{listing}"
+    );
+
+    let enable_managed = kiri_in(&data_home, &["mod", "enable", "main", "sodium"]);
+    assert!(
+        enable_managed.status.success(),
+        "{}",
+        stderr(&enable_managed)
+    );
+    assert!(stdout(&enable_managed).contains("enabled mod sodium"));
+    assert!(mods_dir.join("sodium-0.5.8.jar").is_file());
+    assert!(!mods_dir.join("sodium-0.5.8.jar.disabled").exists());
+
+    let enable_again = kiri_in(&data_home, &["mod", "enable", "main", "sodium"]);
+    assert!(enable_again.status.success(), "{}", stderr(&enable_again));
+    assert!(stdout(&enable_again).contains("already enabled"));
+}
