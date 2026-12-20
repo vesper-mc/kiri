@@ -36,7 +36,24 @@ impl<'a> ModrinthClient<'a> {
         loader: Option<LoaderKind>,
         limit: u32,
     ) -> Result<SearchResponse> {
-        let mut facets = vec![vec!["project_type:mod".to_owned()]];
+        self.search_projects(query, "mod", game_version, loader, limit)
+            .await
+    }
+
+    pub async fn search_modpacks(&self, query: &str, limit: u32) -> Result<SearchResponse> {
+        self.search_projects(query, "modpack", None, None, limit)
+            .await
+    }
+
+    async fn search_projects(
+        &self,
+        query: &str,
+        project_type: &str,
+        game_version: Option<&str>,
+        loader: Option<LoaderKind>,
+        limit: u32,
+    ) -> Result<SearchResponse> {
+        let mut facets = vec![vec![format!("project_type:{project_type}")]];
         if let Some(version) = game_version {
             facets.push(vec![format!("versions:{version}")]);
         }
@@ -111,6 +128,14 @@ impl<'a> ModrinthClient<'a> {
             .json()
             .await
             .map_err(|source| Error::http(&url, source))
+    }
+
+    pub async fn all_project_versions(&self, id_or_slug: &str) -> Result<Vec<ProjectVersion>> {
+        let url = format!(
+            "{}/project/{id_or_slug}/version",
+            self.base_url.trim_end_matches('/')
+        );
+        self.get_json(&url, "modpack", id_or_slug).await
     }
 
     pub async fn version(&self, version_id: &str) -> Result<ProjectVersion> {

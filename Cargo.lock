@@ -704,18 +704,21 @@ dependencies = [
 name = "kiri-mods"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "hex",
  "kiri-fs",
  "kiri-meta",
  "kiri-net",
  "kiri-registry",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha1",
  "thiserror",
  "tokio",
  "tracing",
+ "zip",
 ]
 
 [[package]]

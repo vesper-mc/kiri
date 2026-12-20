@@ -12,6 +12,8 @@ fn sample_mod(project_id: &str, slug: &str, filename: &str) -> InstalledMod {
         filename: filename.to_owned(),
         sha1: "0000000000000000000000000000000000000001".to_owned(),
         size: 12,
+        url: None,
+        sha512: None,
         dependency: false,
     }
 }

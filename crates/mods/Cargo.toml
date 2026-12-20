@@ -15,14 +15,17 @@ kiri-fs.workspace = true
 kiri-meta.workspace = true
 kiri-net.workspace = true
 kiri-registry.workspace = true
+futures-util.workspace = true
+hex.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "test-util"] }
-sha1.workspace = true
-hex.workspace = true

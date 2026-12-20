@@ -16,6 +16,12 @@ pub enum Error {
     #[error("io error at {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
 
+    #[error("archive error at {}: {source}", path.display())]
+    Zip {
+        path: PathBuf,
+        source: zip::result::ZipError,
+    },
+
     #[error("request to {url} failed: {source}")]
     Http { url: String, source: reqwest::Error },
 
@@ -27,6 +33,15 @@ pub enum Error {
 
     #[error("{slug} is a {kind}, not a mod")]
     NotAMod { slug: String, kind: String },
+
+    #[error("{slug} is a {kind}, not a modpack")]
+    NotAModpack { slug: String, kind: String },
+
+    #[error("invalid modpack: {reason}")]
+    InvalidModpack { reason: String },
+
+    #[error("no downloadable version found for modpack {slug}")]
+    NoModpackVersion { slug: String },
 
     #[error("instance {instance} is vanilla and has no mod loader")]
     VanillaInstance { instance: String },
@@ -54,6 +69,12 @@ impl Error {
         Self::Http {
             url: url.into(),
             source,
+        }
+    }
+
+    pub fn invalid_modpack(reason: impl Into<String>) -> Self {
+        Self::InvalidModpack {
+            reason: reason.into(),
         }
     }
 }

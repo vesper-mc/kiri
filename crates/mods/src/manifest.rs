@@ -16,6 +16,10 @@ pub struct InstalledMod {
     pub filename: String,
     pub sha1: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha512: Option<String>,
     #[serde(default)]
     pub dependency: bool,
 }

@@ -19,6 +19,7 @@ pub enum Action {
     },
     Instance(InstanceAction),
     Mod(ModAction),
+    Modpack(ModpackAction),
     Account(AccountAction),
     Login(LoginAction),
     Theme(ThemeAction),
@@ -97,6 +98,25 @@ pub enum ModAction {
     Remove {
         instance: String,
         project: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModpackAction {
+    Import {
+        file: PathBuf,
+        name: Option<String>,
+    },
+    Export {
+        instance: String,
+        output: Option<PathBuf>,
+    },
+    Search {
+        query: String,
+    },
+    Install {
+        project: String,
+        name: Option<String>,
     },
 }
 

@@ -248,6 +248,8 @@ impl<'a> ModManager<'a> {
                     filename: file.filename.clone(),
                     sha1: file.hashes.sha1.clone(),
                     size: file.size,
+                    url: Some(file.url.clone()),
+                    sha512: file.hashes.sha512.clone(),
                     dependency: current.dependency,
                 },
                 url: file.url.clone(),
@@ -441,6 +443,8 @@ fn installed_entry(
         filename: file.filename.clone(),
         sha1: file.hashes.sha1.clone(),
         size: file.size,
+        url: Some(file.url.clone()),
+        sha512: file.hashes.sha512.clone(),
         dependency,
     })
 }

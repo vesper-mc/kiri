@@ -19,6 +19,8 @@ mod loader_tag;
 #[cfg(target_os = "linux")]
 #[path = "command/login.rs"]
 mod login;
+#[path = "command/modpack.rs"]
+mod modpack;
 #[path = "command/mods.rs"]
 mod mods;
 #[path = "command/path_complete.rs"]

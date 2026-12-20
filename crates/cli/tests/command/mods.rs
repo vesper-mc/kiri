@@ -84,6 +84,8 @@ fn mod_update_and_remove_suggest_installed_slugs() {
         filename: "sodium.jar".to_owned(),
         sha1: "0000000000000000000000000000000000000001".to_owned(),
         size: 10,
+        url: None,
+        sha512: None,
         dependency: false,
     });
     manifest.save(&mods_json).unwrap();
