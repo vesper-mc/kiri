@@ -711,4 +711,74 @@ mod unix {
         );
         assert!(!command.arguments.contains(&"--port".to_owned()));
     }
+
+    #[test]
+    fn single_word_wrapper_prepends_java_executable_before_arguments() {
+        let version = fixture("1.20.1");
+        let base = build(&version, &steve(), &LINUX);
+        let wrapped_instance = Instance {
+            wrapper_command: vec!["gamemoderun".to_owned()],
+            ..steve()
+        };
+
+        let wrapped = build(&version, &wrapped_instance, &LINUX);
+
+        assert_eq!(wrapped.executable, std::path::Path::new("gamemoderun"));
+        assert_eq!(wrapped.arguments[0], base.executable.to_string_lossy());
+        assert_eq!(&wrapped.arguments[1..], base.arguments.as_slice());
+        assert_eq!(wrapped.working_directory, base.working_directory);
+    }
+
+    #[test]
+    fn multi_word_wrapper_keeps_wrapper_arguments_before_java() {
+        let version = fixture("1.20.1");
+        let base = build(&version, &steve(), &LINUX);
+        let wrapped_instance = Instance {
+            wrapper_command: vec![
+                "gamescope".to_owned(),
+                "-W".to_owned(),
+                "1920".to_owned(),
+                "-H".to_owned(),
+                "1080".to_owned(),
+                "--".to_owned(),
+            ],
+            ..steve()
+        };
+
+        let wrapped = build(&version, &wrapped_instance, &LINUX);
+
+        assert_eq!(wrapped.executable, std::path::Path::new("gamescope"));
+        assert_eq!(
+            &wrapped.arguments[..6],
+            [
+                "-W",
+                "1920",
+                "-H",
+                "1080",
+                "--",
+                &base.executable.to_string_lossy()
+            ]
+        );
+        assert_eq!(&wrapped.arguments[6..], base.arguments.as_slice());
+    }
+
+    #[test]
+    fn wrapper_and_env_are_passed_through_without_placeholder_expansion() {
+        let version = fixture("1.20.1");
+        let env = std::collections::BTreeMap::from([
+            ("DRI_PRIME".to_owned(), "1".to_owned()),
+            ("RAW".to_owned(), "${auth_player_name}".to_owned()),
+        ]);
+        let instance = Instance {
+            wrapper_command: vec!["env-wrapper".to_owned(), "${version_name}".to_owned()],
+            env: env.clone(),
+            ..steve()
+        };
+
+        let command = build(&version, &instance, &LINUX);
+
+        assert_eq!(command.executable, std::path::Path::new("env-wrapper"));
+        assert_eq!(command.arguments[0], "${version_name}");
+        assert_eq!(command.env, env);
+    }
 }

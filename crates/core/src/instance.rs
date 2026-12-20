@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use kiri_meta::loader::Loader;
 use kiri_registry::nameable::Nameable;
@@ -41,6 +41,10 @@ pub struct Instance {
     pub quick_play: Option<QuickPlay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_play_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapper_command: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 impl Nameable for Instance {

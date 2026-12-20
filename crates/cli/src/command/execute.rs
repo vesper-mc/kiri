@@ -35,7 +35,7 @@ use crate::{
     theme::{Style, Theme},
     ui::format,
     ui::game_log::GameLogFormatter,
-    ui::render::{render, render_redacted},
+    ui::render::{render_redacted, render_styled},
 };
 
 /// Returns the game's exit code for launch/run, else 0.
@@ -214,24 +214,10 @@ async fn launch(
     }
 
     if dry_run {
-        let rendered = render(&command);
-        let style = Style::stdout(&theme);
-        if style.is_colored() {
-            let split_at = if rendered.starts_with('\'') {
-                find_closing_quote(&rendered)
-            } else {
-                rendered.find(' ')
-            };
-            if let Some(index) = split_at {
-                let (executable, arguments) = rendered.split_at(index);
-                println!("{}{}", style.accent(executable), style.text(arguments));
-            } else {
-                println!("{}", style.accent(&rendered));
-            }
-        } else {
-            println!("{rendered}");
-        }
-
+        println!(
+            "{}",
+            render_styled(&command, &theme, io::stdout().is_terminal())
+        );
         return Ok(0);
     }
 
@@ -287,6 +273,7 @@ async fn run_game(
     let mut process = tokio::process::Command::new(&command.executable);
     process
         .args(&command.arguments)
+        .envs(&command.env)
         .current_dir(&command.working_directory)
         .kill_on_drop(true);
     if !color_stdout && !color_stderr {
@@ -327,20 +314,4 @@ async fn forward_stream<R: AsyncRead + Unpin, W: Write>(
         sink.write_all(formatted.as_bytes())?;
         sink.flush()?;
     }
-}
-
-fn find_closing_quote(rendered: &str) -> Option<usize> {
-    let mut bytes = rendered.as_bytes().iter().enumerate().skip(1);
-    while let Some((index, byte)) = bytes.next() {
-        if *byte == b'\'' {
-            if rendered[index + 1..].starts_with("\\''") {
-                let _ = bytes.by_ref().take(3).count();
-                continue;
-            }
-
-            return Some(index + 1);
-        }
-    }
-
-    None
 }

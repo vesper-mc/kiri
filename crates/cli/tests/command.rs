@@ -38,7 +38,7 @@ use std::fs;
 
 use kiri_cli::{
     command::action::{
-        AccountAction, Action, InstanceAction, InstanceAdd, InstanceSetting, KindFilter,
+        AccountAction, Action, EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, KindFilter,
         LoaderChoice, LoaderKindArg, LoginAction, RegistryAction, ThemeAction,
     },
     command::candidates::{AccountCandidate, Candidates},
@@ -379,6 +379,60 @@ fn instance_edit_sets_or_clears_memory_java_and_jvm_arguments() {
         action("instance edit main jvm-args default"),
         editing(InstanceSetting::JvmArgs(Vec::new()))
     );
+}
+
+#[test]
+fn instance_edit_sets_or_clears_wrapper_and_env() {
+    assert_eq!(
+        action("instance edit main wrapper gamemoderun mangohud"),
+        editing(InstanceSetting::Wrapper(vec![
+            "gamemoderun".to_owned(),
+            "mangohud".to_owned()
+        ]))
+    );
+    assert_eq!(
+        action("instance edit main wrapper default"),
+        editing(InstanceSetting::Wrapper(Vec::new()))
+    );
+    assert!(error("instance edit main wrapper \"\"").contains("wrapper command cannot be empty"));
+    assert_eq!(
+        action("instance edit main env DRI_PRIME=1 GREETING=\"hello world\" EMPTY="),
+        editing(InstanceSetting::Env(EnvEdit::Set(vec![
+            ("DRI_PRIME".to_owned(), "1".to_owned()),
+            ("GREETING".to_owned(), "hello world".to_owned()),
+            ("EMPTY".to_owned(), String::new()),
+        ])))
+    );
+    assert_eq!(
+        action("instance edit main env unset DRI_PRIME"),
+        editing(InstanceSetting::Env(EnvEdit::Remove(
+            "DRI_PRIME".to_owned()
+        )))
+    );
+    assert_eq!(
+        action("instance edit main env default"),
+        editing(InstanceSetting::Env(EnvEdit::Clear))
+    );
+    assert!(error("instance edit main env FOO").contains("expected KEY=VALUE"));
+    assert!(error("instance edit main env =1").contains("name cannot be empty"));
+}
+
+#[test]
+fn env_unset_suggests_the_instances_configured_env_keys() {
+    let mut candidates = candidates();
+    candidates.instances[0].env = std::collections::BTreeMap::from([
+        ("DRI_PRIME".to_owned(), "1".to_owned()),
+        ("MANGOHUD".to_owned(), "1".to_owned()),
+    ]);
+    let commands = build();
+
+    let completion = commands.suggest(&candidates, "instance edit main env unset ", 29);
+    let items: Vec<_> = completion
+        .items
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect();
+    assert_eq!(items, vec!["DRI_PRIME", "MANGOHUD"]);
 }
 
 #[test]

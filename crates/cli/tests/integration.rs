@@ -180,5 +180,64 @@ mod lifecycle {
             "{launcher_err}"
         );
         assert!(launcher_err.contains("launched play in "), "{launcher_err}");
+
+        let wrapper = data_home.join("fake-wrapper");
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\nprintf 'wrapper:%s\\n' \"$*\"\nprintf 'dri:%s\\n' \"$DRI_PRIME\"\nprintf 'greeting:%s\\n' \"$GREETING\"\n",
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        fs::set_permissions(&wrapper, permissions).unwrap();
+
+        let edit_wrapper = kiri_in(
+            &data_home,
+            &[
+                "instance",
+                "edit",
+                "play",
+                "wrapper",
+                wrapper.to_str().unwrap(),
+                "--",
+            ],
+        );
+        assert!(edit_wrapper.status.success(), "{}", stderr(&edit_wrapper));
+
+        let edit_env = kiri_in(
+            &data_home,
+            &[
+                "instance",
+                "edit",
+                "play",
+                "env",
+                "DRI_PRIME=1",
+                "GREETING=hello world",
+            ],
+        );
+        assert!(edit_env.status.success(), "{}", stderr(&edit_env));
+
+        let dry = kiri_in(&data_home, &["launch", "play", "--dry-run"]);
+        assert!(dry.status.success(), "{}", stderr(&dry));
+        let dry_out = stdout(&dry);
+        let expected_prefix = format!(
+            "DRI_PRIME=1 GREETING='hello world' {} -- {}",
+            wrapper.display(),
+            java.display()
+        );
+        assert!(dry_out.starts_with(&expected_prefix), "{dry_out}");
+
+        let wrapped = kiri_in(&data_home, &["launch", "play"]);
+        assert!(wrapped.status.success(), "{}", stderr(&wrapped));
+        let wrapped_out = stdout(&wrapped);
+        assert!(
+            wrapped_out.contains(&format!("wrapper:-- {} -Xmx1024M", java.display())),
+            "{wrapped_out}"
+        );
+        assert!(wrapped_out.contains("dri:1\n"), "{wrapped_out}");
+        assert!(
+            wrapped_out.contains("greeting:hello world\n"),
+            "{wrapped_out}"
+        );
     }
 }

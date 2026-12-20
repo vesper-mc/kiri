@@ -2,6 +2,8 @@ use std::borrow::Cow;
 
 use kiri_core::launch::LaunchCommand;
 
+use crate::theme::Theme;
+
 const REDACTED: &str = "<hidden>";
 
 pub fn render(command: &LaunchCommand) -> String {
@@ -10,14 +12,47 @@ pub fn render(command: &LaunchCommand) -> String {
 
 pub fn render_redacted(command: &LaunchCommand, secret: Option<&str>) -> String {
     let token = secret.filter(|token| !token.is_empty());
-    std::iter::once(command.executable.to_string_lossy())
-        .chain(command.arguments.iter().map(|argument| match token {
-            Some(token) if argument.contains(token) => {
-                Cow::Owned(argument.replace(token, REDACTED))
-            }
-            _ => Cow::from(argument),
-        }))
-        .map(quote)
+    command
+        .env
+        .iter()
+        .map(|(key, value)| Cow::Owned(format!("{key}={}", quote(redact(value, token)))))
+        .chain(std::iter::once(quote(command.executable.to_string_lossy())))
+        .chain(
+            command
+                .arguments
+                .iter()
+                .map(|argument| quote(redact(argument, token))),
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn redact<'a>(value: &'a str, token: Option<&str>) -> Cow<'a, str> {
+    match token {
+        Some(token) if value.contains(token) => Cow::Owned(value.replace(token, REDACTED)),
+        _ => Cow::Borrowed(value),
+    }
+}
+
+pub fn render_styled(command: &LaunchCommand, theme: &Theme, colored: bool) -> String {
+    if !colored {
+        return render(command);
+    }
+
+    let style = theme.style(true);
+    command
+        .env
+        .iter()
+        .map(|(key, value)| style.service(&format!("{key}={}", quote(Cow::Borrowed(value)))))
+        .chain(std::iter::once(
+            style.accent(&quote(command.executable.to_string_lossy())),
+        ))
+        .chain(
+            command
+                .arguments
+                .iter()
+                .map(|argument| style.text(&quote(Cow::Borrowed(argument)))),
+        )
         .collect::<Vec<_>>()
         .join(" ")
 }

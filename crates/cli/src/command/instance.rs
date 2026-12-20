@@ -17,7 +17,8 @@ use crate::{
     command::{
         Ctx, FilePath, Node,
         action::{
-            Action, InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice, RegistryAction,
+            Action, EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice,
+            RegistryAction,
         },
         game_versions,
         install::{install, install_loader, require_version},
@@ -111,8 +112,24 @@ pub fn settings_styled(instance: &Instance, theme: &Theme, colored: bool) -> Str
         Some(path) => style.text(&path.display().to_string()),
         None => style.muted("default"),
     };
+    let wrapper = if instance.wrapper_command.is_empty() {
+        style.muted("default")
+    } else {
+        style.text(&quote_argv(&instance.wrapper_command))
+    };
+    let env = if instance.env.is_empty() {
+        style.muted("default")
+    } else {
+        let formatted = instance
+            .env
+            .iter()
+            .map(|(key, value)| format!("{key}={}", kiri_command::quote(value)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        style.text(&formatted)
+    };
     format!(
-        "{}{}\n{}{}\n{}{loader_styled}\n{}{memory}\n{}{java}\n{}{jvm_args}\n{}{resolution}\n{}{demo}\n{}{quick_play}\n{}{quick_play_path}",
+        "{}{}\n{}{}\n{}{loader_styled}\n{}{memory}\n{}{java}\n{}{jvm_args}\n{}{resolution}\n{}{demo}\n{}{quick_play}\n{}{quick_play_path}\n{}{wrapper}\n{}{env}",
         style.prompt("name             "),
         style.accent(&instance.name),
         style.prompt("version          "),
@@ -125,6 +142,8 @@ pub fn settings_styled(instance: &Instance, theme: &Theme, colored: bool) -> Str
         style.prompt("demo             "),
         style.prompt("quick-play       "),
         style.prompt("quick-play-path  "),
+        style.prompt("wrapper          "),
+        style.prompt("env              "),
     )
 }
 
@@ -211,6 +230,28 @@ async fn edit(
         InstanceSetting::QuickPlayPath(quick_play_path) => {
             registry.update(&existing.name, |instance| {
                 instance.quick_play_path = quick_play_path;
+            })?;
+        }
+        InstanceSetting::Wrapper(wrapper_command) => {
+            registry.update(&existing.name, |instance| {
+                instance.wrapper_command = wrapper_command;
+            })?;
+        }
+        InstanceSetting::Env(EnvEdit::Set(entries)) => {
+            registry.update(&existing.name, |instance| {
+                for (key, value) in entries {
+                    instance.env.insert(key, value);
+                }
+            })?;
+        }
+        InstanceSetting::Env(EnvEdit::Remove(key)) => {
+            registry.update(&existing.name, |instance| {
+                instance.env.remove(&key);
+            })?;
+        }
+        InstanceSetting::Env(EnvEdit::Clear) => {
+            registry.update(&existing.name, |instance| {
+                instance.env.clear();
             })?;
         }
     }
@@ -664,6 +705,78 @@ fn edit_command() -> Node {
                                     ))
                                 }),
                         ),
+                )
+                .then(
+                    Command::literal("wrapper")
+                        .help("Wrapper command run before Java (e.g. gamemoderun)")
+                        .then(default_value(InstanceSetting::Wrapper(Vec::new())))
+                        .then(
+                            Command::arg("command", Many::new(Word::new()))
+                                .help("Wrapper executable and its arguments; replaces the current one")
+                                .executes(|ctx| {
+                                    let args = ctx.get::<Vec<String>>("command").clone();
+                                    if args.first().is_some_and(|first| first.trim().is_empty()) {
+                                        return Err("wrapper command cannot be empty".to_owned());
+                                    }
+                                    Ok(set(ctx, InstanceSetting::Wrapper(args)))
+                                }),
+                        ),
+                )
+                .then(env_node()),
+        )
+}
+
+fn env_node() -> Node {
+    let env_keys = Word::new().suggests(|ctx: Ctx| {
+        ctx.source
+            .instance(ctx.get::<String>("instance"))
+            .map(|instance| instance.env.keys().cloned().map(Suggestion::new).collect())
+            .unwrap_or_default()
+    });
+    Command::literal("env")
+        .help("Environment variables for the game process")
+        .then(default_value(InstanceSetting::Env(EnvEdit::Clear)))
+        .then(
+            Command::literal("unset")
+                .help("Remove an environment variable")
+                .then(
+                    Command::arg("key", env_keys)
+                        .help("Environment variable name")
+                        .executes(|ctx| {
+                            Ok(set(
+                                ctx,
+                                InstanceSetting::Env(EnvEdit::Remove(string(ctx, "key"))),
+                            ))
+                        }),
                 ),
         )
+        .then(
+            Command::arg("vars", Many::new(Word::new()))
+                .help("KEY=VALUE entries to set (merges with existing)")
+                .executes(|ctx| {
+                    let entries = ctx
+                        .get::<Vec<String>>("vars")
+                        .iter()
+                        .map(|raw| parse_env_entry(raw))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(set(ctx, InstanceSetting::Env(EnvEdit::Set(entries))))
+                }),
+        )
+}
+
+fn parse_env_entry(raw: &str) -> std::result::Result<(String, String), String> {
+    let Some((key, value)) = raw.split_once('=') else {
+        return Err(format!(
+            "invalid environment variable '{raw}': expected KEY=VALUE"
+        ));
+    };
+    if key.is_empty() {
+        return Err(format!(
+            "invalid environment variable '{raw}': name cannot be empty"
+        ));
+    }
+    if key.contains('\0') || value.contains('\0') {
+        return Err("environment variable cannot contain NUL".to_owned());
+    }
+    Ok((key.to_owned(), value.to_owned()))
 }

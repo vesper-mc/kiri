@@ -3,6 +3,7 @@ pub mod profile;
 pub mod template;
 
 use std::{
+    collections::BTreeMap,
     iter,
     path::{Path, PathBuf},
 };
@@ -49,6 +50,7 @@ pub struct LaunchCommand {
     pub executable: PathBuf,
     pub arguments: Vec<String>,
     pub working_directory: PathBuf,
+    pub env: BTreeMap<String, String>,
 }
 
 pub struct Launch<'a> {
@@ -79,7 +81,7 @@ impl Launch<'_> {
         let expand = |argument: &str| {
             template::substitute(argument, |key| find_placeholder(&placeholders, key))
         };
-        let arguments = self
+        let java_arguments: Vec<String> = self
             .instance
             .max_memory_mib
             .map(|mebibytes| format!("-Xmx{mebibytes}M"))
@@ -98,11 +100,23 @@ impl Launch<'_> {
             )
             .chain(self.legacy_feature_arguments(&effective))
             .collect();
+        let (executable, arguments) = match self.instance.wrapper_command.split_first() {
+            Some((wrapper, rest)) => (
+                PathBuf::from(wrapper),
+                rest.iter()
+                    .cloned()
+                    .chain(iter::once(text(self.java_executable)))
+                    .chain(java_arguments)
+                    .collect(),
+            ),
+            None => (self.java_executable.to_path_buf(), java_arguments),
+        };
 
         LaunchCommand {
-            executable: self.java_executable.to_path_buf(),
+            executable,
             arguments,
             working_directory: self.paths.instance_game_dir(&self.instance.name),
+            env: self.instance.env.clone(),
         }
     }
 

@@ -64,6 +64,13 @@ pub struct InstanceAdd {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnvEdit {
+    Set(Vec<(String, String)>),
+    Remove(String),
+    Clear,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstanceSetting {
     Version(String),
     Loader(LoaderChoice),
@@ -74,6 +81,8 @@ pub enum InstanceSetting {
     Demo(bool),
     QuickPlay(Option<QuickPlay>),
     QuickPlayPath(Option<PathBuf>),
+    Wrapper(Vec<String>),
+    Env(EnvEdit),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

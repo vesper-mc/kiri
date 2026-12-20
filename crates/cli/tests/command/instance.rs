@@ -1,6 +1,6 @@
 use crate::common::*;
 use kiri_cli::{
-    command::action::{InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice},
+    command::action::{EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice},
     command::instance::{add, execute, settings, settings_styled},
     context::Context,
     theme::palettes,
@@ -211,7 +211,7 @@ fn settings_show_defaults_for_what_is_unset() {
 
     assert_eq!(
         settings(&instance),
-        "name             main\nversion          1.20.1\nloader           vanilla\nmemory           default\njava             default\njvm-args         default\nresolution       auto\ndemo             off\nquick-play       default\nquick-play-path  default"
+        "name             main\nversion          1.20.1\nloader           vanilla\nmemory           default\njava             default\njvm-args         default\nresolution       auto\ndemo             off\nquick-play       default\nquick-play-path  default\nwrapper          default\nenv              default"
     );
 }
 
@@ -233,11 +233,16 @@ fn settings_show_what_is_set_with_arguments_quoted() {
             "MyWorld".to_owned(),
         )),
         quick_play_path: Some("/tmp/qp.json".into()),
+        wrapper_command: vec!["gamescope".to_owned(), "-f".to_owned(), "--".to_owned()],
+        env: std::collections::BTreeMap::from([
+            ("DRI_PRIME".to_owned(), "1".to_owned()),
+            ("GREETING".to_owned(), "hello world".to_owned()),
+        ]),
     };
 
     assert_eq!(
         settings(&instance),
-        "name             main\nversion          1.20.1\nloader           fabric 0.16.9\nmemory           2048 MiB\njava             /opt/java\njvm-args         '-Dgreeting=hello world' -Xss1m\nresolution       1280x720\ndemo             on\nquick-play       singleplayer MyWorld\nquick-play-path  /tmp/qp.json"
+        "name             main\nversion          1.20.1\nloader           fabric 0.16.9\nmemory           2048 MiB\njava             /opt/java\njvm-args         '-Dgreeting=hello world' -Xss1m\nresolution       1280x720\ndemo             on\nquick-play       singleplayer MyWorld\nquick-play-path  /tmp/qp.json\nwrapper          gamescope -f --\nenv              DRI_PRIME=1 GREETING='hello world'"
     );
 }
 
@@ -390,4 +395,78 @@ async fn duplicate_refuses_an_existing_target_name() {
     .unwrap_err();
 
     assert!(error.to_string().contains("instance already exists: main"));
+}
+
+#[tokio::test]
+async fn edit_persists_merges_removes_and_clears_wrapper_and_env() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-wrapper-env").await;
+
+    execute(
+        &context,
+        edit(
+            "main",
+            InstanceSetting::Wrapper(vec!["gamemoderun".to_owned(), "mangohud".to_owned()]),
+        ),
+    )
+    .await
+    .unwrap();
+    execute(
+        &context,
+        edit(
+            "main",
+            InstanceSetting::Env(EnvEdit::Set(vec![
+                ("DRI_PRIME".to_owned(), "1".to_owned()),
+                ("FOO".to_owned(), "first".to_owned()),
+            ])),
+        ),
+    )
+    .await
+    .unwrap();
+    execute(
+        &context,
+        edit(
+            "main",
+            InstanceSetting::Env(EnvEdit::Set(vec![
+                ("FOO".to_owned(), "second".to_owned()),
+                ("BAR".to_owned(), "baz".to_owned()),
+            ])),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let instance = stored(&paths);
+    assert_eq!(instance.wrapper_command, ["gamemoderun", "mangohud"]);
+    assert_eq!(
+        instance.env,
+        std::collections::BTreeMap::from([
+            ("BAR".to_owned(), "baz".to_owned()),
+            ("DRI_PRIME".to_owned(), "1".to_owned()),
+            ("FOO".to_owned(), "second".to_owned()),
+        ])
+    );
+
+    execute(
+        &context,
+        edit(
+            "main",
+            InstanceSetting::Env(EnvEdit::Remove("BAR".to_owned())),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(!stored(&paths).env.contains_key("BAR"));
+    assert_eq!(
+        stored(&paths).env.get("DRI_PRIME").map(String::as_str),
+        Some("1")
+    );
+
+    execute(&context, edit("main", InstanceSetting::Wrapper(Vec::new())))
+        .await
+        .unwrap();
+    execute(&context, edit("main", InstanceSetting::Env(EnvEdit::Clear)))
+        .await
+        .unwrap();
+    assert!(stored(&paths).wrapper_command.is_empty());
+    assert!(stored(&paths).env.is_empty());
 }

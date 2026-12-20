@@ -1,6 +1,9 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
-use kiri_cli::ui::render::{render, render_redacted};
+use kiri_cli::{
+    theme::palettes,
+    ui::render::{render, render_redacted, render_styled},
+};
 use kiri_core::launch::LaunchCommand;
 
 fn command(executable: &str, arguments: &[&str]) -> LaunchCommand {
@@ -11,6 +14,7 @@ fn command(executable: &str, arguments: &[&str]) -> LaunchCommand {
             .map(|argument| (*argument).to_owned())
             .collect(),
         working_directory: PathBuf::from("/game"),
+        env: BTreeMap::new(),
     }
 }
 
@@ -80,4 +84,44 @@ fn render_redacted_hides_exact_and_embedded_tokens() {
     );
     assert_eq!(render_redacted(&launch, None), render(&launch));
     assert_eq!(render_redacted(&launch, Some("")), render(&launch));
+}
+
+#[test]
+fn render_prefixes_quoted_env_vars_and_redacts_secrets_in_env() {
+    let mut launch = command("gamemoderun", &["java", "-Xmx2G"]);
+    launch.env = BTreeMap::from([
+        ("DRI_PRIME".to_owned(), "1".to_owned()),
+        ("EMPTY".to_owned(), String::new()),
+        ("GREETING".to_owned(), "hello world".to_owned()),
+        ("SECRET".to_owned(), "token:super-secret".to_owned()),
+    ]);
+
+    assert_eq!(
+        render(&launch),
+        "DRI_PRIME=1 EMPTY='' GREETING='hello world' SECRET=token:super-secret gamemoderun java -Xmx2G"
+    );
+    assert_eq!(
+        render_redacted(&launch, Some("super-secret")),
+        "DRI_PRIME=1 EMPTY='' GREETING='hello world' SECRET='token:<hidden>' gamemoderun java -Xmx2G"
+    );
+}
+
+#[test]
+fn render_styled_colors_env_executable_and_arguments() {
+    let theme = palettes::find("catppuccin-mocha").unwrap();
+    let mut launch = command("gamemoderun", &["java", "-Xmx2G"]);
+    launch.env = BTreeMap::from([("DRI_PRIME".to_owned(), "1".to_owned())]);
+
+    assert_eq!(render_styled(&launch, &theme, false), render(&launch));
+    let colored = render_styled(&launch, &theme, true);
+    assert_eq!(
+        colored,
+        format!(
+            "{} {} {} {}",
+            theme.service.wrap("DRI_PRIME=1"),
+            theme.accent.wrap("gamemoderun"),
+            theme.text.wrap("java"),
+            theme.text.wrap("-Xmx2G"),
+        )
+    );
 }

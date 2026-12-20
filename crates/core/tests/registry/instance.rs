@@ -448,6 +448,8 @@ fn duplicate_copies_settings_mods_and_game_files_independently() {
             "World".to_owned(),
         )),
         quick_play_path: Some("/tmp/qp.json".into()),
+        wrapper_command: vec!["gamemoderun".to_owned()],
+        env: std::collections::BTreeMap::from([("DRI_PRIME".to_owned(), "1".to_owned())]),
     };
     registry.add(source.clone()).unwrap();
     let save = paths
