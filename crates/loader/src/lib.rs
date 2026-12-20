@@ -18,7 +18,7 @@ pub(crate) async fn install_libraries(
     client: &reqwest::Client,
     paths: &LoaderPaths,
     events: &EventSender,
-    environment: &Environment,
+    environment: &Environment<'_>,
     libraries: &[Library],
 ) -> Result<()> {
     let mut downloads: Vec<Download<'_>> =

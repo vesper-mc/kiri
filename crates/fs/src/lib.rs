@@ -177,6 +177,45 @@ pub fn link_or_copy(source: impl AsRef<Path>, target: impl AsRef<Path>) -> io::R
     Ok(())
 }
 
+pub fn copy_dir(source: impl AsRef<Path>, target: impl AsRef<Path>) -> io::Result<()> {
+    copy_dir_inner(source.as_ref(), target.as_ref())
+}
+
+fn copy_dir_inner(source: &Path, target: &Path) -> io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let from = entry.path();
+        let to = target.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_inner(&from, &to)?;
+        } else if file_type.is_symlink() {
+            copy_symlink(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)
+    }
+
+    #[cfg(not(unix))]
+    {
+        if from.is_file() {
+            fs::copy(from, to).map(|_| ())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub struct FileLock {
     _file: File,
 }

@@ -19,7 +19,7 @@ use crate::{
     error::{Error, Result},
     install::{Installer, assets, runtime::RuntimeInstaller, versions},
     instance::Instance,
-    launch::{Launch, LaunchCommand, java, profile},
+    launch::{Launch, LaunchCommand, LaunchOptions, java, profile},
     paths::Paths,
     time::{StopWatch, truncate_to_millis},
 };
@@ -99,7 +99,12 @@ impl<'a> Launcher<'a> {
         }
     }
 
-    pub async fn prepare(&self, instance: &Instance, session: &Session) -> Result<LaunchCommand> {
+    pub async fn prepare(
+        &self,
+        instance: &Instance,
+        session: &Session,
+        options: &LaunchOptions,
+    ) -> Result<LaunchCommand> {
         let mut stage = StopWatch::new();
         tracing::debug!(
             version = %instance.version,
@@ -196,6 +201,7 @@ impl<'a> Launcher<'a> {
             paths: self.paths,
             environment: &Environment::host(),
             java_executable: &java_executable,
+            options,
         }
         .command())
     }

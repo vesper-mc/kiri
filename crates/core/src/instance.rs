@@ -4,6 +4,21 @@ use kiri_meta::loader::Loader;
 use kiri_registry::nameable::Nameable;
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Resolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "target", rename_all = "camelCase")]
+pub enum QuickPlay {
+    Singleplayer(String),
+    Multiplayer(String),
+    Realms(String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Instance {
@@ -18,6 +33,14 @@ pub struct Instance {
     pub max_memory_mib: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub java_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub demo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_play: Option<QuickPlay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_play_path: Option<PathBuf>,
 }
 
 impl Nameable for Instance {

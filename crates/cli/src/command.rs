@@ -5,6 +5,7 @@ pub mod confirm;
 pub mod execute;
 pub mod install;
 pub mod instance;
+pub mod launch_flags;
 pub mod listed;
 pub mod loader_tag;
 pub mod login;
@@ -23,6 +24,7 @@ use kiri_command::{
 use self::{
     action::{Action, KindFilter, LoaderKindArg},
     candidates::Candidates,
+    launch_flags::{LaunchFlagsArg, ParsedLaunchFlags},
     listed::loader_name,
 };
 
@@ -190,35 +192,54 @@ fn loaders() -> Node {
 }
 
 fn run() -> Node {
+    let running = |ctx: Ctx, flags: ParsedLaunchFlags| {
+        Ok(Action::Run {
+            version: Some(string(ctx, "version")),
+            dry_run: flags.dry_run,
+            options: flags.options,
+        })
+    };
     Command::literal("run")
         .help("Launch a version, creating an instance named after it if there is none")
-        .executes(|_| Ok(Action::Run { version: None }))
+        .executes(|_| {
+            Ok(Action::Run {
+                version: None,
+                dry_run: false,
+                options: Default::default(),
+            })
+        })
         .then(
             Command::arg("version", game_versions())
                 .help("Minecraft version")
-                .executes(|ctx| {
-                    Ok(Action::Run {
-                        version: Some(string(ctx, "version")),
-                    })
-                }),
+                .executes(move |ctx| running(ctx, ParsedLaunchFlags::default()))
+                .then(
+                    Command::arg("flags", LaunchFlagsArg)
+                        .help("Launch flags (--dry-run, --demo, --resolution, ...)")
+                        .executes(move |ctx| {
+                            running(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
+                        }),
+                ),
         )
 }
 
 fn launch() -> Node {
-    let launching = |ctx: Ctx, dry_run| {
+    let launching = |ctx: Ctx, flags: ParsedLaunchFlags| {
         Ok(Action::Launch {
             instance: string(ctx, "instance"),
-            dry_run,
+            dry_run: flags.dry_run,
+            options: flags.options,
         })
     };
     Command::literal("launch").help("Launch an instance").then(
         Command::arg("instance", instance_names())
             .help("Instance to launch")
-            .executes(move |ctx| launching(ctx, false))
+            .executes(move |ctx| launching(ctx, ParsedLaunchFlags::default()))
             .then(
-                Command::literal("dry-run")
-                    .help("Print the full command instead of running it")
-                    .executes(move |ctx| launching(ctx, true)),
+                Command::arg("flags", LaunchFlagsArg)
+                    .help("Launch flags (--dry-run, --demo, --resolution, ...)")
+                    .executes(move |ctx| {
+                        launching(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
+                    }),
             ),
     )
 }

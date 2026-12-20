@@ -142,7 +142,7 @@ fn a_dry_run_never_shows_the_access_token() {
     add_microsoft_account(&data_home, "Alexandra", "the-access-token");
     kiri_in(&data_home, &["login", "Alexandra"]);
 
-    let output = kiri_in(&data_home, &["launch", "main", "dry-run"]);
+    let output = kiri_in(&data_home, &["launch", "main", "--dry-run"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(!stdout(&output).contains("the-access-token"));

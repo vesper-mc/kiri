@@ -28,7 +28,7 @@ pub struct Installer<'a> {
     client: &'a reqwest::Client,
     paths: &'a Paths,
     events: &'a EventSender,
-    environment: Environment,
+    environment: Environment<'static>,
     resources_url: &'a str,
 }
 

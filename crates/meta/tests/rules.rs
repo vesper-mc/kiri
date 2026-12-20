@@ -88,3 +88,16 @@ fn feature_rule_for_false_applies_when_the_feature_is_off() {
 fn host_uses_mojang_os_names() {
     assert!(["linux", "windows", "osx"].contains(&Environment::host().os));
 }
+
+#[test]
+fn with_features_borrows_a_runtime_slice() {
+    let rules = rules(
+        r#"[{"action": "allow", "features": {"is_demo_user": true, "has_custom_resolution": true}}]"#,
+    );
+    let active = vec!["is_demo_user", "has_custom_resolution"];
+    let env = LINUX.with_features(&active);
+
+    assert_eq!(env.os, LINUX.os);
+    assert_eq!(env.arch, LINUX.arch);
+    assert!(allows(&rules, &env));
+}

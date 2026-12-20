@@ -73,6 +73,65 @@ impl InstanceRegistry {
             .register(instance)
             .map_err(|taken| already_exists(&taken.name))
     }
+
+    pub fn duplicate(&mut self, source: &str, name: &str) -> Result<Instance> {
+        validate_name(name)?;
+        if self.entries.get(name).is_some() {
+            return Err(already_exists(name));
+        }
+
+        let stored_source = self
+            .entries
+            .get(source)
+            .ok_or_else(|| not_found(source))?
+            .name
+            .clone();
+        let source_dir = self.paths.instance_dir(&stored_source);
+        if !source_dir.is_dir() {
+            return Err(not_found(&stored_source));
+        }
+
+        let instances = self.paths.instances();
+        let target_dir = self.paths.instance_dir(name);
+        if target_dir.exists() {
+            return Err(already_exists(name));
+        }
+
+        let lock_path = source_dir.join(".lock");
+        let _lock = kiri_fs::FileLock::shared(&lock_path)
+            .map_err(|source| io_error(&stored_source, &lock_path, source))?;
+        let stored = read(&self.paths, &stored_source)?;
+        let duplicate = Instance {
+            name: name.to_owned(),
+            ..stored
+        };
+
+        let staging = kiri_fs::temp_path(&instances.join(format!(".tmp.{name}")), "dir");
+        fs::create_dir(&staging).map_err(|source| Error::io(&staging, source))?;
+        let guard = DropGuard::new(staging, |dir| {
+            let _ = fs::remove_dir_all(dir);
+        });
+        copy_instance_contents(&source_dir, &guard)?;
+        let game_dir = guard.join(".minecraft");
+        fs::create_dir_all(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
+        let json_file = guard.join("instance.json");
+        kiri_fs::write(&json_file, serde_json::to_vec_pretty(&duplicate)?)
+            .map_err(|source| Error::io(json_file, source))?;
+        if target_dir.exists() {
+            return Err(already_exists(name));
+        }
+
+        fs::rename(&*guard, &target_dir).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => already_exists(name),
+            _ => Error::io(&target_dir, source),
+        })?;
+        DropGuard::dismiss(guard);
+        let _ = kiri_fs::sync_parent_dir(&target_dir);
+        self.entries
+            .register(duplicate.clone())
+            .map_err(|taken| already_exists(&taken.name))?;
+        Ok(duplicate)
+    }
 }
 
 impl PersistedRegistry for InstanceRegistry {
@@ -171,6 +230,47 @@ fn write_json(paths: &Paths, instance: &Instance) -> Result<()> {
     let file = paths.instance_json(&instance.name);
     kiri_fs::write(&file, serde_json::to_vec_pretty(instance)?)
         .map_err(|source| Error::io(file, source))
+}
+
+fn copy_instance_contents(source_dir: &Path, target_dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(source_dir).map_err(|source| Error::io(source_dir, source))? {
+        let entry = entry.map_err(|source| Error::io(source_dir, source))?;
+        let file_name = entry.file_name();
+        if file_name == ".lock" || file_name == "instance.json" {
+            continue;
+        }
+
+        let file_type = entry
+            .file_type()
+            .map_err(|source| Error::io(entry.path(), source))?;
+        let from = entry.path();
+        let to = target_dir.join(file_name);
+        if file_type.is_dir() {
+            kiri_fs::copy_dir(&from, &to).map_err(|source| Error::io(&to, source))?;
+        } else if file_type.is_symlink() {
+            copy_symlink(&from, &to).map_err(|source| Error::io(&to, source))?;
+        } else {
+            fs::copy(&from, &to).map_err(|source| Error::io(&to, source))?;
+        }
+    }
+
+    Ok(())
+}
+
+fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)
+    }
+
+    #[cfg(not(unix))]
+    {
+        if from.is_file() {
+            fs::copy(from, to).map(|_| ())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 fn validate_name(name: &str) -> Result<()> {

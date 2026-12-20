@@ -15,7 +15,10 @@ use kiri_meta::{
     version::{Argument, Version},
 };
 
-use crate::{instance::Instance, paths::Paths};
+use crate::{
+    instance::{Instance, QuickPlay, Resolution},
+    paths::Paths,
+};
 
 const LAUNCHER_NAME: &str = "kiri";
 const CLASSPATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
@@ -26,6 +29,20 @@ pub(crate) const LEGACY_JVM_ARGUMENTS: [&str; 5] = [
     "-cp",
     "${classpath}",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolutionOverride {
+    Auto,
+    Custom(Resolution),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchOptions {
+    pub resolution: Option<ResolutionOverride>,
+    pub demo: Option<bool>,
+    pub quick_play: Option<QuickPlay>,
+    pub quick_play_path: Option<PathBuf>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchCommand {
@@ -40,14 +57,25 @@ pub struct Launch<'a> {
     pub instance: &'a Instance,
     pub session: &'a Session,
     pub paths: &'a Paths,
-    pub environment: &'a Environment,
+    pub environment: &'a Environment<'a>,
     pub java_executable: &'a Path,
+    pub options: &'a LaunchOptions,
+}
+
+struct EffectiveOptions<'a> {
+    resolution: Option<Resolution>,
+    demo: bool,
+    quick_play: Option<&'a QuickPlay>,
+    quick_play_path: Option<&'a Path>,
 }
 
 impl Launch<'_> {
     /// Instance memory and JVM arguments come first and are passed through unchanged.
     pub fn command(&self) -> LaunchCommand {
-        let placeholders = self.placeholders();
+        let effective = self.effective_options();
+        let features = self.features(&effective);
+        let environment = self.environment.with_features(&features);
+        let placeholders = self.placeholders(&effective, &environment);
         let expand = |argument: &str| {
             template::substitute(argument, |key| find_placeholder(&placeholders, key))
         };
@@ -57,9 +85,18 @@ impl Launch<'_> {
             .map(|mebibytes| format!("-Xmx{mebibytes}M"))
             .into_iter()
             .chain(self.instance.jvm_args.iter().cloned())
-            .chain(self.version_jvm_arguments().into_iter().map(&expand))
+            .chain(
+                self.version_jvm_arguments(&environment)
+                    .into_iter()
+                    .map(&expand),
+            )
             .chain(iter::once(self.version.main_class.clone()))
-            .chain(self.version_game_arguments().into_iter().map(&expand))
+            .chain(
+                self.version_game_arguments(&environment)
+                    .into_iter()
+                    .map(&expand),
+            )
+            .chain(self.legacy_feature_arguments(&effective))
             .collect();
 
         LaunchCommand {
@@ -69,23 +106,99 @@ impl Launch<'_> {
         }
     }
 
-    fn version_jvm_arguments(&self) -> Vec<&str> {
+    fn effective_options(&self) -> EffectiveOptions<'_> {
+        let resolution = match self.options.resolution {
+            Some(ResolutionOverride::Auto) => None,
+            Some(ResolutionOverride::Custom(resolution)) => Some(resolution),
+            None => self.instance.resolution,
+        };
+        let demo = self.options.demo.unwrap_or(self.instance.demo);
+        let quick_play = self
+            .options
+            .quick_play
+            .as_ref()
+            .or(self.instance.quick_play.as_ref());
+        let quick_play_path = self
+            .options
+            .quick_play_path
+            .as_deref()
+            .or(self.instance.quick_play_path.as_deref());
+        EffectiveOptions {
+            resolution,
+            demo,
+            quick_play,
+            quick_play_path,
+        }
+    }
+
+    fn features(&self, effective: &EffectiveOptions<'_>) -> Vec<&'static str> {
+        let mut features = self.environment.features.to_vec();
+        let mut push = |name: &'static str| {
+            if !features.contains(&name) {
+                features.push(name);
+            }
+        };
+        if effective.demo {
+            push("is_demo_user");
+        }
+        if effective.resolution.is_some() {
+            push("has_custom_resolution");
+        }
+        if effective.quick_play_path.is_some() {
+            push("has_quick_plays_support");
+        }
+        match effective.quick_play {
+            Some(QuickPlay::Singleplayer(_)) => push("is_quick_play_singleplayer"),
+            Some(QuickPlay::Multiplayer(_)) => push("is_quick_play_multiplayer"),
+            Some(QuickPlay::Realms(_)) => push("is_quick_play_realms"),
+            None => {}
+        }
+        features
+    }
+
+    fn version_jvm_arguments(&self, environment: &Environment<'_>) -> Vec<&str> {
         match &self.version.arguments {
-            Some(arguments) => expand_conditions(&arguments.jvm, self.environment).collect(),
+            Some(arguments) => expand_conditions(&arguments.jvm, environment).collect(),
             None => LEGACY_JVM_ARGUMENTS.to_vec(),
         }
     }
 
-    fn version_game_arguments(&self) -> Vec<&str> {
+    fn version_game_arguments(&self, environment: &Environment<'_>) -> Vec<&str> {
         match (&self.version.arguments, &self.version.minecraft_arguments) {
-            (Some(arguments), _) => expand_conditions(&arguments.game, self.environment).collect(),
+            (Some(arguments), _) => expand_conditions(&arguments.game, environment).collect(),
             (None, Some(legacy)) => legacy.split_whitespace().collect(),
             (None, None) => Vec::new(),
         }
     }
 
-    fn classpath(&self) -> String {
-        libraries::classpath(self.version, self.environment, &self.paths.libraries())
+    fn legacy_feature_arguments(&self, effective: &EffectiveOptions<'_>) -> Vec<String> {
+        if self.version.arguments.is_some() {
+            return Vec::new();
+        }
+        let mut arguments = Vec::new();
+        if effective.demo {
+            arguments.push("--demo".to_owned());
+        }
+        if let Some(resolution) = effective.resolution {
+            arguments.push("--width".to_owned());
+            arguments.push(resolution.width.to_string());
+            arguments.push("--height".to_owned());
+            arguments.push(resolution.height.to_string());
+        }
+        if let Some(QuickPlay::Multiplayer(address)) = effective.quick_play {
+            let (host, port) = split_host_port(address);
+            arguments.push("--server".to_owned());
+            arguments.push(host.to_owned());
+            if let Some(port) = port {
+                arguments.push("--port".to_owned());
+                arguments.push(port.to_owned());
+            }
+        }
+        arguments
+    }
+
+    fn classpath(&self, environment: &Environment<'_>) -> String {
+        libraries::classpath(self.version, environment, &self.paths.libraries())
             .into_iter()
             .chain(iter::once(self.paths.version_jar(&self.version.id)))
             .map(|jar| text(&jar))
@@ -103,9 +216,13 @@ impl Launch<'_> {
         }
     }
 
-    fn placeholders(&self) -> Vec<(&'static str, String)> {
+    fn placeholders(
+        &self,
+        effective: &EffectiveOptions<'_>,
+        environment: &Environment<'_>,
+    ) -> Vec<(&'static str, String)> {
         let session = self.session;
-        vec![
+        let mut placeholders = vec![
             ("auth_player_name", session.name.clone()),
             (
                 "auth_session",
@@ -131,23 +248,56 @@ impl Launch<'_> {
                 text(&self.paths.natives(&self.version.id)),
             ),
             ("library_directory", text(&self.paths.libraries())),
-            ("classpath", self.classpath()),
+            ("classpath", self.classpath(environment)),
             ("classpath_separator", CLASSPATH_SEPARATOR.to_owned()),
             ("launcher_name", LAUNCHER_NAME.to_owned()),
             ("launcher_version", crate::version().to_owned()),
-        ]
+        ];
+        if let Some(resolution) = effective.resolution {
+            placeholders.push(("resolution_width", resolution.width.to_string()));
+            placeholders.push(("resolution_height", resolution.height.to_string()));
+        }
+        if let Some(path) = effective.quick_play_path {
+            placeholders.push(("quickPlayPath", text(path)));
+        }
+        match effective.quick_play {
+            Some(QuickPlay::Singleplayer(world)) => {
+                placeholders.push(("quickPlaySingleplayer", world.clone()));
+            }
+            Some(QuickPlay::Multiplayer(address)) => {
+                placeholders.push(("quickPlayMultiplayer", address.clone()));
+            }
+            Some(QuickPlay::Realms(id)) => {
+                placeholders.push(("quickPlayRealms", id.clone()));
+            }
+            None => {}
+        }
+        placeholders
+    }
+}
+
+fn split_host_port(address: &str) -> (&str, Option<&str>) {
+    if let Some(rest) = address.strip_prefix('[')
+        && let Some((host, after)) = rest.split_once(']')
+    {
+        return (host, after.strip_prefix(':'));
+    }
+    match address.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (host, Some(port)),
+        _ => (address, None),
     }
 }
 
 fn expand_conditions<'a>(
     arguments: &'a [Argument],
-    environment: &'a Environment,
+    environment: &Environment<'_>,
 ) -> impl Iterator<Item = &'a str> {
+    let environment = *environment;
     arguments
         .iter()
         .flat_map(move |argument| match argument {
             Argument::Plain(value) => std::slice::from_ref(value),
-            Argument::Conditional { rules, value } if rules::allows(rules, environment) => {
+            Argument::Conditional { rules, value } if rules::allows(rules, &environment) => {
                 value.as_slice()
             }
             Argument::Conditional { .. } => &[],

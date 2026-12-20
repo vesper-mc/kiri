@@ -8,7 +8,9 @@ use std::{
 
 use common::{Server, drain, fresh_dir};
 use kiri_auth::account::Account;
-use kiri_core::{Error, instance::Instance, launcher::Launcher, paths::Paths};
+use kiri_core::{
+    Error, instance::Instance, launch::LaunchOptions, launcher::Launcher, paths::Paths,
+};
 use kiri_loader::forge::Endpoints;
 use kiri_meta::loader::Loader;
 use kiri_net::{event::Event, http};
@@ -166,7 +168,11 @@ async fn an_unknown_version_is_not_found() {
     let (events, _receiver) = unbounded_channel();
 
     let error = Launcher::new(&http::client().unwrap(), &paths, &events)
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
 
@@ -194,7 +200,11 @@ async fn installs_the_version_and_builds_the_command_with_the_instances_java() {
     let (events, _receiver) = unbounded_channel();
 
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -222,7 +232,11 @@ async fn creates_the_natives_directory_even_when_the_version_has_no_native_jars(
     let (events, _receiver) = unbounded_channel();
 
     Launcher::new(&http::client().unwrap(), &paths, &events)
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -246,9 +260,15 @@ async fn preparing_twice_downloads_nothing_new() {
     let (events, mut receiver) = unbounded_channel();
     let launcher = Launcher::new(&client, &paths, &events);
 
-    launcher.prepare(&instance, &session).await.unwrap();
+    launcher
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
     let _ = drain(&mut receiver);
-    launcher.prepare(&instance, &session).await.unwrap();
+    launcher
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
     let second = drain(&mut receiver);
 
     assert!(
@@ -273,7 +293,11 @@ async fn other_indexes_leave_the_instance_resources_alone() {
     let (events, _receiver) = unbounded_channel();
 
     Launcher::new(&http::client().unwrap(), &paths, &events)
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -306,7 +330,11 @@ async fn map_to_resources_indexes_are_laid_out_in_the_instance_resources() {
     let (events, _receiver) = unbounded_channel();
 
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -341,7 +369,11 @@ async fn reports_missing_java_when_neither_a_runtime_nor_a_system_java_exists() 
     let error = Launcher::new(&http::client().unwrap(), &paths, &events)
         .with_runtime_index_url(&runtime.url)
         .with_java_search(None, Some("".into()))
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
 
@@ -373,7 +405,11 @@ async fn uses_the_system_java_where_mojang_has_no_runtime() {
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
         .with_runtime_index_url(&runtime.url)
         .with_java_search(None, Some(bin.into_os_string()))
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -432,7 +468,11 @@ async fn prepares_fabric_launch_command_with_merged_profile() {
 
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
         .with_fabric_meta_url(&server.url)
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -514,7 +554,11 @@ async fn prepares_forge_launch_command_with_merged_profile() {
 
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
         .with_forge_endpoints(Endpoints::under(&server.url))
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -628,7 +672,11 @@ async fn prepares_quilt_instance_with_merged_profile_and_classpath() {
 
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
         .with_quilt_meta_url(&server.url)
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -745,7 +793,11 @@ async fn prepares_neoforge_instance_with_merged_profile_and_processor() {
 
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
         .with_neoforge_endpoints(kiri_loader::neoforge::Endpoints::under(&server.url))
-        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 

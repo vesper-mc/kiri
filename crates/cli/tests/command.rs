@@ -12,6 +12,8 @@ mod confirm;
 mod install;
 #[path = "command/instance.rs"]
 mod instance;
+#[path = "command/launch_flags.rs"]
+mod launch_flags;
 #[path = "command/listed.rs"]
 mod listed;
 #[path = "command/loader_tag.rs"]
@@ -168,32 +170,75 @@ fn loaders_take_a_kind_and_an_optional_version() {
 }
 
 #[test]
-fn run_takes_an_optional_version() {
-    assert_eq!(action("run"), Action::Run { version: None });
+fn run_takes_an_optional_version_and_launch_flags() {
+    assert_eq!(
+        action("run"),
+        Action::Run {
+            version: None,
+            dry_run: false,
+            options: Default::default(),
+        }
+    );
     assert_eq!(
         action("run 1.20.1"),
         Action::Run {
-            version: Some("1.20.1".to_owned())
+            version: Some("1.20.1".to_owned()),
+            dry_run: false,
+            options: Default::default(),
+        }
+    );
+    assert_eq!(
+        action("run 1.20.1 --demo --resolution auto --dry-run"),
+        Action::Run {
+            version: Some("1.20.1".to_owned()),
+            dry_run: true,
+            options: kiri_core::launch::LaunchOptions {
+                demo: Some(true),
+                resolution: Some(kiri_core::launch::ResolutionOverride::Auto),
+                ..Default::default()
+            },
         }
     );
 }
 
 #[test]
-fn launch_takes_an_instance_and_dry_run() {
+fn launch_takes_an_instance_and_prefixed_flags() {
     assert_eq!(
         action("launch main"),
         Action::Launch {
             instance: "main".to_owned(),
-            dry_run: false
+            dry_run: false,
+            options: Default::default(),
         }
     );
     assert_eq!(
-        action("launch main dry-run"),
+        action("launch main --dry-run"),
         Action::Launch {
             instance: "main".to_owned(),
-            dry_run: true
+            dry_run: true,
+            options: Default::default(),
         }
     );
+    assert_eq!(
+        action("launch main --resolution 1280 720 --multiplayer play.example.com --dry-run"),
+        Action::Launch {
+            instance: "main".to_owned(),
+            dry_run: true,
+            options: kiri_core::launch::LaunchOptions {
+                resolution: Some(kiri_core::launch::ResolutionOverride::Custom(
+                    kiri_core::instance::Resolution {
+                        width: 1280,
+                        height: 720,
+                    },
+                )),
+                quick_play: Some(kiri_core::instance::QuickPlay::Multiplayer(
+                    "play.example.com".to_owned(),
+                )),
+                ..Default::default()
+            },
+        }
+    );
+    assert!(error("launch main dry-run").contains("unknown launch flag"));
     assert!(error("launch").contains("Incomplete command"));
 }
 
@@ -272,6 +317,19 @@ fn instance_edit_without_a_setting_shows_them() {
             setting: None
         })
     );
+}
+
+#[test]
+fn instance_duplicate_parses_and_suggests_source_instances() {
+    assert_eq!(
+        action("instance duplicate main copy"),
+        Action::Instance(InstanceAction::Duplicate {
+            source: "main".to_owned(),
+            name: "copy".to_owned(),
+        })
+    );
+    assert_eq!(suggested("instance duplicate "), ["main", "play"]);
+    assert_eq!(expected("instance duplicate main "), ["<name>"]);
 }
 
 #[test]

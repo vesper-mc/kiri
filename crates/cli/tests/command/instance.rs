@@ -211,7 +211,7 @@ fn settings_show_defaults_for_what_is_unset() {
 
     assert_eq!(
         settings(&instance),
-        "name      main\nversion   1.20.1\nloader    vanilla\nmemory    default\njava      default\njvm-args  default"
+        "name             main\nversion          1.20.1\nloader           vanilla\nmemory           default\njava             default\njvm-args         default\nresolution       auto\ndemo             off\nquick-play       default\nquick-play-path  default"
     );
 }
 
@@ -224,11 +224,20 @@ fn settings_show_what_is_set_with_arguments_quoted() {
         max_memory_mib: Some(2048),
         java_path: Some("/opt/java".into()),
         jvm_args: vec!["-Dgreeting=hello world".to_owned(), "-Xss1m".to_owned()],
+        resolution: Some(kiri_core::instance::Resolution {
+            width: 1280,
+            height: 720,
+        }),
+        demo: true,
+        quick_play: Some(kiri_core::instance::QuickPlay::Singleplayer(
+            "MyWorld".to_owned(),
+        )),
+        quick_play_path: Some("/tmp/qp.json".into()),
     };
 
     assert_eq!(
         settings(&instance),
-        "name      main\nversion   1.20.1\nloader    fabric 0.16.9\nmemory    2048 MiB\njava      /opt/java\njvm-args  '-Dgreeting=hello world' -Xss1m"
+        "name             main\nversion          1.20.1\nloader           fabric 0.16.9\nmemory           2048 MiB\njava             /opt/java\njvm-args         '-Dgreeting=hello world' -Xss1m\nresolution       1280x720\ndemo             on\nquick-play       singleplayer MyWorld\nquick-play-path  /tmp/qp.json"
     );
 }
 
@@ -249,7 +258,7 @@ fn settings_styled_colors_keys_values_and_defaults() {
         settings(&instance)
     );
     assert!(
-        styled.contains(&mocha.prompt.wrap("name      ")),
+        styled.contains(&mocha.prompt.wrap("name             ")),
         "{styled:?}"
     );
     assert!(styled.contains(&mocha.accent.wrap("main")), "{styled:?}");
@@ -258,4 +267,127 @@ fn settings_styled_colors_keys_values_and_defaults() {
         "{styled:?}"
     );
     assert!(styled.contains(&mocha.muted.wrap("default")), "{styled:?}");
+    assert!(styled.contains(&mocha.muted.wrap("auto")), "{styled:?}");
+    assert!(styled.contains(&mocha.muted.wrap("off")), "{styled:?}");
+}
+
+#[tokio::test]
+async fn edit_persists_resolution_demo_and_quick_play() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-launch-flags").await;
+
+    for setting in [
+        InstanceSetting::Resolution(Some(kiri_core::instance::Resolution {
+            width: 1920,
+            height: 1080,
+        })),
+        InstanceSetting::Demo(true),
+        InstanceSetting::QuickPlay(Some(kiri_core::instance::QuickPlay::Multiplayer(
+            "play.example.com:25565".to_owned(),
+        ))),
+        InstanceSetting::QuickPlayPath(Some("/tmp/quickplay.json".into())),
+    ] {
+        execute(&context, edit("main", setting)).await.unwrap();
+    }
+
+    let instance = stored(&paths);
+    assert_eq!(
+        instance.resolution,
+        Some(kiri_core::instance::Resolution {
+            width: 1920,
+            height: 1080,
+        })
+    );
+    assert!(instance.demo);
+    assert_eq!(
+        instance.quick_play,
+        Some(kiri_core::instance::QuickPlay::Multiplayer(
+            "play.example.com:25565".to_owned()
+        ))
+    );
+    assert_eq!(instance.quick_play_path, Some("/tmp/quickplay.json".into()));
+
+    execute(&context, edit("main", InstanceSetting::Resolution(None)))
+        .await
+        .unwrap();
+    assert_eq!(stored(&paths).resolution, None);
+}
+
+#[tokio::test]
+async fn duplicate_copies_settings_mods_and_saves_independently() {
+    let (context, paths) = setup_with_instance("cli-instance-command-duplicate").await;
+    execute(&context, edit("main", InstanceSetting::Memory(Some(3072))))
+        .await
+        .unwrap();
+    let world = paths.instance_game_dir("main").join("saves").join("w.dat");
+    std::fs::create_dir_all(world.parent().unwrap()).unwrap();
+    std::fs::write(&world, "world-data").unwrap();
+    std::fs::write(paths.instance_mods_json("main"), r#"[{"id":"lithium"}]"#).unwrap();
+
+    execute(
+        &context,
+        InstanceAction::Duplicate {
+            source: "main".to_owned(),
+            name: "copy".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let copied = InstanceRegistry::load(&paths)
+        .unwrap()
+        .entries()
+        .get("copy")
+        .unwrap()
+        .clone();
+    assert_eq!(copied.version, "1.0");
+    assert_eq!(copied.max_memory_mib, Some(3072));
+    assert_eq!(
+        std::fs::read_to_string(paths.instance_mods_json("copy")).unwrap(),
+        r#"[{"id":"lithium"}]"#
+    );
+    let copied_world = paths.instance_game_dir("copy").join("saves").join("w.dat");
+    assert_eq!(
+        std::fs::read_to_string(&copied_world).unwrap(),
+        "world-data"
+    );
+    std::fs::write(&copied_world, "changed").unwrap();
+    assert_eq!(std::fs::read_to_string(&world).unwrap(), "world-data");
+}
+
+#[tokio::test]
+async fn duplicate_of_an_unknown_source_suggests_similar_instances() {
+    let (context, _) = setup_with_instance("cli-instance-command-duplicate-unknown").await;
+
+    let error = execute(
+        &context,
+        InstanceAction::Duplicate {
+            source: "mai".to_owned(),
+            name: "copy".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("similar instances:\n  main  1.0  vanilla")
+    );
+}
+
+#[tokio::test]
+async fn duplicate_refuses_an_existing_target_name() {
+    let (context, _) = setup_with_instance("cli-instance-command-duplicate-exists").await;
+
+    let error = execute(
+        &context,
+        InstanceAction::Duplicate {
+            source: "main".to_owned(),
+            name: "main".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("instance already exists: main"));
 }

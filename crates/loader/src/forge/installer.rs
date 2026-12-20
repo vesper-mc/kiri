@@ -51,7 +51,7 @@ pub struct ForgeInstaller<'a> {
     client: &'a reqwest::Client,
     paths: &'a LoaderPaths,
     events: &'a EventSender,
-    environment: Environment,
+    environment: Environment<'static>,
     endpoints: Endpoints,
 }
 
@@ -229,7 +229,7 @@ pub(crate) async fn install_modern(
     client: &reqwest::Client,
     paths: &LoaderPaths,
     events: &EventSender,
-    environment: &Environment,
+    environment: &Environment<'_>,
     modern: &ModernInstallProfile,
     target: ModernInstallTarget<'_>,
 ) -> Result<VersionProfile> {

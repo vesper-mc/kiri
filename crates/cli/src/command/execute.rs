@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use kiri_core::{
     install::versions,
+    launch::LaunchOptions,
     launcher::Launcher,
     registry::instance::InstanceRegistry,
     time::{StopWatch, truncate_to_millis},
@@ -48,8 +49,16 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
         Action::Account(action) => account::execute(context, action).await.map(|()| 0),
         Action::Login(action) => login::execute(context, action).map(|()| 0),
         Action::Theme(action) => theme::execute(context, action).map(|()| 0),
-        Action::Launch { instance, dry_run } => launch(context, &instance, dry_run).await,
-        Action::Run { version } => run(context, version).await,
+        Action::Launch {
+            instance,
+            dry_run,
+            options,
+        } => launch(context, &instance, dry_run, &options).await,
+        Action::Run {
+            version,
+            dry_run,
+            options,
+        } => run(context, version, dry_run, &options).await,
         Action::Help(page) => {
             let theme = context.theme().current();
             println!(
@@ -139,7 +148,12 @@ fn write_tagged(
     }
 }
 
-async fn run(context: &Context, version: Option<String>) -> Result<i32> {
+async fn run(
+    context: &Context,
+    version: Option<String>,
+    dry_run: bool,
+    options: &LaunchOptions,
+) -> Result<i32> {
     let version = require_version(context, version).await?;
     let mut instances = InstanceRegistry::load(context.paths())?;
     match instances.entries().get(&version) {
@@ -158,10 +172,15 @@ async fn run(context: &Context, version: Option<String>) -> Result<i32> {
         }
     }
 
-    launch(context, &version, false).await
+    launch(context, &version, dry_run, options).await
 }
 
-async fn launch(context: &Context, name: &str, dry_run: bool) -> Result<i32> {
+async fn launch(
+    context: &Context,
+    name: &str,
+    dry_run: bool,
+    options: &LaunchOptions,
+) -> Result<i32> {
     let preparation = StopWatch::new();
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, name)?;
@@ -176,7 +195,7 @@ async fn launch(context: &Context, name: &str, dry_run: bool) -> Result<i32> {
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
     let prepared = Launcher::new(context.client()?, context.paths(), &events)
-        .prepare(&effective, &session)
+        .prepare(&effective, &session, options)
         .await;
     drop(events);
     let command = prepared?;

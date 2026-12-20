@@ -14,8 +14,8 @@ mod unix {
 
     use kiri_auth::account::{self, Account, Session};
     use kiri_core::{
-        instance::Instance,
-        launch::{Launch, LaunchCommand},
+        instance::{Instance, QuickPlay, Resolution},
+        launch::{Launch, LaunchCommand, LaunchOptions, ResolutionOverride},
         paths::Paths,
     };
     use kiri_meta::{assets::AssetIndex, rules::Environment, version::Version};
@@ -90,6 +90,24 @@ mod unix {
         session: &Session,
         environment: &Environment,
     ) -> LaunchCommand {
+        launch_command_with_options(
+            version,
+            index,
+            instance,
+            session,
+            environment,
+            &LaunchOptions::default(),
+        )
+    }
+
+    fn launch_command_with_options(
+        version: &Version,
+        index: &AssetIndex,
+        instance: &Instance,
+        session: &Session,
+        environment: &Environment,
+        options: &LaunchOptions,
+    ) -> LaunchCommand {
         Launch {
             version,
             asset_index: index,
@@ -98,6 +116,7 @@ mod unix {
             paths: &Paths::new("/data/kiri"),
             environment,
             java_executable: &PathBuf::from("/java/bin/java"),
+            options,
         }
         .command()
     }
@@ -543,5 +562,153 @@ mod unix {
         let classpath = value_after(&command.arguments, "-cp");
         assert!(classpath.contains("launchwrapper-1.12.jar"));
         assert!(!classpath.contains("scala-compiler"));
+    }
+
+    #[test]
+    fn modern_version_enables_demo_resolution_and_quick_play_with_no_unresolved_placeholders() {
+        let index = asset_index(&json!({}));
+        for id in ["1.20.1", "26.4.1"] {
+            let version = fixture(id);
+            for (quick_play, flag, target) in [
+                (
+                    QuickPlay::Singleplayer("MyWorld".to_owned()),
+                    "--quickPlaySingleplayer",
+                    "MyWorld",
+                ),
+                (
+                    QuickPlay::Multiplayer("play.example.com:25565".to_owned()),
+                    "--quickPlayMultiplayer",
+                    "play.example.com:25565",
+                ),
+                (
+                    QuickPlay::Realms("realm-1".to_owned()),
+                    "--quickPlayRealms",
+                    "realm-1",
+                ),
+            ] {
+                let instance = Instance {
+                    resolution: Some(Resolution {
+                        width: 1280,
+                        height: 720,
+                    }),
+                    demo: true,
+                    quick_play: Some(quick_play),
+                    quick_play_path: Some(PathBuf::from("/tmp/quickplay.json")),
+                    ..steve()
+                };
+                let command = launch_command_with_options(
+                    &version,
+                    &index,
+                    &instance,
+                    &steve_session(),
+                    &LINUX,
+                    &LaunchOptions::default(),
+                );
+
+                assert!(command.arguments.contains(&"--demo".to_owned()));
+                assert_eq!(value_after(&command.arguments, "--width"), "1280");
+                assert_eq!(value_after(&command.arguments, "--height"), "720");
+                assert_eq!(
+                    value_after(&command.arguments, "--quickPlayPath"),
+                    "/tmp/quickplay.json"
+                );
+                assert_eq!(value_after(&command.arguments, flag), target);
+                assert!(
+                    !command
+                        .arguments
+                        .iter()
+                        .any(|argument| argument.contains("${"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn launch_options_override_instance_resolution_with_auto_and_disable_demo() {
+        let index = asset_index(&json!({}));
+        let version = fixture("1.16.5");
+        let instance = Instance {
+            resolution: Some(Resolution {
+                width: 1920,
+                height: 1080,
+            }),
+            demo: true,
+            ..steve()
+        };
+        let options = LaunchOptions {
+            resolution: Some(ResolutionOverride::Auto),
+            demo: Some(false),
+            ..LaunchOptions::default()
+        };
+
+        let command = launch_command_with_options(
+            &version,
+            &index,
+            &instance,
+            &steve_session(),
+            &LINUX,
+            &options,
+        );
+
+        assert!(!command.arguments.contains(&"--demo".to_owned()));
+        assert!(!command.arguments.contains(&"--width".to_owned()));
+        assert!(!command.arguments.contains(&"--height".to_owned()));
+    }
+
+    #[test]
+    fn legacy_version_appends_demo_resolution_and_server_arguments() {
+        let index = asset_index(&json!({}));
+        for id in ["1.7.10", "1.12.2"] {
+            let version = fixture(id);
+            let instance = Instance {
+                resolution: Some(Resolution {
+                    width: 854,
+                    height: 480,
+                }),
+                demo: true,
+                quick_play: Some(QuickPlay::Multiplayer("[::1]:25565".to_owned())),
+                ..steve()
+            };
+
+            let command = launch_command_with_options(
+                &version,
+                &index,
+                &instance,
+                &steve_session(),
+                &LINUX,
+                &LaunchOptions::default(),
+            );
+
+            assert!(command.arguments.contains(&"--demo".to_owned()));
+            assert_eq!(value_after(&command.arguments, "--width"), "854");
+            assert_eq!(value_after(&command.arguments, "--height"), "480");
+            assert_eq!(value_after(&command.arguments, "--server"), "::1");
+            assert_eq!(value_after(&command.arguments, "--port"), "25565");
+        }
+    }
+
+    #[test]
+    fn legacy_multiplayer_without_port_omits_port_flag() {
+        let index = asset_index(&json!({}));
+        let version = fixture("1.12.2");
+        let instance = Instance {
+            quick_play: Some(QuickPlay::Multiplayer("mc.example.com".to_owned())),
+            ..steve()
+        };
+
+        let command = launch_command_with_options(
+            &version,
+            &index,
+            &instance,
+            &steve_session(),
+            &LINUX,
+            &LaunchOptions::default(),
+        );
+
+        assert_eq!(
+            value_after(&command.arguments, "--server"),
+            "mc.example.com"
+        );
+        assert!(!command.arguments.contains(&"--port".to_owned()));
     }
 }

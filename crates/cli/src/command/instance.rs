@@ -5,7 +5,10 @@ use std::{
 
 use anyhow::Result;
 use kiri_command::{Command, Many, Suggestion, U32, Word, quote_argv};
-use kiri_core::{instance::Instance, registry::instance::InstanceRegistry};
+use kiri_core::{
+    instance::{Instance, QuickPlay, Resolution},
+    registry::instance::InstanceRegistry,
+};
 use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_meta::loader::LoaderKind;
 use kiri_registry::PersistedRegistry;
@@ -58,6 +61,9 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
             println!("{rendered}");
             Ok(())
         }
+        InstanceAction::Duplicate { source, name } => {
+            duplicate(context, registry, &source, &name).await
+        }
     }
 }
 
@@ -86,16 +92,39 @@ pub fn settings_styled(instance: &Instance, theme: &Theme, colored: bool) -> Str
     } else {
         style.text(&quote_argv(&instance.jvm_args))
     };
+    let resolution = match instance.resolution {
+        Some(resolution) => style.text(&format!("{}x{}", resolution.width, resolution.height)),
+        None => style.muted("auto"),
+    };
+    let demo = if instance.demo {
+        style.text("on")
+    } else {
+        style.muted("off")
+    };
+    let quick_play = match &instance.quick_play {
+        Some(QuickPlay::Singleplayer(world)) => style.text(&format!("singleplayer {world}")),
+        Some(QuickPlay::Multiplayer(address)) => style.text(&format!("multiplayer {address}")),
+        Some(QuickPlay::Realms(id)) => style.text(&format!("realms {id}")),
+        None => style.muted("default"),
+    };
+    let quick_play_path = match &instance.quick_play_path {
+        Some(path) => style.text(&path.display().to_string()),
+        None => style.muted("default"),
+    };
     format!(
-        "{}{}\n{}{}\n{}{loader_styled}\n{}{memory}\n{}{java}\n{}{jvm_args}",
-        style.prompt("name      "),
+        "{}{}\n{}{}\n{}{loader_styled}\n{}{memory}\n{}{java}\n{}{jvm_args}\n{}{resolution}\n{}{demo}\n{}{quick_play}\n{}{quick_play_path}",
+        style.prompt("name             "),
         style.accent(&instance.name),
-        style.prompt("version   "),
+        style.prompt("version          "),
         style.accent(&instance.version),
-        style.prompt("loader    "),
-        style.prompt("memory    "),
-        style.prompt("java      "),
-        style.prompt("jvm-args  "),
+        style.prompt("loader           "),
+        style.prompt("memory           "),
+        style.prompt("java             "),
+        style.prompt("jvm-args         "),
+        style.prompt("resolution       "),
+        style.prompt("demo             "),
+        style.prompt("quick-play       "),
+        style.prompt("quick-play-path  "),
     )
 }
 
@@ -170,6 +199,20 @@ async fn edit(
         InstanceSetting::JvmArgs(jvm_args) => {
             registry.update(&existing.name, |instance| instance.jvm_args = jvm_args)?;
         }
+        InstanceSetting::Resolution(resolution) => {
+            registry.update(&existing.name, |instance| instance.resolution = resolution)?;
+        }
+        InstanceSetting::Demo(demo) => {
+            registry.update(&existing.name, |instance| instance.demo = demo)?;
+        }
+        InstanceSetting::QuickPlay(quick_play) => {
+            registry.update(&existing.name, |instance| instance.quick_play = quick_play)?;
+        }
+        InstanceSetting::QuickPlayPath(quick_play_path) => {
+            registry.update(&existing.name, |instance| {
+                instance.quick_play_path = quick_play_path;
+            })?;
+        }
     }
 
     let theme = context.theme().current();
@@ -178,6 +221,30 @@ async fn edit(
         "{} {}",
         style.info("updated instance"),
         style.accent(&existing.name)
+    );
+    Ok(())
+}
+
+async fn duplicate(
+    context: &Context,
+    mut registry: InstanceRegistry,
+    source: &str,
+    name: &str,
+) -> Result<()> {
+    let stored_source = find(&registry, source)?.name.clone();
+    let target_name = name.to_owned();
+    let source_name = stored_source.clone();
+    let duplicated =
+        tokio::task::spawn_blocking(move || registry.duplicate(&source_name, &target_name))
+            .await??;
+    let theme = context.theme().current();
+    let style = Style::stdout(&theme);
+    println!(
+        "{} {} {} {}",
+        style.info("duplicated instance"),
+        style.accent(&stored_source),
+        style.muted("to"),
+        style.accent(&duplicated.name),
     );
     Ok(())
 }
@@ -205,12 +272,32 @@ pub(crate) fn command() -> Node {
         .then(registry::list("List the instances", registry_action))
         .then(add_command())
         .then(edit_command())
+        .then(duplicate_command())
         .then(registry::remove(
             "instance",
             instance_names(),
             registry_action,
         ))
         .then(registry::clear("Remove every instance", registry_action))
+}
+
+fn duplicate_command() -> Node {
+    Command::literal("duplicate")
+        .help("Copy an instance, including its settings, mods, and worlds")
+        .then(
+            Command::arg("source", instance_names())
+                .help("Instance to duplicate")
+                .then(
+                    Command::arg("name", Word::new())
+                        .help("Name for the new instance")
+                        .executes(|ctx| {
+                            Ok(Action::Instance(InstanceAction::Duplicate {
+                                source: string(ctx, "source"),
+                                name: string(ctx, "name"),
+                            }))
+                        }),
+                ),
+        )
 }
 
 fn adding(name: String, version: Option<String>, loader: LoaderChoice) -> Action {
@@ -458,6 +545,122 @@ fn edit_command() -> Node {
                                         InstanceSetting::JvmArgs(
                                             ctx.get::<Vec<String>>("args").clone(),
                                         ),
+                                    ))
+                                }),
+                        ),
+                )
+                .then(
+                    Command::literal("resolution")
+                        .help("Window size (width height, auto, or default)")
+                        .then(default_value(InstanceSetting::Resolution(None)))
+                        .then(
+                            Command::literal("auto")
+                                .help("Use Minecraft's default window size")
+                                .executes(|ctx| Ok(set(ctx, InstanceSetting::Resolution(None)))),
+                        )
+                        .then(
+                            Command::arg("width", U32).help("Window width").then(
+                                Command::arg("height", U32)
+                                    .help("Window height")
+                                    .executes(|ctx| {
+                                        let width = *ctx.get::<u32>("width");
+                                        let height = *ctx.get::<u32>("height");
+                                        if width == 0 || height == 0 {
+                                            return Err(
+                                                "resolution dimensions must be greater than zero"
+                                                    .to_owned(),
+                                            );
+                                        }
+                                        Ok(set(
+                                            ctx,
+                                            InstanceSetting::Resolution(Some(Resolution {
+                                                width,
+                                                height,
+                                            })),
+                                        ))
+                                    }),
+                            ),
+                        ),
+                )
+                .then(
+                    Command::literal("demo")
+                        .help("Launch in demo mode")
+                        .then(default_value(InstanceSetting::Demo(false)))
+                        .then(
+                            Command::literal("on")
+                                .help("Enable demo mode")
+                                .executes(|ctx| Ok(set(ctx, InstanceSetting::Demo(true)))),
+                        )
+                        .then(
+                            Command::literal("off")
+                                .help("Disable demo mode")
+                                .executes(|ctx| Ok(set(ctx, InstanceSetting::Demo(false)))),
+                        ),
+                )
+                .then(
+                    Command::literal("quick-play")
+                        .help("Load straight into a world, server, or Realm")
+                        .then(default_value(InstanceSetting::QuickPlay(None)))
+                        .then(
+                            Command::literal("singleplayer")
+                                .help("Open a singleplayer world")
+                                .then(
+                                    Command::arg("world", Word::new())
+                                        .help("World folder name")
+                                        .executes(|ctx| {
+                                            Ok(set(
+                                                ctx,
+                                                InstanceSetting::QuickPlay(Some(
+                                                    QuickPlay::Singleplayer(string(ctx, "world")),
+                                                )),
+                                            ))
+                                        }),
+                                ),
+                        )
+                        .then(
+                            Command::literal("multiplayer")
+                                .help("Connect to a multiplayer server")
+                                .then(
+                                    Command::arg("address", Word::new())
+                                        .help("Server host or host:port")
+                                        .executes(|ctx| {
+                                            Ok(set(
+                                                ctx,
+                                                InstanceSetting::QuickPlay(Some(
+                                                    QuickPlay::Multiplayer(string(ctx, "address")),
+                                                )),
+                                            ))
+                                        }),
+                                ),
+                        )
+                        .then(
+                            Command::literal("realms").help("Join a Realm by ID").then(
+                                Command::arg("id", Word::new())
+                                    .help("Realm ID")
+                                    .executes(|ctx| {
+                                        Ok(set(
+                                            ctx,
+                                            InstanceSetting::QuickPlay(Some(QuickPlay::Realms(
+                                                string(ctx, "id"),
+                                            ))),
+                                        ))
+                                    }),
+                            ),
+                        ),
+                )
+                .then(
+                    Command::literal("quick-play-path")
+                        .help("Path for the Quick Play history JSON")
+                        .then(default_value(InstanceSetting::QuickPlayPath(None)))
+                        .then(
+                            Command::arg("path", FilePath)
+                                .help("Output JSON file path")
+                                .executes(|ctx| {
+                                    Ok(set(
+                                        ctx,
+                                        InstanceSetting::QuickPlayPath(Some(PathBuf::from(
+                                            string(ctx, "path"),
+                                        ))),
                                     ))
                                 }),
                         ),

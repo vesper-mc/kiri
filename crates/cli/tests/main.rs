@@ -365,7 +365,7 @@ fn launch_dry_run_prints_the_command_without_running_it() {
     let java = write_script(&data_home, "java", &format!("touch {}", marker.display()));
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[&["memory", "512"]]);
 
-    let output = kiri_in(&data_home, &["launch", "main", "dry-run"]);
+    let output = kiri_in(&data_home, &["launch", "main", "--dry-run"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
     let line = stdout(&output);
@@ -388,7 +388,7 @@ fn launch_dry_run_quotes_what_a_shell_would_split() {
         &[&["jvm-args", "-Dgreeting=it's here", ""]],
     );
 
-    let output = kiri_in(&data_home, &["launch", "main", "dry-run"]);
+    let output = kiri_in(&data_home, &["launch", "main", "--dry-run"]);
 
     let line = stdout(&output);
     assert!(
@@ -447,7 +447,7 @@ fn launch_prints_timing_and_trace_logs_command_without_dry_run_timing() {
     let java = write_script(&data_home, "java", "true");
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
 
-    let dry_run = kiri_in(&data_home, &["launch", "main", "dry-run"]);
+    let dry_run = kiri_in(&data_home, &["launch", "main", "--dry-run"]);
     assert!(dry_run.status.success(), "{}", stderr(&dry_run));
     assert!(!stderr(&dry_run).contains("launched main in "));
     assert!(!stderr(&dry_run).contains("playing offline as "));
@@ -483,7 +483,7 @@ fn config_applies_default_username_memory_and_data_dir() {
     )
     .unwrap();
 
-    let dry_run = kiri_in(&data_home, &["launch", "main", "dry-run"]);
+    let dry_run = kiri_in(&data_home, &["launch", "main", "--dry-run"]);
     assert!(dry_run.status.success(), "{}", stderr(&dry_run));
     let line = stdout(&dry_run);
     assert!(line.contains("-Xmx3072M"), "{line}");

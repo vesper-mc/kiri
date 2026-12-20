@@ -67,7 +67,7 @@ pub struct ResolvedLibrary<'a> {
 
 pub fn applicable<'a>(
     version: &'a Version,
-    environment: &Environment,
+    environment: &Environment<'_>,
 ) -> impl Iterator<Item = &'a Library> {
     version
         .libraries
@@ -81,7 +81,7 @@ pub fn is_applicable(library: &Library, environment: &Environment) -> bool {
 
 pub fn native_artifact<'a>(
     library: &'a Library,
-    environment: &Environment,
+    environment: &Environment<'_>,
 ) -> Option<&'a LibraryArtifact> {
     let address_width = if environment.arch == "x86" {
         "32"
@@ -101,7 +101,7 @@ pub fn main_artifact(library: &Library) -> Option<&LibraryArtifact> {
 
 pub fn artifacts<'a>(
     library: &'a Library,
-    environment: &Environment,
+    environment: &Environment<'_>,
 ) -> impl Iterator<Item = &'a LibraryArtifact> {
     main_artifact(library)
         .into_iter()
@@ -143,7 +143,7 @@ pub fn resolve_main<'a>(
 
 pub fn resolve_downloads<'a>(
     libraries: &'a [Library],
-    environment: &Environment,
+    environment: &Environment<'_>,
     libraries_dir: &Path,
 ) -> Result<Vec<LibraryDownload<'a>>, LibraryError> {
     let mut downloads = Vec::new();
@@ -173,7 +173,7 @@ pub fn resolve_downloads<'a>(
 /// Deduplicates by Maven coordinate key (group, artifact, classifier, ext), keeping the first.
 pub fn classpath(
     version: &Version,
-    environment: &Environment,
+    environment: &Environment<'_>,
     libraries_dir: &Path,
 ) -> Vec<PathBuf> {
     let mut seen = HashSet::new();

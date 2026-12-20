@@ -110,7 +110,7 @@ pub struct QuiltInstaller<'a> {
     client: &'a reqwest::Client,
     paths: &'a LoaderPaths,
     events: &'a EventSender,
-    environment: Environment,
+    environment: Environment<'static>,
     meta_url: &'a str,
 }
 

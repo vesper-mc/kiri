@@ -20,7 +20,7 @@ pub struct NeoForgeInstaller<'a> {
     client: &'a reqwest::Client,
     paths: &'a LoaderPaths,
     events: &'a EventSender,
-    environment: Environment,
+    environment: Environment<'static>,
     endpoints: Endpoints,
 }
 

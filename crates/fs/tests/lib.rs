@@ -323,3 +323,72 @@ fn file_lock_shared_allows_concurrent_readers_and_blocks_writer() {
     writer.join().unwrap();
     assert!(acquired.load(Ordering::SeqCst));
 }
+
+#[test]
+fn copy_dir_copies_nested_files_independently() {
+    let dir = fresh_dir("copy-dir-nested");
+    let source = dir.join("source");
+    let target = dir.join("target");
+    fs::create_dir_all(source.join("saves/world")).unwrap();
+    fs::write(source.join("options.txt"), "gamma:1.0").unwrap();
+    fs::write(source.join("saves/world/level.dat"), "original").unwrap();
+
+    kiri_fs::copy_dir(&source, &target).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(target.join("options.txt")).unwrap(),
+        "gamma:1.0"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("saves/world/level.dat")).unwrap(),
+        "original"
+    );
+    fs::write(target.join("saves/world/level.dat"), "modified").unwrap();
+    assert_eq!(
+        fs::read_to_string(source.join("saves/world/level.dat")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn copy_dir_errors_when_source_is_missing() {
+    let dir = fresh_dir("copy-dir-missing");
+    let result = kiri_fs::copy_dir(dir.join("missing"), dir.join("target"));
+
+    assert!(result.is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_dir_preserves_symlinks_without_following_them() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fresh_dir("copy-dir-symlinks");
+    let source = dir.join("source");
+    let target = dir.join("target");
+    let external = dir.join("external.txt");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    fs::write(&external, "outside").unwrap();
+    symlink(&external, source.join("file-link")).unwrap();
+    symlink(&source, source.join("nested/loop-link")).unwrap();
+
+    kiri_fs::copy_dir(&source, &target).unwrap();
+
+    assert!(
+        fs::symlink_metadata(target.join("file-link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(target.join("file-link")).unwrap(), external);
+    assert!(
+        fs::symlink_metadata(target.join("nested/loop-link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_link(target.join("nested/loop-link")).unwrap(),
+        source
+    );
+}

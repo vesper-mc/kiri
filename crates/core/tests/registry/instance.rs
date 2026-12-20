@@ -427,3 +427,125 @@ fn loader_round_trips_and_omits_when_vanilla() {
         Some(&fabric)
     );
 }
+
+#[test]
+fn duplicate_copies_settings_mods_and_game_files_independently() {
+    let paths = paths("instance-duplicate-full");
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+    let source = Instance {
+        name: "main".to_owned(),
+        version: "1.20.1".to_owned(),
+        loader: Some(kiri_meta::loader::Loader::fabric("0.16.9")),
+        jvm_args: vec!["-XX:+UseZGC".to_owned()],
+        max_memory_mib: Some(4096),
+        java_path: Some("/opt/java/bin/java".into()),
+        resolution: Some(kiri_core::instance::Resolution {
+            width: 1280,
+            height: 720,
+        }),
+        demo: true,
+        quick_play: Some(kiri_core::instance::QuickPlay::Singleplayer(
+            "World".to_owned(),
+        )),
+        quick_play_path: Some("/tmp/qp.json".into()),
+    };
+    registry.add(source.clone()).unwrap();
+    let save = paths
+        .instance_game_dir("main")
+        .join("saves/world/level.dat");
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, "original-world").unwrap();
+    fs::write(paths.instance_mods_json("main"), r#"[{"id":"sodium"}]"#).unwrap();
+    fs::write(paths.instance_dir("main").join(".lock"), "").unwrap();
+
+    let copied = registry.duplicate("main", "copy").unwrap();
+
+    let expected = Instance {
+        name: "copy".to_owned(),
+        ..source
+    };
+    assert_eq!(copied, expected);
+    assert_eq!(registry.entries().get("copy"), Some(&expected));
+    assert_eq!(
+        InstanceRegistry::load(&paths)
+            .unwrap()
+            .entries()
+            .get("copy"),
+        Some(&expected)
+    );
+    assert_eq!(
+        fs::read_to_string(paths.instance_mods_json("copy")).unwrap(),
+        r#"[{"id":"sodium"}]"#
+    );
+    let copied_save = paths
+        .instance_game_dir("copy")
+        .join("saves/world/level.dat");
+    assert_eq!(fs::read_to_string(&copied_save).unwrap(), "original-world");
+    assert!(!paths.instance_dir("copy").join(".lock").exists());
+
+    fs::write(&copied_save, "edited-world").unwrap();
+    assert_eq!(fs::read_to_string(&save).unwrap(), "original-world");
+}
+
+#[test]
+fn duplicate_finds_source_ignoring_case_and_reloads_disk_changes() {
+    let paths = paths("instance-duplicate-reload");
+    let mut first = registry_with(&paths, &["Main"]);
+    let mut second = InstanceRegistry::load(&paths).unwrap();
+
+    first
+        .update("main", |instance| instance.max_memory_mib = Some(6144))
+        .unwrap();
+    let copied = second.duplicate("mAIN", "clone").unwrap();
+
+    assert_eq!(copied.name, "clone");
+    assert_eq!(copied.max_memory_mib, Some(6144));
+    assert_eq!(
+        InstanceRegistry::load(&paths)
+            .unwrap()
+            .entries()
+            .get("clone")
+            .unwrap()
+            .max_memory_mib,
+        Some(6144)
+    );
+}
+
+#[test]
+fn duplicate_rejects_missing_source_invalid_name_and_existing_target() {
+    let paths = paths("instance-duplicate-errors");
+    let mut registry = registry_with(&paths, &["Main"]);
+    fs::write(paths.instance_dir("taken"), "").unwrap();
+
+    assert!(matches!(
+        registry.duplicate("ghost", "copy"),
+        Err(Error::NotFound {
+            what: "instance",
+            ..
+        })
+    ));
+    assert!(matches!(
+        registry.duplicate("Main", "../bad"),
+        Err(Error::InvalidInstanceName { .. })
+    ));
+    assert!(matches!(
+        registry.duplicate("Main", "main"),
+        Err(Error::AlreadyExists {
+            what: "instance",
+            ..
+        })
+    ));
+    assert!(matches!(
+        registry.duplicate("Main", "taken"),
+        Err(Error::AlreadyExists {
+            what: "instance",
+            ..
+        })
+    ));
+
+    let stray_tmp = fs::read_dir(paths.instances())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp."));
+    assert!(!stray_tmp);
+}

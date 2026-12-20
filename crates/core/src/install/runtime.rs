@@ -32,7 +32,7 @@ pub struct RuntimeInstaller<'a> {
     client: &'a reqwest::Client,
     paths: &'a Paths,
     events: &'a EventSender,
-    environment: Environment,
+    environment: Environment<'static>,
     index_url: &'a str,
 }
 
@@ -51,7 +51,7 @@ impl<'a> RuntimeInstaller<'a> {
         Self { index_url, ..self }
     }
 
-    pub fn with_environment(self, environment: Environment) -> Self {
+    pub fn with_environment(self, environment: Environment<'static>) -> Self {
         Self {
             environment,
             ..self
@@ -108,7 +108,7 @@ impl<'a> RuntimeInstaller<'a> {
     }
 }
 
-fn platform_name(environment: &Environment) -> Option<&'static str> {
+fn platform_name(environment: &Environment<'_>) -> Option<&'static str> {
     match (environment.os, environment.arch) {
         ("linux", "x86_64") => Some("linux"),
         ("linux", "x86") => Some("linux-i386"),
@@ -170,7 +170,7 @@ fn validate_link_target(relative: &str, target: &str) -> Result<()> {
 fn find_java(
     manifest: &RuntimeManifest,
     root: &Path,
-    environment: &Environment,
+    environment: &Environment<'_>,
 ) -> Option<Result<PathBuf>> {
     let file_name = if environment.os == "windows" {
         "bin/java.exe"

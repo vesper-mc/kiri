@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 
 use kiri_command::HelpPage;
+use kiri_core::{
+    instance::{QuickPlay, Resolution},
+    launch::LaunchOptions,
+};
 use kiri_meta::manifest::VersionKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,10 +16,13 @@ pub enum Action {
     },
     Run {
         version: Option<String>,
+        dry_run: bool,
+        options: LaunchOptions,
     },
     Launch {
         instance: String,
         dry_run: bool,
+        options: LaunchOptions,
     },
     Instance(InstanceAction),
     Mod(ModAction),
@@ -43,6 +50,10 @@ pub enum InstanceAction {
         instance: String,
         setting: Option<InstanceSetting>,
     },
+    Duplicate {
+        source: String,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +70,10 @@ pub enum InstanceSetting {
     Memory(Option<u32>),
     Java(Option<PathBuf>),
     JvmArgs(Vec<String>),
+    Resolution(Option<Resolution>),
+    Demo(bool),
+    QuickPlay(Option<QuickPlay>),
+    QuickPlayPath(Option<PathBuf>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

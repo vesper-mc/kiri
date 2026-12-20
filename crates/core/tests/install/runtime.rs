@@ -16,7 +16,7 @@ const LINUX: Environment = environment("linux", "x86_64");
 const MAC_ARM: Environment = environment("osx", "arm64");
 const WINDOWS: Environment = environment("windows", "x86_64");
 
-const fn environment(os: &'static str, arch: &'static str) -> Environment {
+const fn environment(os: &'static str, arch: &'static str) -> Environment<'static> {
     Environment {
         os,
         arch,
@@ -84,7 +84,7 @@ impl Fixture {
     async fn install(
         &self,
         paths: &Paths,
-        environment: Environment,
+        environment: Environment<'static>,
         component: &str,
     ) -> kiri_core::Result<PathBuf> {
         let (events, _receiver) = unbounded_channel();
@@ -95,7 +95,7 @@ impl Fixture {
     async fn install_reporting(
         &self,
         paths: &Paths,
-        environment: Environment,
+        environment: Environment<'static>,
         component: &str,
         events: &kiri_net::event::EventSender,
     ) -> kiri_core::Result<PathBuf> {

@@ -28,10 +28,7 @@ fn instance(name: &str, version: &str) -> Instance {
     Instance {
         name: name.to_owned(),
         version: version.to_owned(),
-        loader: None,
-        jvm_args: Vec::new(),
-        max_memory_mib: None,
-        java_path: None,
+        ..Instance::default()
     }
 }
 
