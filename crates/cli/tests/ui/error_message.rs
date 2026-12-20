@@ -147,6 +147,19 @@ fn cannot_start_missing_java_adds_edit_hint() {
 }
 
 #[test]
+fn vanilla_instance_mod_error_suggests_setting_a_loader() {
+    let error: anyhow::Error = kiri_mods::Error::VanillaInstance {
+        instance: "main".to_owned(),
+    }
+    .into();
+
+    assert_eq!(
+        describe(&error),
+        "instance main is vanilla and has no mod loader\nset one with `instance edit main loader <fabric|forge|quilt|neoforge>`"
+    );
+}
+
+#[test]
 fn unrelated_errors_pass_through_unchanged() {
     let not_found: anyhow::Error = Error::NotFound {
         what: "instance",

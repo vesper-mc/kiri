@@ -5,6 +5,7 @@ pub mod libraries;
 pub mod loader;
 pub mod manifest;
 pub mod maven;
+pub mod modrinth;
 pub mod profile;
 pub mod quilt;
 pub mod rules;

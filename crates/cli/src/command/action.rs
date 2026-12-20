@@ -18,6 +18,7 @@ pub enum Action {
         dry_run: bool,
     },
     Instance(InstanceAction),
+    Mod(ModAction),
     Account(AccountAction),
     Login(LoginAction),
     Theme(ThemeAction),
@@ -74,6 +75,29 @@ pub enum LoaderKindArg {
     Forge,
     Quilt,
     NeoForge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModAction {
+    Search {
+        query: String,
+    },
+    List {
+        instance: String,
+    },
+    Install {
+        instance: String,
+        project: String,
+        version: Option<String>,
+    },
+    Update {
+        instance: String,
+        project: Option<String>,
+    },
+    Remove {
+        instance: String,
+        project: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -633,6 +633,7 @@ dependencies = [
  "kiri-fs",
  "kiri-loader",
  "kiri-meta",
+ "kiri-mods",
  "kiri-net",
  "kiri-registry",
  "serde",
@@ -697,6 +698,24 @@ dependencies = [
  "kiri-fs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kiri-mods"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "kiri-fs",
+ "kiri-meta",
+ "kiri-net",
+ "kiri-registry",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

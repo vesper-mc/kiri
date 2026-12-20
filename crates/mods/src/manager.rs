@@ -1,0 +1,446 @@
+use std::{
+    borrow::Cow,
+    collections::{HashSet, VecDeque},
+    fs, io,
+    path::PathBuf,
+};
+
+use kiri_meta::{
+    loader::LoaderKind,
+    modrinth::{Dependency, DependencyType, Project, ProjectVersion, VersionFile, select_version},
+};
+use kiri_net::{
+    download::{Download, download_all},
+    event::EventSender,
+};
+use reqwest::Client;
+
+use crate::{
+    client::ModrinthClient,
+    error::{Error, Result},
+    manifest::{InstalledMod, ModManifest},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModList {
+    pub managed: Vec<InstalledMod>,
+    pub unmanaged: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallOutcome {
+    pub installed: Vec<InstalledMod>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModUpdate {
+    pub slug: String,
+    pub from_version: String,
+    pub to_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateOutcome {
+    pub updated: Vec<ModUpdate>,
+    pub up_to_date: usize,
+    pub skipped: Vec<(String, String)>,
+}
+
+struct PlannedInstall {
+    entry: InstalledMod,
+    url: String,
+}
+
+pub struct ModManager<'a> {
+    http: &'a Client,
+    api: ModrinthClient<'a>,
+    mods_dir: PathBuf,
+    manifest_path: PathBuf,
+    events: &'a EventSender,
+}
+
+impl<'a> ModManager<'a> {
+    pub fn new(
+        http: &'a Client,
+        mods_dir: PathBuf,
+        manifest_path: PathBuf,
+        events: &'a EventSender,
+    ) -> Self {
+        Self {
+            http,
+            api: ModrinthClient::new(http),
+            mods_dir,
+            manifest_path,
+            events,
+        }
+    }
+
+    pub fn with_base_url(mut self, url: impl Into<Cow<'a, str>>) -> Self {
+        self.api = self.api.with_base_url(url);
+        self
+    }
+
+    pub fn list(&self) -> Result<ModList> {
+        let manifest = ModManifest::load(&self.manifest_path)?;
+        let managed: Vec<InstalledMod> = manifest.entries().iter().cloned().collect();
+        let managed_files: HashSet<&str> = managed
+            .iter()
+            .map(|entry| entry.filename.as_str())
+            .collect();
+        let mut unmanaged = Vec::new();
+        match fs::read_dir(&self.mods_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|source| Error::io(&self.mods_dir, source))?;
+                    let name = entry.file_name();
+                    let Some(filename) = name.to_str() else {
+                        continue;
+                    };
+                    if filename.ends_with(".jar") && !managed_files.contains(filename) {
+                        unmanaged.push(filename.to_owned());
+                    }
+                }
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(Error::io(&self.mods_dir, source)),
+        }
+
+        unmanaged.sort();
+        Ok(ModList { managed, unmanaged })
+    }
+
+    pub async fn install(
+        &self,
+        slug_or_id: &str,
+        version_filter: Option<&str>,
+        game_version: &str,
+        loader: LoaderKind,
+    ) -> Result<InstallOutcome> {
+        let mut manifest = ModManifest::load(&self.manifest_path)?;
+        let project = self.api.project(slug_or_id).await?;
+        if project.project_type != "mod" {
+            return Err(Error::NotAMod {
+                slug: project.slug,
+                kind: project.project_type,
+            });
+        }
+
+        let versions = self
+            .api
+            .project_versions(&project.id, game_version, loader)
+            .await?;
+        let selected = select_version(&versions, version_filter).ok_or_else(|| {
+            Error::NoCompatibleVersion {
+                slug: project.slug.clone(),
+                game_version: game_version.to_owned(),
+                loader,
+            }
+        })?;
+
+        let mut planned = Vec::new();
+        let mut visited = HashSet::new();
+        visited.insert(project.id.clone());
+        let root_file = require_file(&project.slug, selected)?;
+        let root_entry = installed_entry(&project, selected, root_file, false)?;
+        let mut queue: VecDeque<Dependency> = selected
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.dependency_type == DependencyType::Required)
+            .cloned()
+            .collect();
+        planned.push(PlannedInstall {
+            entry: root_entry,
+            url: root_file.url.clone(),
+        });
+
+        self.resolve_dependencies(
+            &manifest,
+            &mut visited,
+            &mut queue,
+            &mut planned,
+            game_version,
+            loader,
+        )
+        .await?;
+
+        self.download_planned(&planned).await?;
+
+        let installed = self.commit_planned(&mut manifest, planned)?;
+        Ok(InstallOutcome { installed })
+    }
+
+    pub async fn update(
+        &self,
+        target: Option<&str>,
+        game_version: &str,
+        loader: LoaderKind,
+    ) -> Result<UpdateOutcome> {
+        let mut manifest = ModManifest::load(&self.manifest_path)?;
+        let candidates: Vec<InstalledMod> = match target {
+            Some(slug) => vec![
+                manifest
+                    .get(slug)
+                    .or_else(|| manifest.get_by_project_id(slug))
+                    .cloned()
+                    .ok_or_else(|| Error::NotFound {
+                        what: "mod",
+                        name: slug.to_owned(),
+                    })?,
+            ],
+            None => manifest.entries().iter().cloned().collect(),
+        };
+
+        let mut planned = Vec::new();
+        let mut updated = Vec::new();
+        let mut skipped = Vec::new();
+        let mut up_to_date = 0;
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut queue: VecDeque<Dependency> = VecDeque::new();
+
+        for current in candidates {
+            let versions = self
+                .api
+                .project_versions(&current.project_id, game_version, loader)
+                .await?;
+            let Some(latest) = select_version(&versions, None) else {
+                if target.is_some() {
+                    return Err(Error::NoCompatibleVersion {
+                        slug: current.slug,
+                        game_version: game_version.to_owned(),
+                        loader,
+                    });
+                }
+
+                skipped.push((
+                    current.slug,
+                    format!("no version for Minecraft {game_version} ({loader})"),
+                ));
+                continue;
+            };
+
+            if latest.id == current.version_id {
+                up_to_date += 1;
+                continue;
+            }
+
+            let file = require_file(&current.slug, latest)?;
+            kiri_fs::safe_segment(&file.filename)?;
+            visited.insert(current.project_id.clone());
+            updated.push(ModUpdate {
+                slug: current.slug.clone(),
+                from_version: current.version_number.clone(),
+                to_version: latest.version_number.clone(),
+            });
+            queue.extend(
+                latest
+                    .dependencies
+                    .iter()
+                    .filter(|dependency| dependency.dependency_type == DependencyType::Required)
+                    .cloned(),
+            );
+            planned.push(PlannedInstall {
+                entry: InstalledMod {
+                    project_id: current.project_id,
+                    slug: current.slug,
+                    title: current.title,
+                    version_id: latest.id.clone(),
+                    version_number: latest.version_number.clone(),
+                    filename: file.filename.clone(),
+                    sha1: file.hashes.sha1.clone(),
+                    size: file.size,
+                    dependency: current.dependency,
+                },
+                url: file.url.clone(),
+            });
+        }
+
+        if planned.is_empty() {
+            return Ok(UpdateOutcome {
+                updated,
+                up_to_date,
+                skipped,
+            });
+        }
+
+        self.resolve_dependencies(
+            &manifest,
+            &mut visited,
+            &mut queue,
+            &mut planned,
+            game_version,
+            loader,
+        )
+        .await?;
+
+        self.download_planned(&planned).await?;
+        let _ = self.commit_planned(&mut manifest, planned)?;
+
+        Ok(UpdateOutcome {
+            updated,
+            up_to_date,
+            skipped,
+        })
+    }
+
+    pub fn remove(&self, slug_or_id: &str) -> Result<InstalledMod> {
+        let mut manifest = ModManifest::load(&self.manifest_path)?;
+        let removed = manifest.remove(slug_or_id).ok_or_else(|| Error::NotFound {
+            what: "mod",
+            name: slug_or_id.to_owned(),
+        })?;
+        let file = self
+            .mods_dir
+            .join(kiri_fs::safe_segment(&removed.filename)?);
+        match fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(Error::io(&file, source)),
+        }
+
+        manifest.save(&self.manifest_path)?;
+        Ok(removed)
+    }
+
+    async fn resolve_dependencies(
+        &self,
+        manifest: &ModManifest,
+        visited: &mut HashSet<String>,
+        queue: &mut VecDeque<Dependency>,
+        planned: &mut Vec<PlannedInstall>,
+        game_version: &str,
+        loader: LoaderKind,
+    ) -> Result<()> {
+        while let Some(dependency) = queue.pop_front() {
+            let (project, version) = match (dependency.version_id, dependency.project_id) {
+                (Some(version_id), maybe_project_id) => {
+                    if let Some(project_id) = &maybe_project_id
+                        && (visited.contains(project_id)
+                            || manifest.get_by_project_id(project_id).is_some())
+                    {
+                        continue;
+                    }
+
+                    let version = self.api.version(&version_id).await?;
+                    if visited.contains(&version.project_id)
+                        || manifest.get_by_project_id(&version.project_id).is_some()
+                    {
+                        continue;
+                    }
+
+                    let project = self.api.project(&version.project_id).await?;
+                    (project, version)
+                }
+                (None, Some(project_id)) => {
+                    if visited.contains(&project_id)
+                        || manifest.get_by_project_id(&project_id).is_some()
+                    {
+                        continue;
+                    }
+
+                    let project = self.api.project(&project_id).await?;
+                    let versions = self
+                        .api
+                        .project_versions(&project.id, game_version, loader)
+                        .await?;
+                    let version = select_version(&versions, None).cloned().ok_or_else(|| {
+                        Error::NoCompatibleVersion {
+                            slug: project.slug.clone(),
+                            game_version: game_version.to_owned(),
+                            loader,
+                        }
+                    })?;
+                    (project, version)
+                }
+                (None, None) => continue,
+            };
+
+            visited.insert(project.id.clone());
+            let file = require_file(&project.slug, &version)?;
+            let entry = installed_entry(&project, &version, file, true)?;
+            queue.extend(
+                version
+                    .dependencies
+                    .iter()
+                    .filter(|next| next.dependency_type == DependencyType::Required)
+                    .cloned(),
+            );
+            planned.push(PlannedInstall {
+                entry,
+                url: file.url.clone(),
+            });
+        }
+
+        Ok(())
+    }
+
+    async fn download_planned(&self, planned: &[PlannedInstall]) -> Result<()> {
+        let downloads: Vec<Download<'_>> = planned
+            .iter()
+            .map(|item| Download {
+                url: Cow::Borrowed(&item.url),
+                path: self.mods_dir.join(&item.entry.filename),
+                sha1: Some(&item.entry.sha1),
+                size: Some(item.entry.size),
+            })
+            .collect();
+        download_all(self.http, &downloads, self.events).await?;
+        Ok(())
+    }
+
+    fn commit_planned(
+        &self,
+        manifest: &mut ModManifest,
+        planned: Vec<PlannedInstall>,
+    ) -> Result<Vec<InstalledMod>> {
+        let mut installed = Vec::with_capacity(planned.len());
+        for item in planned {
+            let new_filename = item.entry.filename.clone();
+            if let Some(previous) = manifest.upsert(item.entry.clone())
+                && previous.filename != new_filename
+            {
+                let old_file = self
+                    .mods_dir
+                    .join(kiri_fs::safe_segment(&previous.filename)?);
+                match fs::remove_file(&old_file) {
+                    Ok(()) => {}
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                    Err(source) => {
+                        tracing::warn!(path = %old_file.display(), %source, "could not remove replaced mod jar");
+                    }
+                }
+            }
+
+            installed.push(item.entry);
+        }
+
+        manifest.save(&self.manifest_path)?;
+        Ok(installed)
+    }
+}
+
+fn require_file<'a>(slug: &str, version: &'a ProjectVersion) -> Result<&'a VersionFile> {
+    version.primary_file().ok_or_else(|| Error::NoVersionFile {
+        slug: slug.to_owned(),
+        version: version.version_number.clone(),
+    })
+}
+
+fn installed_entry(
+    project: &Project,
+    version: &ProjectVersion,
+    file: &VersionFile,
+    dependency: bool,
+) -> Result<InstalledMod> {
+    kiri_fs::safe_segment(&file.filename)?;
+    Ok(InstalledMod {
+        project_id: project.id.clone(),
+        slug: project.slug.clone(),
+        title: project.title.clone(),
+        version_id: version.id.clone(),
+        version_number: version.version_number.clone(),
+        filename: file.filename.clone(),
+        sha1: file.hashes.sha1.clone(),
+        size: file.size,
+        dependency,
+    })
+}

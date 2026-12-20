@@ -26,6 +26,7 @@ kiri-registry.workspace = true
 kiri-net.workspace = true
 kiri-auth.workspace = true
 kiri-loader.workspace = true
+kiri-mods.workspace = true
 kiri-core.workspace = true
 kiri-meta.workspace = true
 kiri-command.workspace = true

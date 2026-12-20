@@ -8,6 +8,7 @@ pub mod instance;
 pub mod listed;
 pub mod loader_tag;
 pub mod login;
+pub mod mods;
 pub mod path_complete;
 pub mod registry;
 pub mod theme;
@@ -37,6 +38,7 @@ pub fn build() -> Commands {
         run(),
         launch(),
         instance::command(),
+        mods::command(),
         account::command(),
         login::command(),
         theme::command(),

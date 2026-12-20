@@ -19,6 +19,10 @@ pub fn describe(error: &anyhow::Error) -> String {
         return describe_loader(loader, error);
     }
 
+    if let Some(mods) = error.downcast_ref::<kiri_mods::Error>() {
+        return describe_mods(mods, error);
+    }
+
     let rendered = format!("{error:#}");
     if rendered.starts_with("cannot start ")
         && error
@@ -82,6 +86,18 @@ fn describe_loader(loader: &kiri_loader::Error, error: &anyhow::Error) -> String
     match loader {
         kiri_loader::Error::Net(net) => describe_net(net, error),
         kiri_loader::Error::Io { path, source } => describe_io(path, source),
+        _ => format!("{error:#}"),
+    }
+}
+
+fn describe_mods(mods: &kiri_mods::Error, error: &anyhow::Error) -> String {
+    match mods {
+        kiri_mods::Error::Net(net) => describe_net(net, error),
+        kiri_mods::Error::Io { path, source } => describe_io(path, source),
+        kiri_mods::Error::Http { url, source } => describe_http(url, source),
+        kiri_mods::Error::VanillaInstance { instance } => format!(
+            "instance {instance} is vanilla and has no mod loader\nset one with `instance edit {instance} loader <fabric|forge|quilt|neoforge>`"
+        ),
         _ => format!("{error:#}"),
     }
 }

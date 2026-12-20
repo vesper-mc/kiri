@@ -31,6 +31,7 @@ kiri-registry = { path = "crates/registry" }
 kiri-net = { path = "crates/net" }
 kiri-auth = { path = "crates/auth" }
 kiri-loader = { path = "crates/loader" }
+kiri-mods = { path = "crates/mods" }
 kiri-core = { path = "crates/core" }
 kiri-meta = { path = "crates/meta" }
 kiri-command = { path = "crates/command" }

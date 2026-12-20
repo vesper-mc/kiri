@@ -158,3 +158,16 @@ fn safe_library_rejects_escapes() {
         Err(Error::UnsafePath(_))
     ));
 }
+
+#[test]
+fn instance_mods_paths_live_in_instance_directory() {
+    let paths = Paths::new("/data/kiri");
+    assert_eq!(
+        paths.instance_mods_dir("main"),
+        PathBuf::from("/data/kiri/instances/main/.minecraft/mods")
+    );
+    assert_eq!(
+        paths.instance_mods_json("main"),
+        PathBuf::from("/data/kiri/instances/main/mods.json")
+    );
+}

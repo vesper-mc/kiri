@@ -141,6 +141,14 @@ impl Paths {
             .get(["instances", name, ".minecraft", "resources"])
     }
 
+    pub fn instance_mods_dir(&self, name: &str) -> PathBuf {
+        self.root.get(["instances", name, ".minecraft", "mods"])
+    }
+
+    pub fn instance_mods_json(&self, name: &str) -> PathBuf {
+        self.root.get(["instances", name, "mods.json"])
+    }
+
     pub fn shell_history(&self) -> PathBuf {
         self.root.get(["history"])
     }
