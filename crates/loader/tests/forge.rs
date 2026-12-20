@@ -461,8 +461,11 @@ mod modern_unix {
 
         assert!(matches!(
             error,
-            Error::ForgeProcessor { processor, detail }
-                if processor == "net.minecraftforge:tool:1.0" && detail.contains("boom details")
+            Error::Processor {
+                loader: "Forge",
+                processor,
+                detail,
+            } if processor == "net.minecraftforge:tool:1.0" && detail.contains("boom details")
         ));
     }
 

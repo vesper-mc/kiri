@@ -53,16 +53,19 @@ impl LoaderPaths {
             LoaderKind::Forge => self
                 .root
                 .get(["loaders", "forge", game, loader, "version.json"]),
+            LoaderKind::Quilt => {
+                self.root
+                    .get(["loaders", "quilt", game, &format!("{loader}.json")])
+            }
+            LoaderKind::NeoForge => {
+                self.root
+                    .get(["loaders", "neoforge", game, loader, "version.json"])
+            }
         })
     }
 
     pub fn forge_dir(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
-        Ok(self.root.get([
-            "loaders",
-            "forge",
-            safe_segment(game_version)?,
-            safe_segment(forge_version)?,
-        ]))
+        self.loader_dir("forge", game_version, forge_version)
     }
 
     pub fn forge_installer(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
@@ -79,5 +82,40 @@ impl LoaderPaths {
         Ok(self
             .forge_dir(game_version, forge_version)?
             .join(".installed"))
+    }
+
+    pub fn neoforge_dir(&self, game_version: &str, neoforge_version: &str) -> Result<PathBuf> {
+        self.loader_dir("neoforge", game_version, neoforge_version)
+    }
+
+    pub fn neoforge_installer(
+        &self,
+        game_version: &str,
+        neoforge_version: &str,
+    ) -> Result<PathBuf> {
+        Ok(self
+            .neoforge_dir(game_version, neoforge_version)?
+            .join("installer.jar"))
+    }
+
+    pub fn neoforge_data_dir(&self, game_version: &str, neoforge_version: &str) -> Result<PathBuf> {
+        Ok(self
+            .neoforge_dir(game_version, neoforge_version)?
+            .join("data"))
+    }
+
+    pub fn neoforge_marker(&self, game_version: &str, neoforge_version: &str) -> Result<PathBuf> {
+        Ok(self
+            .neoforge_dir(game_version, neoforge_version)?
+            .join(".installed"))
+    }
+
+    fn loader_dir(&self, kind: &str, game_version: &str, loader_version: &str) -> Result<PathBuf> {
+        Ok(self.root.get([
+            "loaders",
+            kind,
+            safe_segment(game_version)?,
+            safe_segment(loader_version)?,
+        ]))
     }
 }

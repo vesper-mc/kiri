@@ -181,6 +181,8 @@ fn loaders() -> Node {
         .help("List available mod loader versions for a Minecraft version")
         .then(kind("fabric", LoaderKindArg::Fabric))
         .then(kind("forge", LoaderKindArg::Forge))
+        .then(kind("quilt", LoaderKindArg::Quilt))
+        .then(kind("neoforge", LoaderKindArg::NeoForge))
 }
 
 fn run() -> Node {

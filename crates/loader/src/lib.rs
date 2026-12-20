@@ -1,7 +1,9 @@
 pub mod error;
 pub mod fabric;
 pub mod forge;
+pub mod neoforge;
 pub mod paths;
+pub mod quilt;
 
 use kiri_meta::{libraries, rules::Environment, version::Library};
 use kiri_net::{

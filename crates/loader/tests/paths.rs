@@ -26,6 +26,18 @@ fn loader_and_forge_paths_live_under_loaders() {
         PathBuf::from("/data/kiri/loaders/forge/1.20.1/47.3.0/version.json")
     );
     assert_eq!(
+        paths
+            .loader_profile(LoaderKind::Quilt, "1.21.1", "0.27.1")
+            .unwrap(),
+        PathBuf::from("/data/kiri/loaders/quilt/1.21.1/0.27.1.json")
+    );
+    assert_eq!(
+        paths
+            .loader_profile(LoaderKind::NeoForge, "1.21.1", "21.1.72")
+            .unwrap(),
+        PathBuf::from("/data/kiri/loaders/neoforge/1.21.1/21.1.72/version.json")
+    );
+    assert_eq!(
         paths.forge_installer("1.20.1", "47.3.0").unwrap(),
         PathBuf::from("/data/kiri/loaders/forge/1.20.1/47.3.0/installer.jar")
     );
@@ -36,6 +48,18 @@ fn loader_and_forge_paths_live_under_loaders() {
     assert_eq!(
         paths.forge_marker("1.20.1", "47.3.0").unwrap(),
         PathBuf::from("/data/kiri/loaders/forge/1.20.1/47.3.0/.installed")
+    );
+    assert_eq!(
+        paths.neoforge_installer("1.21.1", "21.1.72").unwrap(),
+        PathBuf::from("/data/kiri/loaders/neoforge/1.21.1/21.1.72/installer.jar")
+    );
+    assert_eq!(
+        paths.neoforge_data_dir("1.21.1", "21.1.72").unwrap(),
+        PathBuf::from("/data/kiri/loaders/neoforge/1.21.1/21.1.72/data")
+    );
+    assert_eq!(
+        paths.neoforge_marker("1.21.1", "21.1.72").unwrap(),
+        PathBuf::from("/data/kiri/loaders/neoforge/1.21.1/21.1.72/.installed")
     );
 }
 
@@ -52,6 +76,14 @@ fn safe_paths_reject_escapes() {
     ));
     assert!(matches!(
         paths.loader_profile(LoaderKind::Forge, "1.20.1", ".hidden"),
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(matches!(
+        paths.loader_profile(LoaderKind::Quilt, "../1.21.1", "0.27.1"),
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(matches!(
+        paths.loader_profile(LoaderKind::NeoForge, "1.21.1", ".hidden"),
         Err(Error::UnsafePath(_))
     ));
 }

@@ -147,6 +147,20 @@ fn loaders_take_a_kind_and_an_optional_version() {
             version: Some("1.20.1".to_owned())
         }
     );
+    assert_eq!(
+        action("loaders quilt 1.21.1"),
+        Action::Loaders {
+            kind: LoaderKindArg::Quilt,
+            version: Some("1.21.1".to_owned())
+        }
+    );
+    assert_eq!(
+        action("loaders neoforge"),
+        Action::Loaders {
+            kind: LoaderKindArg::NeoForge,
+            version: None
+        }
+    );
 }
 
 #[test]
@@ -200,6 +214,40 @@ fn instance_add_grows_from_a_name_to_a_loader_version() {
             Some("1.20.1"),
             LoaderChoice::Forge(Some("47.2.0".to_owned()))
         )
+    );
+    assert_eq!(
+        action("instance add main 1.21.1 quilt"),
+        adding("main", Some("1.21.1"), LoaderChoice::Quilt(None))
+    );
+    assert_eq!(
+        action("instance add main 1.21.1 quilt 0.27.1"),
+        adding(
+            "main",
+            Some("1.21.1"),
+            LoaderChoice::Quilt(Some("0.27.1".to_owned()))
+        )
+    );
+    assert_eq!(
+        action("instance add main 1.21.1 neoforge"),
+        adding("main", Some("1.21.1"), LoaderChoice::NeoForge(None))
+    );
+    assert_eq!(
+        action("instance add main 1.21.1 neoforge 21.1.72"),
+        adding(
+            "main",
+            Some("1.21.1"),
+            LoaderChoice::NeoForge(Some("21.1.72".to_owned()))
+        )
+    );
+    assert_eq!(
+        action("instance edit main loader quilt 0.27.1"),
+        editing(InstanceSetting::Loader(LoaderChoice::Quilt(Some(
+            "0.27.1".to_owned()
+        ))))
+    );
+    assert_eq!(
+        action("instance edit main loader neoforge"),
+        editing(InstanceSetting::Loader(LoaderChoice::NeoForge(None)))
     );
 }
 
@@ -471,6 +519,34 @@ fn loader_versions_come_from_the_cache_of_the_instances_minecraft_version() {
     assert_eq!(texts(&edit), expected);
     assert_eq!(texts(&add), expected);
     assert!(other.items.is_empty());
+
+    fs::write(
+        data_home.join("cache/quilt_loaders_1.20.1.json"),
+        r#"[{"loader": {"version": "0.27.1"}}, {"loader": {"version": "0.28.0-beta.1"}}]"#,
+    )
+    .unwrap();
+    let quilt_edit = commands.suggest(&candidates, "instance edit main loader quilt ", 32);
+    assert_eq!(
+        texts(&quilt_edit),
+        vec![
+            ("0.27.1".to_owned(), Some("stable".to_owned())),
+            ("0.28.0-beta.1".to_owned(), None),
+        ]
+    );
+
+    fs::write(
+        data_home.join("cache/neoforge_maven_metadata.xml"),
+        "<metadata><versioning><versions><version>20.1.5-beta</version><version>20.1.4</version></versions></versioning></metadata>",
+    )
+    .unwrap();
+    let neoforge_edit = commands.suggest(&candidates, "instance edit main loader neoforge ", 35);
+    assert_eq!(
+        texts(&neoforge_edit),
+        vec![
+            ("20.1.5-beta".to_owned(), None),
+            ("20.1.4".to_owned(), Some("stable".to_owned())),
+        ]
+    );
 }
 
 #[test]

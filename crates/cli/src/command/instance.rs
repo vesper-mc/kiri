@@ -6,7 +6,7 @@ use std::{
 use anyhow::Result;
 use kiri_command::{Command, Many, Suggestion, U32, Word, quote_argv};
 use kiri_core::{instance::Instance, registry::instance::InstanceRegistry};
-use kiri_loader::{fabric, forge};
+use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_meta::loader::LoaderKind;
 use kiri_registry::PersistedRegistry;
 
@@ -20,7 +20,7 @@ use crate::{
         install::{install, install_loader, require_version},
         instance_names,
         listed::loader_name,
-        loader_tag::{fabric_tag, forge_tags},
+        loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
         registry::{self, find},
         string,
     },
@@ -186,6 +186,8 @@ fn choice_from_kind(kind: LoaderKind) -> LoaderChoice {
     match kind {
         LoaderKind::Fabric => LoaderChoice::Fabric(None),
         LoaderKind::Forge => LoaderChoice::Forge(None),
+        LoaderKind::Quilt => LoaderChoice::Quilt(None),
+        LoaderKind::NeoForge => LoaderChoice::NeoForge(None),
     }
 }
 
@@ -232,7 +234,9 @@ fn add_command() -> Node {
                     .help("Minecraft version; omit it to see the latest ones")
                     .executes(move |ctx| Ok(finish(ctx, LoaderChoice::Vanilla)))
                     .then(fabric_node(minecraft_version, finish))
-                    .then(forge_node(minecraft_version, finish)),
+                    .then(forge_node(minecraft_version, finish))
+                    .then(quilt_node(minecraft_version, finish))
+                    .then(neoforge_node(minecraft_version, finish)),
             ),
     )
 }
@@ -295,6 +299,64 @@ fn forge_node(minecraft_version: MinecraftVersion, finish: Finish) -> Node {
         )
 }
 
+fn quilt_node(minecraft_version: MinecraftVersion, finish: Finish) -> Node {
+    let versions = Word::new()
+        .suggests(move |ctx| {
+            minecraft_version(ctx)
+                .map(|version| quilt::cached_versions(&ctx.source.paths.loader(), &version))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|entry| match quilt_tag(&entry) {
+                    Some(tag) => Suggestion::described(entry.version, tag),
+                    None => Suggestion::new(entry.version),
+                })
+                .collect()
+        })
+        .preserve_order();
+    Command::literal("quilt")
+        .help("Quilt mod loader")
+        .executes(move |ctx| Ok(finish(ctx, LoaderChoice::Quilt(None))))
+        .then(
+            Command::arg("loader-version", versions)
+                .help("Quilt loader version; omit it for the latest stable")
+                .executes(move |ctx| {
+                    Ok(finish(
+                        ctx,
+                        LoaderChoice::Quilt(Some(string(ctx, "loader-version"))),
+                    ))
+                }),
+        )
+}
+
+fn neoforge_node(minecraft_version: MinecraftVersion, finish: Finish) -> Node {
+    let versions = Word::new()
+        .suggests(move |ctx| {
+            minecraft_version(ctx)
+                .map(|version| neoforge::cached_versions(&ctx.source.paths.loader(), &version))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|entry| match neoforge_tag(&entry) {
+                    Some(tag) => Suggestion::described(entry.version, tag),
+                    None => Suggestion::new(entry.version),
+                })
+                .collect()
+        })
+        .preserve_order();
+    Command::literal("neoforge")
+        .help("NeoForge mod loader")
+        .executes(move |ctx| Ok(finish(ctx, LoaderChoice::NeoForge(None))))
+        .then(
+            Command::arg("loader-version", versions)
+                .help("NeoForge version; omit it for the latest stable")
+                .executes(move |ctx| {
+                    Ok(finish(
+                        ctx,
+                        LoaderChoice::NeoForge(Some(string(ctx, "loader-version"))),
+                    ))
+                }),
+        )
+}
+
 fn editing(ctx: Ctx, setting: Option<InstanceSetting>) -> Action {
     Action::Instance(InstanceAction::Edit {
         instance: string(ctx, "instance"),
@@ -347,7 +409,9 @@ fn edit_command() -> Node {
                                 }),
                         )
                         .then(fabric_node(minecraft_version, finish))
-                        .then(forge_node(minecraft_version, finish)),
+                        .then(forge_node(minecraft_version, finish))
+                        .then(quilt_node(minecraft_version, finish))
+                        .then(neoforge_node(minecraft_version, finish)),
                 )
                 .then(
                     Command::literal("memory")

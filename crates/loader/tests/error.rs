@@ -9,13 +9,23 @@ fn io_keeps_the_path_and_source() {
 }
 
 #[test]
-fn loader_unavailable_names_loader_and_game_version() {
-    let error = Error::LoaderUnavailable {
-        loader: "fabric",
-        game_version: "1.20.1".to_owned(),
+fn installer_and_processor_errors_name_loader() {
+    let installer = Error::Installer {
+        loader: "NeoForge",
+        detail: "missing version.json".to_owned(),
     };
     assert_eq!(
-        error.to_string(),
-        "no fabric versions available for Minecraft 1.20.1"
+        installer.to_string(),
+        "invalid NeoForge installer: missing version.json"
+    );
+
+    let processor = Error::Processor {
+        loader: "Forge",
+        processor: "net.minecraftforge:tool:1.0".to_owned(),
+        detail: "exit 1".to_owned(),
+    };
+    assert_eq!(
+        processor.to_string(),
+        "Forge processor net.minecraftforge:tool:1.0 failed: exit 1"
     );
 }

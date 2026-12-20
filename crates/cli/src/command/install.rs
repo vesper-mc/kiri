@@ -1,4 +1,7 @@
-use std::{env, path::Path};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Result, anyhow};
 use kiri_core::{
@@ -8,6 +11,8 @@ use kiri_core::{
 use kiri_loader::{
     fabric::{self, FabricInstaller},
     forge::{self, ForgeInstaller},
+    neoforge::{self, NeoForgeInstaller},
+    quilt::{self, QuiltInstaller},
 };
 use kiri_meta::{
     loader::Loader,
@@ -97,34 +102,8 @@ pub async fn install_loader(
             Ok(Some(Loader::fabric(resolved.version.clone())))
         }
         LoaderChoice::Forge(requested_version) => {
-            let java_executable = match java_path {
-                Some(path) => path.to_path_buf(),
-                None => {
-                    let (component, major_version) = vanilla
-                        .and_then(|version| version.java_version.as_ref())
-                        .map_or(
-                            (LEGACY_RUNTIME_COMPONENT, LEGACY_JAVA_MAJOR_VERSION),
-                            |java| (java.component.as_str(), java.major_version),
-                        );
-                    let (events, receiver) = unbounded_channel();
-                    let summary = spawn_summary(receiver, theme.clone());
-                    let installed = RuntimeInstaller::new(client, context.paths(), &events)
-                        .install(component)
-                        .await;
-                    drop(events);
-                    let _ = summary.await?;
-                    match installed {
-                        Err(Error::RuntimeUnavailable { .. }) => java::find(
-                            env::var_os("JAVA_HOME").as_deref(),
-                            env::var_os("PATH").as_deref(),
-                            major_version,
-                        )
-                        .await
-                        .map(|found| found.executable)?,
-                        installed => installed?,
-                    }
-                }
-            };
+            let java_executable =
+                resolve_java_executable(context, vanilla, java_path, &theme).await?;
             let loader_paths = context.paths().loader();
             let versions = forge::fetch_versions(client, &loader_paths, mc_version).await?;
             let resolved =
@@ -146,6 +125,88 @@ pub async fn install_loader(
             );
             Ok(Some(Loader::forge(resolved.version.clone())))
         }
+        LoaderChoice::Quilt(requested_version) => {
+            let loader_paths = context.paths().loader();
+            let versions = quilt::fetch_versions(client, &loader_paths, mc_version).await?;
+            let resolved =
+                quilt::resolve_version(&versions, requested_version.as_deref(), mc_version)?;
+            let (events, receiver) = unbounded_channel();
+            let summary = spawn_summary(receiver, theme.clone());
+            let installed = QuiltInstaller::new(client, &loader_paths, &events)
+                .install(mc_version, &resolved.version)
+                .await;
+            drop(events);
+            installed?;
+
+            let summary = summary.await?;
+            print_installed(
+                &format!("quilt {} for {mc_version}", resolved.version),
+                stopwatch.elapsed().as_secs_f64(),
+                &summary,
+                &theme,
+            );
+            Ok(Some(Loader::quilt(resolved.version.clone())))
+        }
+        LoaderChoice::NeoForge(requested_version) => {
+            let java_executable =
+                resolve_java_executable(context, vanilla, java_path, &theme).await?;
+            let loader_paths = context.paths().loader();
+            let versions = neoforge::fetch_versions(client, &loader_paths, mc_version).await?;
+            let resolved =
+                neoforge::resolve_version(&versions, requested_version.as_deref(), mc_version)?;
+            let (events, receiver) = unbounded_channel();
+            let summary = spawn_summary(receiver, theme.clone());
+            let installed = NeoForgeInstaller::new(client, &loader_paths, &events)
+                .install(mc_version, &resolved.version, &java_executable)
+                .await;
+            drop(events);
+            installed?;
+
+            let summary = summary.await?;
+            print_installed(
+                &format!("neoforge {} for {mc_version}", resolved.version),
+                stopwatch.elapsed().as_secs_f64(),
+                &summary,
+                &theme,
+            );
+            Ok(Some(Loader::neoforge(resolved.version.clone())))
+        }
+    }
+}
+
+async fn resolve_java_executable(
+    context: &Context,
+    vanilla: Option<&Version>,
+    java_path: Option<&Path>,
+    theme: &Theme,
+) -> Result<PathBuf> {
+    if let Some(path) = java_path {
+        return Ok(path.to_path_buf());
+    }
+
+    let (component, major_version) = vanilla
+        .and_then(|version| version.java_version.as_ref())
+        .map_or(
+            (LEGACY_RUNTIME_COMPONENT, LEGACY_JAVA_MAJOR_VERSION),
+            |java| (java.component.as_str(), java.major_version),
+        );
+    let (events, receiver) = unbounded_channel();
+    let summary = spawn_summary(receiver, theme.clone());
+    let installed = RuntimeInstaller::new(context.client()?, context.paths(), &events)
+        .install(component)
+        .await;
+    drop(events);
+    let _ = summary.await?;
+    match installed {
+        Err(Error::RuntimeUnavailable { .. }) => java::find(
+            env::var_os("JAVA_HOME").as_deref(),
+            env::var_os("PATH").as_deref(),
+            major_version,
+        )
+        .await
+        .map(|found| found.executable)
+        .map_err(Into::into),
+        installed => installed.map_err(Into::into),
     }
 }
 

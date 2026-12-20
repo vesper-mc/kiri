@@ -40,11 +40,18 @@ pub enum Error {
         game_version: String,
     },
 
-    #[error("invalid Forge installer: {detail}")]
-    ForgeInstaller { detail: String },
+    #[error("invalid {loader} installer: {detail}")]
+    Installer {
+        loader: &'static str,
+        detail: String,
+    },
 
-    #[error("Forge processor {processor} failed: {detail}")]
-    ForgeProcessor { processor: String, detail: String },
+    #[error("{loader} processor {processor} failed: {detail}")]
+    Processor {
+        loader: &'static str,
+        processor: String,
+        detail: String,
+    },
 }
 
 impl Error {

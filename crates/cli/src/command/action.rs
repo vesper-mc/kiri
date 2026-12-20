@@ -64,12 +64,16 @@ pub enum LoaderChoice {
     Vanilla,
     Fabric(Option<String>),
     Forge(Option<String>),
+    Quilt(Option<String>),
+    NeoForge(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoaderKindArg {
     Fabric,
     Forge,
+    Quilt,
+    NeoForge,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

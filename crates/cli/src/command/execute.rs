@@ -11,7 +11,7 @@ use kiri_core::{
     registry::instance::InstanceRegistry,
     time::{StopWatch, truncate_to_millis},
 };
-use kiri_loader::{fabric, forge};
+use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_registry::PersistedRegistry;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
@@ -23,7 +23,7 @@ use crate::{
     command::action::{Action, InstanceAdd, KindFilter, LoaderChoice, LoaderKindArg},
     command::install::{require_version, spawn_summary},
     command::instance,
-    command::loader_tag::{fabric_tag, forge_tags},
+    command::loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
     command::login,
     command::registry::find,
     command::theme,
@@ -95,6 +95,22 @@ async fn list_loaders(
                     .await?;
             for entry in versions {
                 write_tagged(&mut out, &entry.version, forge_tags(&entry), &style)?;
+            }
+        }
+        LoaderKindArg::Quilt => {
+            let versions =
+                quilt::fetch_versions(context.client()?, &context.paths().loader(), &mc_version)
+                    .await?;
+            for entry in versions {
+                write_tagged(&mut out, &entry.version, quilt_tag(&entry), &style)?;
+            }
+        }
+        LoaderKindArg::NeoForge => {
+            let versions =
+                neoforge::fetch_versions(context.client()?, &context.paths().loader(), &mc_version)
+                    .await?;
+            for entry in versions {
+                write_tagged(&mut out, &entry.version, neoforge_tag(&entry), &style)?;
             }
         }
     }

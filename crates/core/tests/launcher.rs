@@ -537,3 +537,233 @@ async fn prepares_forge_launch_command_with_merged_profile() {
     assert!(classpath.contains("forge-1.12.2-14.23.5.2847.jar"));
     assert!(classpath.contains(&paths.version_jar("1.12.2").display().to_string()));
 }
+
+#[tokio::test]
+async fn prepares_quilt_instance_with_merged_profile_and_classpath() {
+    let paths = Paths::new(fresh_dir("launcher-quilt"));
+    let lib_body = "quilt-loader-jar";
+    let vanilla_lib_body = "vanilla-lib-jar";
+    let build_version_body = |url: &str| {
+        serde_json::json!({
+            "id": "1.21.1",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assets": "5",
+            "assetIndex": {
+                "id": "5",
+                "totalSize": 0,
+                "sha1": sha1_hex(INDEX),
+                "size": INDEX.len(),
+                "url": format!("{url}/index.json")
+            },
+            "downloads": {
+                "client": {
+                    "sha1": sha1_hex(CLIENT),
+                    "size": CLIENT.len(),
+                    "url": format!("{url}/client.jar")
+                }
+            },
+            "libraries": [{
+                "name": "com.mojang:vanilla-lib:1.0",
+                "downloads": {
+                    "artifact": {
+                        "path": "com/mojang/vanilla-lib/1.0/vanilla-lib-1.0.jar",
+                        "sha1": sha1_hex(vanilla_lib_body),
+                        "size": vanilla_lib_body.len(),
+                        "url": format!("{url}/vanilla-lib.jar")
+                    }
+                }
+            }],
+            "arguments": {
+                "game": ["--username", "${auth_player_name}", "--gameDir", "${game_directory}", "--assetsDir", "${game_assets}"],
+                "jvm": ["-cp", "${classpath}"]
+            }
+        })
+        .to_string()
+    };
+    let server = Server::routes(move |url| {
+        let version_body = build_version_body(url);
+        let profile = serde_json::json!({
+            "id": "quilt-loader-0.27.1-1.21.1",
+            "inheritsFrom": "1.21.1",
+            "mainClass": "org.quiltmc.loader.impl.launch.knot.KnotClient",
+            "libraries": [{
+                "name": "org.quiltmc:quilt-loader:0.27.1",
+                "url": format!("{url}/maven/"),
+                "sha1": sha1_hex(lib_body),
+                "size": lib_body.len()
+            }]
+        })
+        .to_string();
+        vec![
+            ("/1.21.1.json".to_owned(), version_body.into_bytes()),
+            ("/index.json".to_owned(), INDEX.as_bytes().to_vec()),
+            ("/client.jar".to_owned(), CLIENT.as_bytes().to_vec()),
+            (
+                "/vanilla-lib.jar".to_owned(),
+                vanilla_lib_body.as_bytes().to_vec(),
+            ),
+            (
+                "/v3/versions/loader/1.21.1/0.27.1/profile/json".to_owned(),
+                profile.into_bytes(),
+            ),
+            (
+                "/maven/org/quiltmc/quilt-loader/0.27.1/quilt-loader-0.27.1.jar".to_owned(),
+                lib_body.as_bytes().to_vec(),
+            ),
+        ]
+    })
+    .await;
+    let version_body = build_version_body(&server.url);
+    write_manifest(&paths, &server.url, "1.21.1", &version_body);
+
+    let instance = Instance {
+        name: "quilt-modded".to_owned(),
+        version: "1.21.1".to_owned(),
+        loader: Some(Loader::quilt("0.27.1")),
+        java_path: Some("/usr/bin/java".into()),
+        ..Instance::default()
+    };
+    let (events, _receiver) = unbounded_channel();
+
+    let command = Launcher::new(&http::client().unwrap(), &paths, &events)
+        .with_quilt_meta_url(&server.url)
+        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .await
+        .unwrap();
+
+    assert!(
+        command
+            .arguments
+            .contains(&"org.quiltmc.loader.impl.launch.knot.KnotClient".to_owned())
+    );
+    let cp_index = command
+        .arguments
+        .iter()
+        .position(|arg| arg == "-cp")
+        .unwrap();
+    let classpath = &command.arguments[cp_index + 1];
+    let quilt_pos = classpath.find("quilt-loader-0.27.1.jar").unwrap();
+    let vanilla_pos = classpath.find("vanilla-lib-1.0.jar").unwrap();
+    assert!(quilt_pos < vanilla_pos);
+    assert!(classpath.contains(&paths.version_jar("1.21.1").display().to_string()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn prepares_neoforge_instance_with_merged_profile_and_processor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fresh_dir("launcher-neoforge");
+    let paths = Paths::new(dir.join("kiri"));
+    let fake_java = dir.join("fake-java.sh");
+    fs::write(
+        &fake_java,
+        "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--out\" ]; then out=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$(dirname \"$out\")\"\nprintf 'patched-client' > \"$out\"\n",
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&fake_java).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_java, perms).unwrap();
+
+    let tool_jar = zip_binary(&[(
+        "META-INF/MANIFEST.MF",
+        b"Manifest-Version: 1.0\r\nMain-Class: net.neoforged.tool.Main\r\n",
+    )]);
+    let server = Server::routes(move |url| {
+        let version_body = version_json(url, "1.21.1", "5");
+        let metadata = "<metadata><versioning><versions><version>21.1.72</version></versions></versioning></metadata>";
+        let install_profile = serde_json::json!({
+            "spec": 1,
+            "version": "neoforge-21.1.72",
+            "minecraft": "1.21.1",
+            "json": "/version.json",
+            "data": {
+                "PATCHED": {
+                    "client": "[net.neoforged:neoforge:21.1.72:client]",
+                    "server": "[net.neoforged:neoforge:21.1.72:server]"
+                }
+            },
+            "processors": [{
+                "sides": ["client"],
+                "jar": "net.neoforged:tool:1.0",
+                "classpath": [],
+                "args": ["--out", "{PATCHED}"],
+                "outputs": {
+                    "{PATCHED}": sha1_hex(b"patched-client")
+                }
+            }],
+            "libraries": []
+        })
+        .to_string();
+        let loader_version = serde_json::json!({
+            "id": "neoforge-21.1.72",
+            "inheritsFrom": "1.21.1",
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "arguments": {
+                "game": ["--fml.neoForgeVersion", "21.1.72"],
+                "jvm": []
+            },
+            "libraries": []
+        })
+        .to_string();
+        let installer_jar = zip_binary(&[
+            ("install_profile.json", install_profile.as_bytes()),
+            ("version.json", loader_version.as_bytes()),
+            (
+                "maven/net/neoforged/tool/1.0/tool-1.0.jar",
+                tool_jar.as_slice(),
+            ),
+        ]);
+        vec![
+            ("/1.21.1.json".to_owned(), version_body.into_bytes()),
+            ("/index.json".to_owned(), INDEX.as_bytes().to_vec()),
+            ("/client.jar".to_owned(), CLIENT.as_bytes().to_vec()),
+            ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+            (
+                "/net/neoforged/neoforge/21.1.72/neoforge-21.1.72-installer.jar".to_owned(),
+                installer_jar,
+            ),
+        ]
+    })
+    .await;
+    write_manifest(
+        &paths,
+        &server.url,
+        "1.21.1",
+        &version_json(&server.url, "1.21.1", "5"),
+    );
+
+    let instance = Instance {
+        name: "neoforge-modded".to_owned(),
+        version: "1.21.1".to_owned(),
+        loader: Some(Loader::neoforge("21.1.72")),
+        java_path: Some(fake_java),
+        ..Instance::default()
+    };
+    let (events, _receiver) = unbounded_channel();
+
+    let command = Launcher::new(&http::client().unwrap(), &paths, &events)
+        .with_neoforge_endpoints(kiri_loader::neoforge::Endpoints::under(&server.url))
+        .prepare(&instance, &Account::offline("Steve").unwrap().session())
+        .await
+        .unwrap();
+
+    assert!(
+        command
+            .arguments
+            .contains(&"cpw.mods.bootstraplauncher.BootstrapLauncher".to_owned())
+    );
+    assert!(
+        command
+            .arguments
+            .contains(&"--fml.neoForgeVersion".to_owned())
+    );
+    assert!(command.arguments.contains(&"21.1.72".to_owned()));
+    assert!(
+        paths
+            .loader_profile(kiri_meta::loader::LoaderKind::NeoForge, "1.21.1", "21.1.72")
+            .unwrap()
+            .is_file()
+    );
+}

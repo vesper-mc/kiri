@@ -6,6 +6,7 @@ pub mod loader;
 pub mod manifest;
 pub mod maven;
 pub mod profile;
+pub mod quilt;
 pub mod rules;
 pub mod runtime;
 pub mod version;

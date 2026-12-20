@@ -4,6 +4,8 @@ use kiri_auth::account::Session;
 use kiri_loader::{
     fabric::FabricInstaller,
     forge::{self, ForgeInstaller},
+    neoforge::{self, NeoForgeInstaller},
+    quilt::QuiltInstaller,
 };
 use kiri_meta::{
     assets::AssetIndex,
@@ -34,6 +36,8 @@ pub struct Launcher<'a> {
     runtime_index_url: Option<&'a str>,
     fabric_meta_url: Option<&'a str>,
     forge_endpoints: Option<forge::Endpoints>,
+    quilt_meta_url: Option<&'a str>,
+    neoforge_endpoints: Option<neoforge::Endpoints>,
 }
 
 impl<'a> Launcher<'a> {
@@ -47,6 +51,8 @@ impl<'a> Launcher<'a> {
             runtime_index_url: None,
             fabric_meta_url: None,
             forge_endpoints: None,
+            quilt_meta_url: None,
+            neoforge_endpoints: None,
         }
     }
 
@@ -75,6 +81,20 @@ impl<'a> Launcher<'a> {
     pub fn with_forge_endpoints(self, forge_endpoints: forge::Endpoints) -> Self {
         Self {
             forge_endpoints: Some(forge_endpoints),
+            ..self
+        }
+    }
+
+    pub fn with_quilt_meta_url(self, quilt_meta_url: &'a str) -> Self {
+        Self {
+            quilt_meta_url: Some(quilt_meta_url),
+            ..self
+        }
+    }
+
+    pub fn with_neoforge_endpoints(self, neoforge_endpoints: neoforge::Endpoints) -> Self {
+        Self {
+            neoforge_endpoints: Some(neoforge_endpoints),
             ..self
         }
     }
@@ -118,6 +138,32 @@ impl<'a> Launcher<'a> {
             }) => {
                 let mut installer = ForgeInstaller::new(self.client, &loader_paths, self.events);
                 if let Some(endpoints) = self.forge_endpoints.clone() {
+                    installer = installer.with_endpoints(endpoints);
+                }
+
+                let loader_profile = installer
+                    .install(&base.id, loader_version, &java_executable)
+                    .await?;
+                profile::merge(&base, &loader_profile)
+            }
+            Some(Loader {
+                kind: LoaderKind::Quilt,
+                version: loader_version,
+            }) => {
+                let mut installer = QuiltInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(meta_url) = self.quilt_meta_url {
+                    installer = installer.with_meta_url(meta_url);
+                }
+
+                let loader_profile = installer.install(&base.id, loader_version).await?;
+                profile::merge(&base, &loader_profile)
+            }
+            Some(Loader {
+                kind: LoaderKind::NeoForge,
+                version: loader_version,
+            }) => {
+                let mut installer = NeoForgeInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(endpoints) = self.neoforge_endpoints.clone() {
                     installer = installer.with_endpoints(endpoints);
                 }
 

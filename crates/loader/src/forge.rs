@@ -1,4 +1,4 @@
-mod installer;
+pub(crate) mod installer;
 mod versions;
 
 pub use installer::ForgeInstaller;

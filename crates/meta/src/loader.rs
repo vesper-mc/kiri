@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum LoaderKind {
     Fabric,
     Forge,
+    Quilt,
+    NeoForge,
 }
 
 impl fmt::Display for LoaderKind {
@@ -14,6 +16,8 @@ impl fmt::Display for LoaderKind {
         f.write_str(match self {
             Self::Fabric => "fabric",
             Self::Forge => "forge",
+            Self::Quilt => "quilt",
+            Self::NeoForge => "neoforge",
         })
     }
 }
@@ -35,6 +39,20 @@ impl Loader {
     pub fn forge(version: impl Into<String>) -> Self {
         Self {
             kind: LoaderKind::Forge,
+            version: version.into(),
+        }
+    }
+
+    pub fn quilt(version: impl Into<String>) -> Self {
+        Self {
+            kind: LoaderKind::Quilt,
+            version: version.into(),
+        }
+    }
+
+    pub fn neoforge(version: impl Into<String>) -> Self {
+        Self {
+            kind: LoaderKind::NeoForge,
             version: version.into(),
         }
     }
