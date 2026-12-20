@@ -58,6 +58,9 @@ fn describe_core(core: &Error, error: &anyhow::Error) -> String {
         } => format!(
             "no Mojang Java runtime ({component}) for {os} {arch}\ninstall a matching system Java or set one with `instance edit <name> java <path>`"
         ),
+        Error::NotInstalled { what, name } => format!(
+            "{what} is not installed locally: {name}\nlaunch once without --offline to download it"
+        ),
         _ => format!("{error:#}"),
     }
 }
@@ -68,6 +71,10 @@ fn describe_net(net: &kiri_net::Error, error: &anyhow::Error) -> String {
         kiri_net::Error::Io { path, source } => describe_io(path, source),
         kiri_net::Error::HashMismatch { path } => format!(
             "downloaded file is corrupted: {}\ntry running the command again",
+            path.display()
+        ),
+        kiri_net::Error::MissingFile { path } => format!(
+            "required file is missing: {}\nlaunch once without --offline to download it",
             path.display()
         ),
         _ => format!("{error:#}"),
@@ -86,6 +93,13 @@ fn describe_loader(loader: &kiri_loader::Error, error: &anyhow::Error) -> String
     match loader {
         kiri_loader::Error::Net(net) => describe_net(net, error),
         kiri_loader::Error::Io { path, source } => describe_io(path, source),
+        kiri_loader::Error::NotInstalled {
+            loader,
+            game_version,
+            loader_version,
+        } => format!(
+            "{loader} {loader_version} for Minecraft {game_version} is not installed locally\nlaunch once without --offline to download it"
+        ),
         _ => format!("{error:#}"),
     }
 }

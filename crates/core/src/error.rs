@@ -46,6 +46,9 @@ pub enum Error {
     #[error("{what} not found: {name}")]
     NotFound { what: &'static str, name: String },
 
+    #[error("{what} is not installed locally: {name}")]
+    NotInstalled { what: &'static str, name: String },
+
     #[error(
         "invalid instance name: {name:?} (use letters, digits, `-`, `_` and `.`, not starting with `.`)"
     )]

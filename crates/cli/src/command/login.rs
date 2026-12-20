@@ -87,8 +87,8 @@ fn show(context: &Context, manager: &LoginManager, style: &Style<'_>) -> Result<
     }
 }
 
-/// Dry run skips refresh and hides the access token.
-pub async fn session(context: &Context, dry_run: bool) -> Result<Session> {
+/// Dry run skips refresh and hides the access token; offline returns an offline session.
+pub async fn session(context: &Context, dry_run: bool, offline: bool) -> Result<Session> {
     let mut manager = LoginManager::load(context.paths().login_file())?;
     let offline_username = context.config().offline_username();
     let Some(name) = manager.current_name().map(str::to_owned) else {
@@ -96,6 +96,16 @@ pub async fn session(context: &Context, dry_run: bool) -> Result<Session> {
     };
 
     let mut accounts = AccountRegistry::load(context.paths().accounts_file())?;
+    if offline {
+        return match manager
+            .current(&accounts)
+            .map_err(|error| with_hint(&accounts, error, &name))?
+        {
+            Some(account) => Ok(Account::offline(&account.name)?.session()),
+            None => Ok(Account::offline(offline_username)?.session()),
+        };
+    }
+
     if dry_run {
         return match manager
             .current(&accounts)
@@ -111,10 +121,14 @@ pub async fn session(context: &Context, dry_run: bool) -> Result<Session> {
 
     let endpoints = Endpoints::production();
     let auth = MicrosoftAuth::new(context.client()?, &endpoints);
-    manager
-        .session(&mut accounts, &auth)
-        .await
-        .map_err(|error| with_hint(&accounts, error, &name))
+    match manager.session(&mut accounts, &auth).await {
+        Ok(session) => Ok(session),
+        Err(error @ kiri_auth::Error::Http { .. }) => {
+            tracing::warn!(%error, "could not refresh account {name}; playing offline");
+            Ok(Account::offline(&name)?.session())
+        }
+        Err(error) => Err(with_hint(&accounts, error, &name)),
+    }
 }
 
 pub(crate) fn command() -> Node {

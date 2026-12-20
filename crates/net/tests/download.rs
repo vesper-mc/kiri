@@ -5,7 +5,9 @@ use std::{fs, path::Path};
 use common::{Server, drain, fresh_dir};
 use kiri_net::{
     Error,
-    download::{Download, download_all, download_file, read_or_download},
+    download::{
+        Download, bytes_match_sha1, download_all, download_file, read_or_download, verify_all,
+    },
     event::Event,
     http,
 };
@@ -424,4 +426,113 @@ async fn concurrent_downloads_to_the_same_path_succeed_without_leaving_part_file
     assert_eq!(fs::read_to_string(&path).unwrap(), BODY);
     assert!(!part_file_exists(&path));
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn verify_all_succeeds_and_emits_skipped_events_when_files_match() {
+    let dir = fresh_dir("verify-all-ok");
+    let first = dir.join("first.jar");
+    let second = dir.join("second.jar");
+    fs::write(&first, BODY).unwrap();
+    fs::write(&second, BODY).unwrap();
+    let sha1 = sha1_hex(BODY);
+    let downloads = [
+        Download {
+            url: "http://unused.invalid/first".into(),
+            path: first,
+            sha1: Some(&sha1),
+            size: Some(BODY.len() as u64),
+        },
+        Download {
+            url: "http://unused.invalid/second".into(),
+            path: second,
+            sha1: Some(&sha1),
+            size: Some(BODY.len() as u64),
+        },
+    ];
+    let (events, mut receiver) = unbounded_channel();
+
+    verify_all(&downloads, &events).await.unwrap();
+
+    let events = drain(&mut receiver);
+    assert_eq!(
+        events[0],
+        Event::DownloadsPlanned {
+            files: 2,
+            total_size: 2 * BODY.len() as u64,
+        }
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event
+                == Event::FileSkipped {
+                    size: BODY.len() as u64
+                })
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn verify_all_reports_missing_file() {
+    let dir = fresh_dir("verify-all-missing");
+    let missing = dir.join("missing.jar");
+    let sha1 = sha1_hex(BODY);
+    let downloads = [Download {
+        url: "http://unused.invalid/missing".into(),
+        path: missing.clone(),
+        sha1: Some(&sha1),
+        size: Some(BODY.len() as u64),
+    }];
+    let (events, _receiver) = unbounded_channel();
+
+    let error = verify_all(&downloads, &events).await.unwrap_err();
+
+    assert!(matches!(error, Error::MissingFile { path } if path == missing));
+}
+
+#[tokio::test]
+async fn verify_all_reports_hash_and_size_mismatch() {
+    let dir = fresh_dir("verify-all-mismatch");
+    let wrong_content = dir.join("wrong.jar");
+    let wrong_size = dir.join("short.jar");
+    fs::write(&wrong_content, WRONG_BODY).unwrap();
+    fs::write(&wrong_size, "short").unwrap();
+    let sha1 = sha1_hex(BODY);
+    let (events, _receiver) = unbounded_channel();
+
+    let content_error = verify_all(
+        &[Download {
+            url: "http://unused.invalid/wrong".into(),
+            path: wrong_content.clone(),
+            sha1: Some(&sha1),
+            size: Some(BODY.len() as u64),
+        }],
+        &events,
+    )
+    .await
+    .unwrap_err();
+    let size_error = verify_all(
+        &[Download {
+            url: "http://unused.invalid/short".into(),
+            path: wrong_size.clone(),
+            sha1: Some(&sha1),
+            size: Some(BODY.len() as u64),
+        }],
+        &events,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(content_error, Error::HashMismatch { path } if path == wrong_content));
+    assert!(matches!(size_error, Error::HashMismatch { path } if path == wrong_size));
+}
+
+#[test]
+fn bytes_match_sha1_accepts_matching_digest_case_insensitively() {
+    let sha1 = sha1_hex(BODY);
+    assert!(bytes_match_sha1(BODY.as_bytes(), &sha1));
+    assert!(bytes_match_sha1(BODY.as_bytes(), &sha1.to_uppercase()));
+    assert!(!bytes_match_sha1(WRONG_BODY.as_bytes(), &sha1));
 }

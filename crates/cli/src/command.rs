@@ -199,6 +199,7 @@ fn run() -> Node {
         Ok(Action::Run {
             version: Some(string(ctx, "version")),
             dry_run: flags.dry_run,
+            offline: flags.offline,
             options: flags.options,
         })
     };
@@ -208,6 +209,7 @@ fn run() -> Node {
             Ok(Action::Run {
                 version: None,
                 dry_run: false,
+                offline: false,
                 options: Default::default(),
             })
         })
@@ -217,7 +219,7 @@ fn run() -> Node {
                 .executes(move |ctx| running(ctx, ParsedLaunchFlags::default()))
                 .then(
                     Command::arg("flags", LaunchFlagsArg)
-                        .help("Launch flags (--dry-run, --demo, --resolution, ...)")
+                        .help("Launch flags (--dry-run, --offline, --demo, --resolution, ...)")
                         .executes(move |ctx| {
                             running(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
                         }),
@@ -230,6 +232,7 @@ fn launch() -> Node {
         Ok(Action::Launch {
             instance: string(ctx, "instance"),
             dry_run: flags.dry_run,
+            offline: flags.offline,
             options: flags.options,
         })
     };
@@ -239,7 +242,7 @@ fn launch() -> Node {
             .executes(move |ctx| launching(ctx, ParsedLaunchFlags::default()))
             .then(
                 Command::arg("flags", LaunchFlagsArg)
-                    .help("Launch flags (--dry-run, --demo, --resolution, ...)")
+                    .help("Launch flags (--dry-run, --offline, --demo, --resolution, ...)")
                     .executes(move |ctx| {
                         launching(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
                     }),

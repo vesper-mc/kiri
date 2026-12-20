@@ -171,3 +171,35 @@ fn unrelated_errors_pass_through_unchanged() {
     assert_eq!(describe(&not_found), "instance not found: ghost");
     assert_eq!(describe(&plain), "something else");
 }
+
+#[test]
+fn offline_errors_suggest_launching_without_offline() {
+    let version: anyhow::Error = Error::NotInstalled {
+        what: "version",
+        name: "1.20.1".to_owned(),
+    }
+    .into();
+    let missing_file: anyhow::Error = Error::from(kiri_net::Error::MissingFile {
+        path: "/tmp/client.jar".into(),
+    })
+    .into();
+    let loader: anyhow::Error = Error::from(kiri_loader::Error::NotInstalled {
+        loader: "fabric",
+        game_version: "1.20.1".to_owned(),
+        loader_version: "0.16.9".to_owned(),
+    })
+    .into();
+
+    assert_eq!(
+        describe(&version),
+        "version is not installed locally: 1.20.1\nlaunch once without --offline to download it"
+    );
+    assert_eq!(
+        describe(&missing_file),
+        "required file is missing: /tmp/client.jar\nlaunch once without --offline to download it"
+    );
+    assert_eq!(
+        describe(&loader),
+        "fabric 0.16.9 for Minecraft 1.20.1 is not installed locally\nlaunch once without --offline to download it"
+    );
+}

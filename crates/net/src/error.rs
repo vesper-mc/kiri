@@ -19,6 +19,9 @@ pub enum Error {
     #[error("hash mismatch for {}", path.display())]
     HashMismatch { path: PathBuf },
 
+    #[error("required file is missing: {}", path.display())]
+    MissingFile { path: PathBuf },
+
     #[error("background task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 }

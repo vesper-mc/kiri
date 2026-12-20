@@ -819,3 +819,197 @@ async fn prepares_neoforge_instance_with_merged_profile_and_processor() {
             .is_file()
     );
 }
+
+#[tokio::test]
+async fn offline_launch_uses_local_files_without_manifest_cache_or_server() {
+    let dir = fresh_dir("launcher-offline-vanilla");
+    let paths = Paths::new(dir.join("kiri"));
+    let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
+    seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
+    let instance = Instance {
+        name: "main".to_owned(),
+        version: "1.20.1".to_owned(),
+        java_path: Some("/opt/java/bin/java".into()),
+        ..Instance::default()
+    };
+    let client = http::client().unwrap();
+    let session = Account::offline("Steve").unwrap().session();
+    let (events, _receiver) = unbounded_channel();
+
+    Launcher::new(&client, &paths, &events)
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
+    drop(server);
+    fs::remove_file(paths.cache().join("version_manifest_v2.json")).unwrap();
+
+    let command = Launcher::new(&client, &paths, &events)
+        .with_offline(true)
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(command.executable, PathBuf::from("/opt/java/bin/java"));
+    assert!(
+        command
+            .arguments
+            .contains(&"net.minecraft.client.main.Main".to_owned())
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_offline_fallback_launches_when_manifest_and_runtime_are_unreachable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fresh_dir("launcher-auto-offline");
+    let paths = Paths::new(dir.join("kiri"));
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let java = bin.join("java");
+    fs::write(&java, "#!/bin/sh\necho 'openjdk version \"17.0.10\"' >&2\n").unwrap();
+    fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
+    seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
+    let instance = Instance {
+        name: "main".to_owned(),
+        version: "1.20.1".to_owned(),
+        ..Instance::default()
+    };
+    let client = http::client().unwrap();
+    let session = Account::offline("Steve").unwrap().session();
+    let (events, _receiver) = unbounded_channel();
+    let runtime = Server::start(200, "{}").await;
+
+    Launcher::new(&client, &paths, &events)
+        .with_runtime_index_url(&runtime.url)
+        .with_java_search(None, Some(bin.clone().into_os_string()))
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
+    let dead_url = format!("{}/unreachable", server.url);
+    drop(server);
+    drop(runtime);
+    fs::remove_file(paths.cache().join("version_manifest_v2.json")).unwrap();
+    let _ = fs::remove_file(paths.cache().join("java_runtime_index.json"));
+
+    let command = Launcher::new(&client, &paths, &events)
+        .with_manifest_url(&dead_url)
+        .with_runtime_index_url(&dead_url)
+        .with_java_search(None, Some(bin.into_os_string()))
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(command.executable, java);
+    assert!(
+        command
+            .arguments
+            .contains(&"net.minecraft.client.main.Main".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn offline_launch_loads_installed_fabric_instance_without_network() {
+    const LIB: &str = "fabric-loader-jar";
+    let dir = fresh_dir("launcher-offline-fabric");
+    let paths = Paths::new(dir.join("kiri"));
+    let server = Server::routes(|url| {
+        let version_body = version_json(url, "1.20.1", "5");
+        let profile = serde_json::json!({
+            "id": "fabric-loader-0.16.9-1.20.1",
+            "inheritsFrom": "1.20.1",
+            "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            "libraries": [{
+                "name": "net.fabricmc:fabric-loader:0.16.9",
+                "url": format!("{url}/maven/"),
+                "sha1": sha1_hex(LIB),
+                "size": LIB.len()
+            }]
+        })
+        .to_string();
+        vec![
+            ("/1.20.1.json".to_owned(), version_body.into_bytes()),
+            ("/index.json".to_owned(), INDEX.as_bytes().to_vec()),
+            ("/client.jar".to_owned(), CLIENT.as_bytes().to_vec()),
+            (
+                "/v2/versions/loader/1.20.1/0.16.9/profile/json".to_owned(),
+                profile.into_bytes(),
+            ),
+            (
+                "/maven/net/fabricmc/fabric-loader/0.16.9/fabric-loader-0.16.9.jar".to_owned(),
+                LIB.as_bytes().to_vec(),
+            ),
+        ]
+    })
+    .await;
+    write_manifest(
+        &paths,
+        &server.url,
+        "1.20.1",
+        &version_json(&server.url, "1.20.1", "5"),
+    );
+
+    let instance = Instance {
+        name: "modded".to_owned(),
+        version: "1.20.1".to_owned(),
+        loader: Some(Loader::fabric("0.16.9")),
+        java_path: Some("/usr/bin/java".into()),
+        ..Instance::default()
+    };
+    let client = http::client().unwrap();
+    let session = Account::offline("Steve").unwrap().session();
+    let (events, _receiver) = unbounded_channel();
+
+    Launcher::new(&client, &paths, &events)
+        .with_fabric_meta_url(&server.url)
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
+    drop(server);
+    fs::remove_file(paths.cache().join("version_manifest_v2.json")).unwrap();
+
+    let command = Launcher::new(&client, &paths, &events)
+        .with_offline(true)
+        .prepare(&instance, &session, &LaunchOptions::default())
+        .await
+        .unwrap();
+
+    assert!(
+        command
+            .arguments
+            .contains(&"net.fabricmc.loader.impl.launch.knot.KnotClient".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn offline_launch_reports_not_installed_when_version_is_missing() {
+    let dir = fresh_dir("launcher-offline-missing");
+    let paths = Paths::new(dir.join("kiri"));
+    let instance = Instance {
+        name: "main".to_owned(),
+        version: "1.20.1".to_owned(),
+        java_path: Some("/usr/bin/java".into()),
+        ..Instance::default()
+    };
+    let (events, _receiver) = unbounded_channel();
+
+    let error = Launcher::new(&http::client().unwrap(), &paths, &events)
+        .with_offline(true)
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        Error::NotInstalled {
+            what: "version",
+            name,
+        } if name == "1.20.1"
+    ));
+}

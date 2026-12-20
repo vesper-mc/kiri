@@ -178,6 +178,7 @@ fn run_takes_an_optional_version_and_launch_flags() {
         Action::Run {
             version: None,
             dry_run: false,
+            offline: false,
             options: Default::default(),
         }
     );
@@ -186,6 +187,7 @@ fn run_takes_an_optional_version_and_launch_flags() {
         Action::Run {
             version: Some("1.20.1".to_owned()),
             dry_run: false,
+            offline: false,
             options: Default::default(),
         }
     );
@@ -194,6 +196,7 @@ fn run_takes_an_optional_version_and_launch_flags() {
         Action::Run {
             version: Some("1.20.1".to_owned()),
             dry_run: true,
+            offline: false,
             options: kiri_core::launch::LaunchOptions {
                 demo: Some(true),
                 resolution: Some(kiri_core::launch::ResolutionOverride::Auto),
@@ -210,6 +213,7 @@ fn launch_takes_an_instance_and_prefixed_flags() {
         Action::Launch {
             instance: "main".to_owned(),
             dry_run: false,
+            offline: false,
             options: Default::default(),
         }
     );
@@ -218,6 +222,7 @@ fn launch_takes_an_instance_and_prefixed_flags() {
         Action::Launch {
             instance: "main".to_owned(),
             dry_run: true,
+            offline: false,
             options: Default::default(),
         }
     );
@@ -226,6 +231,7 @@ fn launch_takes_an_instance_and_prefixed_flags() {
         Action::Launch {
             instance: "main".to_owned(),
             dry_run: true,
+            offline: false,
             options: kiri_core::launch::LaunchOptions {
                 resolution: Some(kiri_core::launch::ResolutionOverride::Custom(
                     kiri_core::instance::Resolution {

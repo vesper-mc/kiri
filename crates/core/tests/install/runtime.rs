@@ -438,3 +438,51 @@ mod unix {
         assert_eq!(fs::read_to_string(&link).unwrap(), MODULES);
     }
 }
+
+#[tokio::test]
+async fn find_installed_uses_cached_manifest_when_available() {
+    let fixture = Fixture::linux(standard_files).await;
+    let paths = Paths::new(fresh_dir("runtime-find-manifest"));
+    let installed = fixture.install(&paths, LINUX, COMPONENT).await.unwrap();
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+
+    let found = RuntimeInstaller::new(&client, &paths, &events)
+        .with_environment(LINUX)
+        .find_installed(COMPONENT)
+        .unwrap();
+
+    assert_eq!(found, Some(installed));
+}
+
+#[test]
+fn find_installed_falls_back_to_conventional_paths_without_manifest_cache() {
+    let paths = Paths::new(fresh_dir("runtime-find-fallback"));
+    let linux_java = paths.runtime(COMPONENT).join("bin/java");
+    fs::create_dir_all(linux_java.parent().unwrap()).unwrap();
+    fs::write(&linux_java, JAVA).unwrap();
+    let mac_java = paths
+        .runtime("mac-component")
+        .join("jre.bundle/Contents/Home/bin/java");
+    fs::create_dir_all(mac_java.parent().unwrap()).unwrap();
+    fs::write(&mac_java, JAVA).unwrap();
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+
+    let found_linux = RuntimeInstaller::new(&client, &paths, &events)
+        .with_environment(LINUX)
+        .find_installed(COMPONENT)
+        .unwrap();
+    let found_mac = RuntimeInstaller::new(&client, &paths, &events)
+        .with_environment(MAC_ARM)
+        .find_installed("mac-component")
+        .unwrap();
+    let missing = RuntimeInstaller::new(&client, &paths, &events)
+        .with_environment(LINUX)
+        .find_installed("absent-component")
+        .unwrap();
+
+    assert_eq!(found_linux, Some(linux_java));
+    assert_eq!(found_mac, Some(mac_java));
+    assert_eq!(missing, None);
+}

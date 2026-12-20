@@ -239,6 +239,15 @@ mod lifecycle {
             wrapped_out.contains("greeting:hello world\n"),
             "{wrapped_out}"
         );
+
+        let _ = fs::remove_dir_all(data_home.join("kiri/cache"));
+        let offline = kiri_in(&data_home, &["launch", "play", "--offline"]);
+        assert!(offline.status.success(), "{}", stderr(&offline));
+        let offline_out = stdout(&offline);
+        assert!(
+            offline_out.contains(&format!("wrapper:-- {} -Xmx1024M", java.display())),
+            "{offline_out}"
+        );
     }
 
     #[test]

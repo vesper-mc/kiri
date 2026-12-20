@@ -288,3 +288,70 @@ async fn fails_when_a_file_cannot_be_downloaded() {
 
     assert!(matches!(error, Error::Net(kiri_net::Error::Http { .. })));
 }
+
+#[tokio::test]
+async fn verify_installed_succeeds_without_network_when_files_match() {
+    let fixture = Fixture::new(false).await;
+    let paths = Paths::new(fresh_dir("verify-installed-ok"));
+    fixture.install(&paths).await.unwrap();
+    let requests_before = fixture.server.requests().len();
+
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let version = Installer::new(&client, &paths, &events)
+        .verify_installed("1.0")
+        .await
+        .unwrap();
+
+    assert_eq!(version.id, "1.0");
+    assert_eq!(fixture.server.requests().len(), requests_before);
+}
+
+#[tokio::test]
+async fn verify_installed_reports_not_installed_when_version_json_is_missing() {
+    let paths = Paths::new(fresh_dir("verify-installed-missing-version"));
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+
+    let error = Installer::new(&client, &paths, &events)
+        .verify_installed("1.20.1")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        Error::NotInstalled {
+            what: "version",
+            name,
+        } if name == "1.20.1"
+    ));
+}
+
+#[tokio::test]
+async fn verify_installed_reports_missing_client_jar_and_corrupt_asset_index() {
+    let fixture = Fixture::new(false).await;
+    let paths = Paths::new(fresh_dir("verify-installed-damaged"));
+    fixture.install(&paths).await.unwrap();
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+
+    fs::remove_file(paths.version_jar("1.0")).unwrap();
+    let jar_error = Installer::new(&client, &paths, &events)
+        .verify_installed("1.0")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        jar_error,
+        Error::Net(kiri_net::Error::MissingFile { .. })
+    ));
+
+    fs::write(paths.asset_index("legacy"), "corrupt-index").unwrap();
+    let index_error = Installer::new(&client, &paths, &events)
+        .verify_installed("1.0")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        index_error,
+        Error::Net(kiri_net::Error::HashMismatch { .. })
+    ));
+}

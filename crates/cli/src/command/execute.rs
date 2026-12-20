@@ -54,13 +54,15 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
         Action::Launch {
             instance,
             dry_run,
+            offline,
             options,
-        } => launch(context, &instance, dry_run, &options).await,
+        } => launch(context, &instance, dry_run, offline, &options).await,
         Action::Run {
             version,
             dry_run,
+            offline,
             options,
-        } => run(context, version, dry_run, &options).await,
+        } => run(context, version, dry_run, offline, &options).await,
         Action::Help(page) => {
             let theme = context.theme().current();
             println!(
@@ -154,6 +156,7 @@ async fn run(
     context: &Context,
     version: Option<String>,
     dry_run: bool,
+    offline: bool,
     options: &LaunchOptions,
 ) -> Result<i32> {
     let version = require_version(context, version).await?;
@@ -164,6 +167,9 @@ async fn run(
             "instance {version} already exists with version {}; use `launch {version}`",
             existing.version
         ),
+        None if offline => {
+            bail!("instance {version} is not installed; run without --offline to download it")
+        }
         None => {
             let arguments = InstanceAdd {
                 name: version.clone(),
@@ -174,13 +180,14 @@ async fn run(
         }
     }
 
-    launch(context, &version, dry_run, options).await
+    launch(context, &version, dry_run, offline, options).await
 }
 
 async fn launch(
     context: &Context,
     name: &str,
     dry_run: bool,
+    offline: bool,
     options: &LaunchOptions,
 ) -> Result<i32> {
     let preparation = StopWatch::new();
@@ -191,12 +198,13 @@ async fn launch(
         effective.max_memory_mib = context.config().default_memory_mib;
     }
 
-    let session = login::session(context, dry_run).await?;
+    let session = login::session(context, dry_run, offline).await?;
     let theme = context.theme().current();
 
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
     let prepared = Launcher::new(context.client()?, context.paths(), &events)
+        .with_offline(offline)
         .prepare(&effective, &session, options)
         .await;
     drop(events);

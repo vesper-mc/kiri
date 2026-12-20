@@ -13,9 +13,17 @@ const MANIFEST_FILE: &str = "version_manifest_v2.json";
 const MANIFEST_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
 pub async fn fetch_manifest(client: &reqwest::Client, paths: &Paths) -> Result<VersionManifest> {
+    fetch_manifest_from(client, paths, MANIFEST_URL).await
+}
+
+pub async fn fetch_manifest_from(
+    client: &reqwest::Client,
+    paths: &Paths,
+    url: &str,
+) -> Result<VersionManifest> {
     Ok(cache::load_or_fetch(
         client,
-        MANIFEST_URL,
+        url,
         &paths.cache().join(MANIFEST_FILE),
         MANIFEST_MAX_AGE,
     )

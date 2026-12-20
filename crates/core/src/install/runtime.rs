@@ -78,6 +78,28 @@ impl<'a> RuntimeInstaller<'a> {
         Ok(java)
     }
 
+    pub fn find_installed(&self, component: &str) -> Result<Option<PathBuf>> {
+        kiri_fs::safe_segment(component)?;
+        let root = self.paths.runtime(component);
+        if !root.is_dir() {
+            return Ok(None);
+        }
+
+        let manifest_path = self.paths.runtime_manifest(component);
+        if let Ok(bytes) = fs::read(manifest_path)
+            && let Ok(manifest) = serde_json::from_slice::<RuntimeManifest>(&bytes)
+            && let Some(Ok(java)) = find_java(&manifest, &root, &self.environment)
+            && java.is_file()
+        {
+            return Ok(Some(java));
+        }
+
+        Ok(installed_java_candidates(&self.environment)
+            .iter()
+            .map(|relative| root.join(relative))
+            .find(|candidate| candidate.is_file()))
+    }
+
     async fn fetch_manifest(&self, component: &str) -> Result<RuntimeManifest> {
         let index: RuntimeIndex = cache::load_or_fetch(
             self.client,
@@ -165,6 +187,14 @@ fn validate_link_target(relative: &str, target: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn installed_java_candidates(environment: &Environment<'_>) -> &'static [&'static str] {
+    match environment.os {
+        "windows" => &["bin/java.exe"],
+        "osx" => &["jre.bundle/Contents/Home/bin/java", "bin/java"],
+        _ => &["bin/java"],
+    }
 }
 
 fn find_java(

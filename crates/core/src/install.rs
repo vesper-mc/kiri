@@ -4,6 +4,7 @@ pub mod runtime;
 pub mod versions;
 
 use std::{
+    io,
     mem::DropGuard,
     path::PathBuf,
     sync::{
@@ -16,11 +17,14 @@ use kiri_meta::{
     assets::AssetIndex, libraries, manifest::VersionEntry, rules::Environment, version::Version,
 };
 use kiri_net::{
-    download::{Download, download_all, read_or_download},
+    download::{Download, bytes_match_sha1, download_all, read_or_download, verify_all},
     event::EventSender,
 };
 
-use crate::{error::Result, paths::Paths};
+use crate::{
+    error::{Error, Result},
+    paths::Paths,
+};
 
 const RESOURCES_URL: &str = "https://resources.download.minecraft.net";
 
@@ -80,10 +84,7 @@ impl<'a> Installer<'a> {
             .await?,
         )?;
 
-        let mut downloads = self.version_downloads(&version)?;
-        downloads.extend(assets::downloads(&index, self.paths, self.resources_url)?);
-        downloads.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-        downloads.dedup_by(|left, right| left.path == right.path);
+        let downloads = self.collect_downloads(&version, &index)?;
         tracing::debug!(
             files = downloads.len(),
             libraries = version.libraries.len(),
@@ -93,10 +94,71 @@ impl<'a> Installer<'a> {
         );
         download_all(self.client, &downloads, self.events).await?;
 
-        self.extract_natives(&version).await?;
+        self.finish_install(&version, &index).await?;
+        Ok(version)
+    }
+
+    pub async fn verify_installed(&self, version_id: &str) -> Result<Version> {
+        kiri_fs::safe_segment(version_id)?;
+        let version_path = self.paths.version_json(version_id);
+        let version_bytes = match tokio::fs::read(&version_path).await {
+            Ok(bytes) => bytes,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                return Err(Error::NotInstalled {
+                    what: "version",
+                    name: version_id.to_owned(),
+                });
+            }
+            Err(source) => return Err(Error::io(version_path, source)),
+        };
+        let version: Version = serde_json::from_slice(&version_bytes)?;
+        let index_ref = &version.asset_index;
+        kiri_fs::safe_segment(&index_ref.id)?;
+        let index_path = self.paths.asset_index(&index_ref.id);
+        let index_bytes = match tokio::fs::read(&index_path).await {
+            Ok(bytes) => bytes,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                return Err(kiri_net::Error::MissingFile { path: index_path }.into());
+            }
+            Err(source) => return Err(Error::io(index_path, source)),
+        };
+        if !bytes_match_sha1(&index_bytes, &index_ref.download.sha1) {
+            return Err(kiri_net::Error::HashMismatch { path: index_path }.into());
+        }
+
+        let index: AssetIndex = serde_json::from_slice(&index_bytes)?;
+        let downloads = self.collect_downloads(&version, &index)?;
+        tracing::debug!(
+            files = downloads.len(),
+            libraries = version.libraries.len(),
+            assets = index.objects.len(),
+            "verifying local Minecraft {}",
+            version.id,
+        );
+        verify_all(&downloads, self.events).await?;
+
+        self.finish_install(&version, &index).await?;
+        Ok(version)
+    }
+
+    fn collect_downloads<'v>(
+        &self,
+        version: &'v Version,
+        index: &'v AssetIndex,
+    ) -> Result<Vec<Download<'v>>> {
+        let mut downloads = self.version_downloads(version)?;
+        downloads.extend(assets::downloads(index, self.paths, self.resources_url)?);
+        downloads.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        downloads.dedup_by(|left, right| left.path == right.path);
+        Ok(downloads)
+    }
+
+    async fn finish_install(&self, version: &Version, index: &AssetIndex) -> Result<()> {
+        self.extract_natives(version).await?;
         if index.is_virtual {
             let paths = self.paths.clone();
-            let directory = paths.legacy_assets(&index_ref.id);
+            let directory = paths.legacy_assets(&version.asset_index.id);
+            let index = index.clone();
             let cancelled = Arc::new(AtomicBool::new(false));
             let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
                 flag.store(true, Ordering::Relaxed);
@@ -108,7 +170,7 @@ impl<'a> Installer<'a> {
             DropGuard::dismiss(guard);
         }
 
-        Ok(version)
+        Ok(())
     }
 
     fn version_downloads<'v>(&self, version: &'v Version) -> Result<Vec<Download<'v>>> {

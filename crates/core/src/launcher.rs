@@ -33,6 +33,8 @@ pub struct Launcher<'a> {
     events: &'a EventSender,
     java_home: Option<OsString>,
     path: Option<OsString>,
+    offline: bool,
+    manifest_url: Option<&'a str>,
     runtime_index_url: Option<&'a str>,
     fabric_meta_url: Option<&'a str>,
     forge_endpoints: Option<forge::Endpoints>,
@@ -48,11 +50,24 @@ impl<'a> Launcher<'a> {
             events,
             java_home: env::var_os("JAVA_HOME"),
             path: env::var_os("PATH"),
+            offline: false,
+            manifest_url: None,
             runtime_index_url: None,
             fabric_meta_url: None,
             forge_endpoints: None,
             quilt_meta_url: None,
             neoforge_endpoints: None,
+        }
+    }
+
+    pub fn with_offline(self, offline: bool) -> Self {
+        Self { offline, ..self }
+    }
+
+    pub fn with_manifest_url(self, manifest_url: &'a str) -> Self {
+        Self {
+            manifest_url: Some(manifest_url),
+            ..self
         }
     }
 
@@ -112,75 +127,23 @@ impl<'a> Launcher<'a> {
             "preparing instance {}",
             instance.name,
         );
-        let manifest = versions::fetch_manifest(self.client, self.paths).await?;
-        let entry = versions::find_entry(&manifest, &instance.version)?;
-        let base = Installer::new(self.client, self.paths, self.events)
-            .install(entry)
-            .await?;
-        tracing::debug!(elapsed = ?truncate_to_millis(stage.elapsed()), "installed Minecraft {}", base.id);
+        let (base, offline) = self.prepare_base(&instance.version).await?;
+        tracing::debug!(
+            elapsed = ?truncate_to_millis(stage.elapsed()),
+            offline,
+            "prepared Minecraft {}",
+            base.id,
+        );
         stage.reset();
-        let mut java_executable = self.java_executable(instance, &base).await?;
+        let mut java_executable = self.java_executable(instance, &base, offline).await?;
         tracing::debug!(elapsed = ?truncate_to_millis(stage.elapsed()), "using Java at {}", java_executable.display());
         stage.reset();
-        let loader_paths = self.paths.loader();
-        let version = match &instance.loader {
-            None => base.clone(),
-            Some(Loader {
-                kind: LoaderKind::Fabric,
-                version: loader_version,
-            }) => {
-                let mut installer = FabricInstaller::new(self.client, &loader_paths, self.events);
-                if let Some(meta_url) = self.fabric_meta_url {
-                    installer = installer.with_meta_url(meta_url);
-                }
-
-                let loader_profile = installer.install(&base.id, loader_version).await?;
-                profile::merge(&base, &loader_profile)
-            }
-            Some(Loader {
-                kind: LoaderKind::Forge,
-                version: loader_version,
-            }) => {
-                let mut installer = ForgeInstaller::new(self.client, &loader_paths, self.events);
-                if let Some(endpoints) = self.forge_endpoints.clone() {
-                    installer = installer.with_endpoints(endpoints);
-                }
-
-                let loader_profile = installer
-                    .install(&base.id, loader_version, &java_executable)
-                    .await?;
-                profile::merge(&base, &loader_profile)
-            }
-            Some(Loader {
-                kind: LoaderKind::Quilt,
-                version: loader_version,
-            }) => {
-                let mut installer = QuiltInstaller::new(self.client, &loader_paths, self.events);
-                if let Some(meta_url) = self.quilt_meta_url {
-                    installer = installer.with_meta_url(meta_url);
-                }
-
-                let loader_profile = installer.install(&base.id, loader_version).await?;
-                profile::merge(&base, &loader_profile)
-            }
-            Some(Loader {
-                kind: LoaderKind::NeoForge,
-                version: loader_version,
-            }) => {
-                let mut installer = NeoForgeInstaller::new(self.client, &loader_paths, self.events);
-                if let Some(endpoints) = self.neoforge_endpoints.clone() {
-                    installer = installer.with_endpoints(endpoints);
-                }
-
-                let loader_profile = installer
-                    .install(&base.id, loader_version, &java_executable)
-                    .await?;
-                profile::merge(&base, &loader_profile)
-            }
-        };
+        let version = self
+            .prepare_loader(&base, instance.loader.as_ref(), &java_executable, offline)
+            .await?;
         tracing::debug!(elapsed = ?truncate_to_millis(stage.elapsed()), "resolved version {}", version.id);
         if version.java_version != base.java_version {
-            java_executable = self.java_executable(instance, &version).await?;
+            java_executable = self.java_executable(instance, &version, offline).await?;
             tracing::debug!(
                 "loader needs another Java, using {}",
                 java_executable.display()
@@ -229,7 +192,139 @@ impl<'a> Launcher<'a> {
         .await?
     }
 
-    async fn java_executable(&self, instance: &Instance, version: &Version) -> Result<PathBuf> {
+    async fn prepare_base(&self, version_id: &str) -> Result<(Version, bool)> {
+        let installer = Installer::new(self.client, self.paths, self.events);
+        if self.offline {
+            let base = installer.verify_installed(version_id).await?;
+            return Ok((base, true));
+        }
+
+        let manifest = match self.manifest_url {
+            Some(url) => versions::fetch_manifest_from(self.client, self.paths, url).await,
+            None => versions::fetch_manifest(self.client, self.paths).await,
+        };
+        match manifest {
+            Ok(manifest) => {
+                let entry = versions::find_entry(&manifest, version_id)?;
+                let base = installer.install(entry).await?;
+                Ok((base, false))
+            }
+            Err(error @ Error::Net(kiri_net::Error::Http { .. }))
+                if self.paths.version_json(version_id).is_file() =>
+            {
+                tracing::warn!(
+                    %error,
+                    "could not fetch version manifest; launching {version_id} from local files"
+                );
+                let base = installer.verify_installed(version_id).await?;
+                Ok((base, true))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn prepare_loader(
+        &self,
+        base: &Version,
+        loader: Option<&Loader>,
+        java_executable: &std::path::Path,
+        offline: bool,
+    ) -> Result<Version> {
+        let Some(loader) = loader else {
+            return Ok(base.clone());
+        };
+        let loader_paths = self.paths.loader();
+        if offline {
+            let loader_profile = kiri_loader::load_installed(
+                &loader_paths,
+                self.events,
+                loader.kind,
+                &base.id,
+                &loader.version,
+            )
+            .await?;
+            return Ok(profile::merge(base, &loader_profile));
+        }
+
+        let result = match loader.kind {
+            LoaderKind::Fabric => {
+                let mut installer = FabricInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(meta_url) = self.fabric_meta_url {
+                    installer = installer.with_meta_url(meta_url);
+                }
+
+                installer
+                    .install(&base.id, &loader.version)
+                    .await
+                    .map_err(Error::from)
+            }
+            LoaderKind::Forge => {
+                let mut installer = ForgeInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(endpoints) = self.forge_endpoints.clone() {
+                    installer = installer.with_endpoints(endpoints);
+                }
+
+                installer
+                    .install(&base.id, &loader.version, java_executable)
+                    .await
+                    .map_err(Error::from)
+            }
+            LoaderKind::Quilt => {
+                let mut installer = QuiltInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(meta_url) = self.quilt_meta_url {
+                    installer = installer.with_meta_url(meta_url);
+                }
+
+                installer
+                    .install(&base.id, &loader.version)
+                    .await
+                    .map_err(Error::from)
+            }
+            LoaderKind::NeoForge => {
+                let mut installer = NeoForgeInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(endpoints) = self.neoforge_endpoints.clone() {
+                    installer = installer.with_endpoints(endpoints);
+                }
+
+                installer
+                    .install(&base.id, &loader.version, java_executable)
+                    .await
+                    .map_err(Error::from)
+            }
+        };
+        let loader_profile = match result {
+            Ok(loader_profile) => loader_profile,
+            Err(error @ Error::Loader(kiri_loader::Error::Net(kiri_net::Error::Http { .. })))
+                if matches!(loader.kind, LoaderKind::Forge | LoaderKind::NeoForge)
+                    && loader_paths
+                        .loader_profile(loader.kind, &base.id, &loader.version)?
+                        .is_file() =>
+            {
+                tracing::warn!(
+                    %error,
+                    "could not reach {} server; launching from local profile",
+                    loader.kind,
+                );
+                kiri_loader::load_installed(
+                    &loader_paths,
+                    self.events,
+                    loader.kind,
+                    &base.id,
+                    &loader.version,
+                )
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(profile::merge(base, &loader_profile))
+    }
+
+    async fn java_executable(
+        &self,
+        instance: &Instance,
+        version: &Version,
+        offline: bool,
+    ) -> Result<PathBuf> {
         if let Some(java_path) = &instance.java_path {
             return Ok(java_path.clone());
         }
@@ -243,6 +338,20 @@ impl<'a> Launcher<'a> {
             runtime = runtime.with_index_url(url);
         }
 
+        if offline {
+            if let Some(java) = runtime.find_installed(component)? {
+                return Ok(java);
+            }
+
+            return java::find(
+                self.java_home.as_deref(),
+                self.path.as_deref(),
+                major_version,
+            )
+            .await
+            .map(|java| java.executable);
+        }
+
         let installed = runtime.install(component).await;
         match installed {
             Err(Error::RuntimeUnavailable { .. }) => java::find(
@@ -252,6 +361,23 @@ impl<'a> Launcher<'a> {
             )
             .await
             .map(|java| java.executable),
+            Err(error @ Error::Net(kiri_net::Error::Http { .. })) => {
+                tracing::warn!(
+                    %error,
+                    "could not fetch Java runtime {component}; looking for a local Java"
+                );
+                if let Some(java) = runtime.find_installed(component)? {
+                    return Ok(java);
+                }
+
+                java::find(
+                    self.java_home.as_deref(),
+                    self.path.as_deref(),
+                    major_version,
+                )
+                .await
+                .map(|java| java.executable)
+            }
             installed => installed,
         }
     }

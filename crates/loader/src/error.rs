@@ -34,6 +34,13 @@ pub enum Error {
     #[error("{what} not found: {name}")]
     NotFound { what: &'static str, name: String },
 
+    #[error("{loader} {loader_version} for Minecraft {game_version} is not installed locally")]
+    NotInstalled {
+        loader: &'static str,
+        game_version: String,
+        loader_version: String,
+    },
+
     #[error("no {loader} versions available for Minecraft {game_version}")]
     LoaderUnavailable {
         loader: &'static str,

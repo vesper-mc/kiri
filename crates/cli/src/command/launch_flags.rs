@@ -11,13 +11,18 @@ use crate::command::{Ctx, action::Action, candidates::Candidates, path_complete}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedLaunchFlags {
     pub dry_run: bool,
+    pub offline: bool,
     pub options: LaunchOptions,
 }
 
 pub struct LaunchFlagsArg;
 
-const FLAGS: [(&str, &str); 8] = [
+const FLAGS: [(&str, &str); 9] = [
     ("--dry-run", "Print the full command instead of running it"),
+    (
+        "--offline",
+        "Launch using local files without network access",
+    ),
     ("--demo", "Launch in demo mode"),
     ("--no-demo", "Disable demo mode"),
     ("--resolution", "Window size (<width> <height> or auto)"),
@@ -44,6 +49,12 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                         return Err("duplicate flag --dry-run".to_owned());
                     }
                     parsed.dry_run = true;
+                }
+                "--offline" => {
+                    if parsed.offline {
+                        return Err("duplicate flag --offline".to_owned());
+                    }
+                    parsed.offline = true;
                 }
                 "--demo" => {
                     set_demo(&mut parsed.options, true)?;
@@ -182,6 +193,7 @@ struct ScanState<'a> {
     expecting: Expecting,
     current_token: &'a str,
     dry_run: bool,
+    offline: bool,
     demo: bool,
     resolution: bool,
     quick_play: bool,
@@ -192,6 +204,7 @@ impl ScanState<'_> {
     fn can_suggest(&self, flag: &str) -> bool {
         match flag {
             "--dry-run" => !self.dry_run,
+            "--offline" => !self.offline,
             "--demo" | "--no-demo" => !self.demo,
             "--resolution" => !self.resolution,
             "--singleplayer" | "--multiplayer" | "--realms" => !self.quick_play,
@@ -228,6 +241,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         expecting: Expecting::Flag,
         current_token,
         dry_run: false,
+        offline: false,
         demo: false,
         resolution: false,
         quick_play: false,
@@ -239,6 +253,10 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         match complete[index].0.as_str() {
             "--dry-run" => {
                 state.dry_run = true;
+                index += 1;
+            }
+            "--offline" => {
+                state.offline = true;
                 index += 1;
             }
             "--demo" | "--no-demo" => {

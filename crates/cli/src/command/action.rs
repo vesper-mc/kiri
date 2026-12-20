@@ -17,11 +17,13 @@ pub enum Action {
     Run {
         version: Option<String>,
         dry_run: bool,
+        offline: bool,
         options: LaunchOptions,
     },
     Launch {
         instance: String,
         dry_run: bool,
+        offline: bool,
         options: LaunchOptions,
     },
     Instance(InstanceAction),
