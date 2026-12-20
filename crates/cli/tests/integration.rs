@@ -1,6 +1,5 @@
 mod common;
 
-#[cfg(target_os = "linux")]
 mod lifecycle {
     use std::{
         fs,
@@ -15,6 +14,8 @@ mod lifecycle {
 
     const CLIENT_JAR: &[u8] = b"fixture-client-jar";
     const HELPER_JAR: &[u8] = b"fixture-helper-jar";
+    const MOD_A_JAR: &[u8] = b"fixture-mod-a-jar";
+    const FABRIC_LOADER_JAR: &[u8] = b"fixture-fabric-loader-jar";
     const ASSET_INDEX: &str = r#"{"objects":{}}"#;
 
     fn sha1_hex(contents: impl AsRef<[u8]>) -> String {
@@ -70,6 +71,7 @@ mod lifecycle {
             ("/index.json", ASSET_INDEX.as_bytes().to_vec()),
             ("/client.jar", CLIENT_JAR.to_vec()),
             ("/helper.jar", HELPER_JAR.to_vec()),
+            ("/mod-a.jar", MOD_A_JAR.to_vec()),
         ];
 
         thread::spawn(move || {
@@ -136,7 +138,7 @@ mod lifecycle {
         fs::create_dir_all(&data_home).unwrap();
         let base_url = start_fixture_server();
         seed_manifest(&data_home, &base_url);
-        let java = write_script(&data_home, "java", "echo \"$@\"");
+        let java = write_echo_args_java(&data_home, "java");
 
         let added = kiri_in(&data_home, &["instance", "add", "play", "1.20.1"]);
         assert!(added.status.success(), "{}", stderr(&added));
@@ -181,15 +183,7 @@ mod lifecycle {
         );
         assert!(launcher_err.contains("launched play in "), "{launcher_err}");
 
-        let wrapper = data_home.join("fake-wrapper");
-        fs::write(
-            &wrapper,
-            "#!/bin/sh\nprintf 'wrapper:%s\\n' \"$*\"\nprintf 'dri:%s\\n' \"$DRI_PRIME\"\nprintf 'greeting:%s\\n' \"$GREETING\"\n",
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        fs::set_permissions(&wrapper, permissions).unwrap();
+        let wrapper = write_wrapper_script(&data_home, "fake-wrapper");
 
         let edit_wrapper = kiri_in(
             &data_home,
@@ -222,8 +216,8 @@ mod lifecycle {
         let dry_out = stdout(&dry);
         let expected_prefix = format!(
             "DRI_PRIME=1 GREETING='hello world' {} -- {}",
-            wrapper.display(),
-            java.display()
+            shell_quote(&wrapper.display().to_string()),
+            shell_quote(&java.display().to_string()),
         );
         assert!(dry_out.starts_with(&expected_prefix), "{dry_out}");
 
@@ -361,6 +355,367 @@ mod lifecycle {
                 .unwrap()
                 .next()
                 .is_some()
+        );
+    }
+
+    fn fresh_data_home_with_server(test: &str) -> (std::path::PathBuf, String) {
+        let data_home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+        let _ = fs::remove_dir_all(&data_home);
+        fs::create_dir_all(&data_home).unwrap();
+        let base_url = start_fixture_server();
+        seed_manifest(&data_home, &base_url);
+        (data_home, base_url)
+    }
+
+    #[test]
+    fn instance_duplicate_export_and_import_preserve_state() {
+        let (data_home, _) = fresh_data_home_with_server("cli-integration-dup-archive");
+        let added = kiri_in(&data_home, &["instance", "add", "origin", "1.20.1"]);
+        assert!(added.status.success(), "{}", stderr(&added));
+
+        let origin = data_home.join("kiri/instances/origin");
+        let world = origin.join(".minecraft/saves/world1");
+        fs::create_dir_all(&world).unwrap();
+        fs::write(world.join("level.dat"), b"original-world").unwrap();
+        fs::write(origin.join(".minecraft/options.txt"), b"fov:0.5\n").unwrap();
+        let mods_dir = origin.join(".minecraft/mods");
+        fs::create_dir_all(&mods_dir).unwrap();
+        fs::write(mods_dir.join("mod-a.jar"), MOD_A_JAR).unwrap();
+        fs::write(origin.join("mods.json"), b"[]").unwrap();
+
+        let dup = kiri_in(&data_home, &["instance", "duplicate", "origin", "copy"]);
+        assert!(dup.status.success(), "{}", stderr(&dup));
+        let copy = data_home.join("kiri/instances/copy");
+        assert_eq!(
+            fs::read(copy.join(".minecraft/saves/world1/level.dat")).unwrap(),
+            b"original-world"
+        );
+        fs::write(
+            copy.join(".minecraft/saves/world1/level.dat"),
+            b"copy-world",
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(origin.join(".minecraft/saves/world1/level.dat")).unwrap(),
+            b"original-world"
+        );
+
+        let archive = data_home.join("copy.zip");
+        let exported = kiri_in(
+            &data_home,
+            &["instance", "export", "copy", archive.to_str().unwrap()],
+        );
+        assert!(exported.status.success(), "{}", stderr(&exported));
+        assert!(archive.is_file());
+
+        let removed = kiri_in(&data_home, &["instance", "remove", "copy", "--yes"]);
+        assert!(removed.status.success(), "{}", stderr(&removed));
+        assert!(!copy.exists());
+
+        let imported = kiri_in(
+            &data_home,
+            &["instance", "import", archive.to_str().unwrap(), "restored"],
+        );
+        assert!(imported.status.success(), "{}", stderr(&imported));
+        let restored = data_home.join("kiri/instances/restored");
+        assert_eq!(
+            fs::read(restored.join(".minecraft/saves/world1/level.dat")).unwrap(),
+            b"copy-world"
+        );
+        assert_eq!(
+            fs::read(restored.join(".minecraft/options.txt")).unwrap(),
+            b"fov:0.5\n"
+        );
+        assert_eq!(
+            fs::read(restored.join(".minecraft/mods/mod-a.jar")).unwrap(),
+            MOD_A_JAR
+        );
+        assert!(restored.join("mods.json").is_file());
+
+        let listed = kiri_in(&data_home, &["instance", "list"]);
+        assert!(listed.status.success(), "{}", stderr(&listed));
+        let listing = stdout(&listed);
+        assert!(listing.contains("origin"), "{listing}");
+        assert!(listing.contains("restored"), "{listing}");
+        assert!(!listing.contains("copy"), "{listing}");
+    }
+
+    #[test]
+    fn world_and_config_backups_round_trip_with_confirmation() {
+        let (data_home, _) = fresh_data_home_with_server("cli-integration-backups");
+        assert!(
+            kiri_in(&data_home, &["instance", "add", "play", "1.20.1"])
+                .status
+                .success()
+        );
+        assert!(
+            kiri_in(&data_home, &["instance", "add", "other", "1.20.1"])
+                .status
+                .success()
+        );
+
+        let play_mc = data_home.join("kiri/instances/play/.minecraft");
+        let world_file = play_mc.join("saves/survival/level.dat");
+        fs::create_dir_all(world_file.parent().unwrap()).unwrap();
+        fs::write(&world_file, b"initial-save").unwrap();
+        let config_file = play_mc.join("config/mod.toml");
+        fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+        fs::write(&config_file, b"enabled = true\n").unwrap();
+        fs::write(play_mc.join("options.txt"), b"lang:en_us\n").unwrap();
+
+        let created_world = kiri_in(
+            &data_home,
+            &["backup", "world", "create", "play", "survival", "snap1"],
+        );
+        assert!(created_world.status.success(), "{}", stderr(&created_world));
+        let listed_world = kiri_in(&data_home, &["backup", "world", "list", "play"]);
+        assert!(listed_world.status.success(), "{}", stderr(&listed_world));
+        let world_listing = stdout(&listed_world);
+        assert!(
+            world_listing.contains("survival") && world_listing.contains("snap1"),
+            "{world_listing}"
+        );
+
+        fs::write(&world_file, b"corrupted-save").unwrap();
+        let restore_refused = kiri_in(
+            &data_home,
+            &["backup", "world", "restore", "play", "survival", "snap1"],
+        );
+        assert!(!restore_refused.status.success());
+        assert!(stderr(&restore_refused).contains("Pass --yes"));
+        assert_eq!(fs::read(&world_file).unwrap(), b"corrupted-save");
+
+        let restored_world = kiri_in(
+            &data_home,
+            &[
+                "backup", "world", "restore", "play", "survival", "snap1", "--yes",
+            ],
+        );
+        assert!(
+            restored_world.status.success(),
+            "{}",
+            stderr(&restored_world)
+        );
+        assert_eq!(fs::read(&world_file).unwrap(), b"initial-save");
+
+        let remove_refused = kiri_in(
+            &data_home,
+            &["backup", "world", "remove", "play", "survival", "snap1"],
+        );
+        assert!(!remove_refused.status.success());
+        let removed_world = kiri_in(
+            &data_home,
+            &[
+                "backup", "world", "remove", "play", "survival", "snap1", "--yes",
+            ],
+        );
+        assert!(removed_world.status.success(), "{}", stderr(&removed_world));
+        assert!(
+            stdout(&kiri_in(&data_home, &["backup", "world", "list", "play"]))
+                .contains("no world backups found")
+        );
+
+        let created_config = kiri_in(&data_home, &["backup", "config", "create", "play", "cfg1"]);
+        assert!(
+            created_config.status.success(),
+            "{}",
+            stderr(&created_config)
+        );
+        let listed_config = kiri_in(&data_home, &["backup", "config", "list"]);
+        assert!(stdout(&listed_config).contains("cfg1"));
+
+        let clean_restore = kiri_in(
+            &data_home,
+            &["backup", "config", "restore", "cfg1", "other"],
+        );
+        assert!(clean_restore.status.success(), "{}", stderr(&clean_restore));
+        let other_mc = data_home.join("kiri/instances/other/.minecraft");
+        assert_eq!(
+            fs::read(other_mc.join("options.txt")).unwrap(),
+            b"lang:en_us\n"
+        );
+        assert_eq!(
+            fs::read(other_mc.join("config/mod.toml")).unwrap(),
+            b"enabled = true\n"
+        );
+
+        fs::write(other_mc.join("options.txt"), b"lang:de_de\n").unwrap();
+        let conflict_refused = kiri_in(
+            &data_home,
+            &["backup", "config", "restore", "cfg1", "other"],
+        );
+        assert!(!conflict_refused.status.success());
+        assert!(stderr(&conflict_refused).contains("Pass --yes"));
+        assert_eq!(
+            fs::read(other_mc.join("options.txt")).unwrap(),
+            b"lang:de_de\n"
+        );
+
+        let forced_restore = kiri_in(
+            &data_home,
+            &["backup", "config", "restore", "cfg1", "other", "--yes"],
+        );
+        assert!(
+            forced_restore.status.success(),
+            "{}",
+            stderr(&forced_restore)
+        );
+        assert_eq!(
+            fs::read(other_mc.join("options.txt")).unwrap(),
+            b"lang:en_us\n"
+        );
+
+        let removed_config = kiri_in(&data_home, &["backup", "config", "remove", "cfg1", "--yes"]);
+        assert!(
+            removed_config.status.success(),
+            "{}",
+            stderr(&removed_config)
+        );
+        assert!(
+            stdout(&kiri_in(&data_home, &["backup", "config", "list"]))
+                .contains("no config backups found")
+        );
+    }
+
+    #[test]
+    fn modpack_export_and_import_downloads_remote_mods_and_overrides() {
+        let (data_home, base_url) = fresh_data_home_with_server("cli-integration-modpack");
+        assert!(
+            kiri_in(&data_home, &["instance", "add", "packsrc", "1.20.1"])
+                .status
+                .success()
+        );
+
+        let packsrc = data_home.join("kiri/instances/packsrc");
+        let packsrc_mc = packsrc.join(".minecraft");
+        fs::create_dir_all(packsrc_mc.join("mods")).unwrap();
+        fs::create_dir_all(packsrc_mc.join("config")).unwrap();
+        fs::write(packsrc_mc.join("mods/mod-a.jar"), MOD_A_JAR).unwrap();
+        fs::write(packsrc_mc.join("options.txt"), b"gamma:1.0\n").unwrap();
+        fs::write(packsrc_mc.join("config/tweaks.toml"), b"fast = true\n").unwrap();
+        fs::write(
+            packsrc.join("mods.json"),
+            serde_json::json!([{
+                "projectId": "proj-a",
+                "slug": "mod-a",
+                "title": "Mod A",
+                "versionId": "ver-1",
+                "versionNumber": "1.0.0",
+                "filename": "mod-a.jar",
+                "sha1": sha1_hex(MOD_A_JAR),
+                "size": MOD_A_JAR.len(),
+                "url": format!("{base_url}/mod-a.jar"),
+                "dependency": false
+            }])
+            .to_string(),
+        )
+        .unwrap();
+
+        let mrpack = data_home.join("pack.mrpack");
+        let exported = kiri_in(
+            &data_home,
+            &["modpack", "export", "packsrc", mrpack.to_str().unwrap()],
+        );
+        assert!(exported.status.success(), "{}", stderr(&exported));
+        assert!(
+            stdout(&exported).contains("1 remote files"),
+            "{}",
+            stdout(&exported)
+        );
+        assert!(mrpack.is_file());
+
+        let imported = kiri_in(
+            &data_home,
+            &["modpack", "import", mrpack.to_str().unwrap(), "packdst"],
+        );
+        assert!(imported.status.success(), "{}", stderr(&imported));
+        assert!(
+            stdout(&imported).contains("imported modpack packdst"),
+            "{}",
+            stdout(&imported)
+        );
+
+        let packdst_mc = data_home.join("kiri/instances/packdst/.minecraft");
+        assert_eq!(
+            fs::read(packdst_mc.join("mods/mod-a.jar")).unwrap(),
+            MOD_A_JAR
+        );
+        assert_eq!(
+            fs::read(packdst_mc.join("options.txt")).unwrap(),
+            b"gamma:1.0\n"
+        );
+        assert_eq!(
+            fs::read(packdst_mc.join("config/tweaks.toml")).unwrap(),
+            b"fast = true\n"
+        );
+    }
+
+    #[test]
+    fn offline_launch_merges_precached_fabric_loader_profile() {
+        let (data_home, _) = fresh_data_home_with_server("cli-integration-fabric-offline");
+        let java = write_echo_args_java(&data_home, "java");
+        assert!(
+            kiri_in(&data_home, &["instance", "add", "modded", "1.20.1"])
+                .status
+                .success()
+        );
+        assert!(
+            kiri_in(
+                &data_home,
+                &["instance", "edit", "modded", "java", java.to_str().unwrap()]
+            )
+            .status
+            .success()
+        );
+
+        let kiri_dir = data_home.join("kiri");
+        let fabric_jar =
+            kiri_dir.join("libraries/net/fabricmc/fabric-loader/0.16.9/fabric-loader-0.16.9.jar");
+        fs::create_dir_all(fabric_jar.parent().unwrap()).unwrap();
+        fs::write(&fabric_jar, FABRIC_LOADER_JAR).unwrap();
+
+        let profile_path = kiri_dir.join("loaders/fabric/1.20.1/0.16.9.json");
+        fs::create_dir_all(profile_path.parent().unwrap()).unwrap();
+        fs::write(
+            &profile_path,
+            serde_json::json!({
+                "id": "fabric-loader-0.16.9-1.20.1",
+                "inheritsFrom": "1.20.1",
+                "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                "libraries": [{
+                    "name": "net.fabricmc:fabric-loader:0.16.9",
+                    "url": "https://maven.fabricmc.net/"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        fs::write(
+            kiri_dir.join("instances/modded/instance.json"),
+            serde_json::json!({
+                "version": "1.20.1",
+                "loader": { "kind": "fabric", "version": "0.16.9" },
+                "javaPath": java
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let _ = fs::remove_dir_all(kiri_dir.join("cache"));
+        let launched = kiri_in(&data_home, &["launch", "modded", "--offline"]);
+        assert!(launched.status.success(), "{}", stderr(&launched));
+        let game_out = stdout(&launched);
+        let fabric_pos = game_out
+            .find("fabric-loader-0.16.9.jar")
+            .unwrap_or_else(|| panic!("missing fabric jar: {game_out}"));
+        let helper_pos = game_out
+            .find("helper-1.0.jar")
+            .unwrap_or_else(|| panic!("missing helper jar: {game_out}"));
+        assert!(fabric_pos < helper_pos, "{game_out}");
+        assert!(
+            game_out.contains("net.fabricmc.loader.impl.launch.knot.KnotClient --username Player"),
+            "{game_out}"
         );
     }
 }

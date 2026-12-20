@@ -90,7 +90,6 @@ async fn sign_in_prompt_includes_the_clickable_link_and_the_code() {
     );
 }
 
-#[cfg(target_os = "linux")]
 mod cli {
     use std::fs;
 

@@ -29,6 +29,7 @@ pub fn data_home_with_manifest(test: &str) -> std::path::PathBuf {
     .unwrap();
     data_home
 }
+
 pub fn kiri(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kiri"))
         .args(args)
@@ -36,7 +37,6 @@ pub fn kiri(args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[cfg(target_os = "linux")]
 pub fn kiri_with_fresh_manifest_cache(test: &str, args: &[&str]) -> Output {
     let data_home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     let cache = data_home.join("kiri").join("cache");
@@ -46,7 +46,7 @@ pub fn kiri_with_fresh_manifest_cache(test: &str, args: &[&str]) -> Output {
 
     Command::new(env!("CARGO_BIN_EXE_kiri"))
         .args(args)
-        .env("XDG_DATA_HOME", data_home)
+        .env("KIRI_DATA_DIR", data_home.join("kiri"))
         .output()
         .unwrap()
 }
@@ -87,7 +87,25 @@ pub fn sha1_hex(contents: &str) -> String {
 }
 
 pub fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
+    String::from_utf8(output.stdout.clone())
+        .unwrap()
+        .replace("\r\n", "\n")
+}
+
+pub fn forward_slashes(text: &str) -> String {
+    text.replace('\\', "/")
+}
+
+pub fn shell_quote(value: &str) -> String {
+    let is_plain = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    if is_plain {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
 }
 
 pub fn data_home_with_installable_version(test: &str) -> PathBuf {
@@ -129,20 +147,19 @@ pub fn data_home_with_installable_version(test: &str) -> PathBuf {
     data_home
 }
 
-#[cfg(target_os = "linux")]
-pub fn kiri_in(data_home: &PathBuf, args: &[&str]) -> Output {
+pub fn kiri_in(data_home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kiri"))
         .args(args)
-        .env("XDG_DATA_HOME", data_home)
+        .env("KIRI_DATA_DIR", data_home.join("kiri"))
         .output()
         .unwrap()
 }
 
 pub fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn write_script(data_home: &std::path::Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
@@ -152,14 +169,82 @@ pub fn write_script(data_home: &std::path::Path, name: &str, body: &str) -> Path
     script
 }
 
-#[cfg(target_os = "linux")]
-pub fn create_instance_with_java(data_home: &PathBuf, java: &str, settings: &[&[&str]]) {
+#[cfg(unix)]
+fn write_fake_command(
+    data_home: &std::path::Path,
+    name: &str,
+    unix_body: &str,
+    _windows_body: &str,
+) -> PathBuf {
+    write_script(data_home, name, unix_body)
+}
+
+#[cfg(windows)]
+fn write_fake_command(
+    data_home: &std::path::Path,
+    name: &str,
+    _unix_body: &str,
+    windows_body: &str,
+) -> PathBuf {
+    let script = data_home.join(format!("{name}.cmd"));
+    let body = windows_body.replace('\n', "\r\n");
+    fs::write(&script, format!("@echo off\r\n{body}\r\n")).unwrap();
+    script
+}
+
+pub fn write_noop_java(data_home: &std::path::Path, name: &str) -> PathBuf {
+    write_fake_command(data_home, name, "true", "exit /b 0")
+}
+
+pub fn write_exit_java(data_home: &std::path::Path, name: &str, code: i32) -> PathBuf {
+    write_fake_command(
+        data_home,
+        name,
+        &format!("exit {code}"),
+        &format!("exit /b {code}"),
+    )
+}
+
+pub fn write_pwd_java(data_home: &std::path::Path, name: &str) -> PathBuf {
+    write_fake_command(data_home, name, "pwd", "cd")
+}
+
+pub fn write_echo_args_java(data_home: &std::path::Path, name: &str) -> PathBuf {
+    write_fake_command(data_home, name, "echo \"$@\"", "echo %*")
+}
+
+pub fn write_pwd_and_echo_args_java(data_home: &std::path::Path, name: &str) -> PathBuf {
+    write_fake_command(data_home, name, "pwd\necho \"$@\"", "cd\necho %*")
+}
+
+pub fn write_marker_java(
+    data_home: &std::path::Path,
+    name: &str,
+    marker: &std::path::Path,
+) -> PathBuf {
+    write_fake_command(
+        data_home,
+        name,
+        &format!("touch '{}'", marker.display()),
+        &format!("echo x>\"{}\"", marker.display()),
+    )
+}
+
+pub fn write_wrapper_script(data_home: &std::path::Path, name: &str) -> PathBuf {
+    write_fake_command(
+        data_home,
+        name,
+        "printf 'wrapper:%s\\n' \"$*\"\nprintf 'dri:%s\\n' \"$DRI_PRIME\"\nprintf 'greeting:%s\\n' \"$GREETING\"",
+        "echo wrapper:%*\necho dri:%DRI_PRIME%\necho greeting:%GREETING%",
+    )
+}
+
+pub fn create_instance_with_java(data_home: &std::path::Path, java: &str, settings: &[&[&str]]) {
     create_named_instance_with_java(data_home, "main", java, settings);
 }
 
-#[cfg(target_os = "linux")]
 pub fn create_named_instance_with_java(
-    data_home: &PathBuf,
+    data_home: &std::path::Path,
     name: &str,
     java: &str,
     settings: &[&[&str]],
@@ -180,11 +265,11 @@ pub fn create_named_instance_with_java(
     }
 }
 
-pub fn kiri_with_input(data_home: &PathBuf, input: &str) -> Output {
+pub fn kiri_with_input(data_home: &std::path::Path, input: &str) -> Output {
     use std::{io::Write, process::Stdio};
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_kiri"))
-        .env("XDG_DATA_HOME", data_home)
+        .env("KIRI_DATA_DIR", data_home.join("kiri"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

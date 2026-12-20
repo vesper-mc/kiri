@@ -2,9 +2,9 @@ use std::fs;
 
 use crate::common::*;
 
-fn data_home_with_instance(test: &str, java_body: &str) -> std::path::PathBuf {
+fn data_home_with_instance(test: &str) -> std::path::PathBuf {
     let data_home = data_home_with_installable_version(test);
-    let java = write_script(&data_home, "java", java_body);
+    let java = write_echo_args_java(&data_home, "java");
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
     data_home
 }
@@ -86,7 +86,7 @@ fn login_offline_logs_out_and_removes_the_login_file() {
 
 #[test]
 fn launch_without_a_login_plays_offline_as_player() {
-    let data_home = data_home_with_instance("cli-login-launch-default", "echo \"$@\"");
+    let data_home = data_home_with_instance("cli-login-launch-default");
 
     let output = kiri_in(&data_home, &["launch", "main"]);
 
@@ -100,7 +100,7 @@ fn launch_without_a_login_plays_offline_as_player() {
 #[test]
 fn switching_login_applies_to_every_instance_and_run() {
     let data_home = data_home_with_installable_version("cli-login-switch-instances");
-    let java = write_script(&data_home, "java", "echo \"$@\"");
+    let java = write_echo_args_java(&data_home, "java");
     let java = java.to_str().unwrap();
     create_instance_with_java(&data_home, java, &[]);
     create_named_instance_with_java(&data_home, "1.0", java, &[]);
@@ -124,7 +124,7 @@ fn switching_login_applies_to_every_instance_and_run() {
 
 #[test]
 fn a_microsoft_login_hands_its_token_to_the_game() {
-    let data_home = data_home_with_instance("cli-login-launch-microsoft", "echo \"$@\"");
+    let data_home = data_home_with_instance("cli-login-launch-microsoft");
     add_microsoft_account(&data_home, "Alexandra", "the-access-token");
     kiri_in(&data_home, &["login", "alexandra"]);
 
@@ -138,7 +138,9 @@ fn a_microsoft_login_hands_its_token_to_the_game() {
 
 #[test]
 fn a_dry_run_never_shows_the_access_token() {
-    let data_home = data_home_with_instance("cli-login-dry-run", "true");
+    let data_home = data_home_with_installable_version("cli-login-dry-run");
+    let java = write_noop_java(&data_home, "java");
+    create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
     add_microsoft_account(&data_home, "Alexandra", "the-access-token");
     kiri_in(&data_home, &["login", "Alexandra"]);
 
@@ -189,7 +191,7 @@ fn clearing_accounts_clears_the_login() {
 
 #[test]
 fn switching_login_works_inside_the_shell() {
-    let data_home = data_home_with_instance("cli-login-shell", "echo \"$@\"");
+    let data_home = data_home_with_instance("cli-login-shell");
     add_offline_account(&data_home, "Steve");
 
     let output = kiri_with_input(

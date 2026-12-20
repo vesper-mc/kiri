@@ -1,11 +1,9 @@
 mod common;
 
-#[cfg(target_os = "linux")]
 use std::fs;
 
 use common::*;
 
-#[cfg(target_os = "linux")]
 #[test]
 fn versions_lists_releases_by_default() {
     let output = kiri_with_fresh_manifest_cache("cli-versions-default", &["versions"]);
@@ -18,7 +16,6 @@ fn versions_lists_releases_by_default() {
     assert!(listing.trim_end().ends_with("2023-06-12"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn versions_can_list_snapshots() {
     let output = kiri_with_fresh_manifest_cache("cli-versions-snapshot", &["versions", "snapshot"]);
@@ -28,7 +25,6 @@ fn versions_can_list_snapshots() {
     assert_eq!(stdout(&output).lines().count(), 1);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn versions_can_list_everything_newest_first() {
     let output = kiri_with_fresh_manifest_cache("cli-versions-all", &["versions", "all"]);
@@ -81,7 +77,6 @@ fn help_lists_the_commands() {
     .for_each(|command| assert!(help.contains(command), "missing {command}"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_suggests_similar_versions_for_an_unknown_one() {
     let output = kiri_with_fresh_manifest_cache(
@@ -94,7 +89,6 @@ fn instance_add_suggests_similar_versions_for_an_unknown_one() {
     assert!(stderr(&output).contains("similar versions:\n  1.20.1"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_lists_the_latest_releases_when_nothing_is_similar() {
     let output =
@@ -103,7 +97,6 @@ fn instance_add_lists_the_latest_releases_when_nothing_is_similar() {
     assert!(stderr(&output).contains("latest release 1.20.1, latest snapshot 24w14a"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_without_a_version_lists_the_latest_ones() {
     let output = kiri_with_fresh_manifest_cache("cli-create-none", &["instance", "add", "main"]);
@@ -113,7 +106,6 @@ fn instance_add_without_a_version_lists_the_latest_ones() {
     assert!(stderr(&output).contains("recent releases:\n  1.20.1"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn run_without_a_version_lists_the_latest_ones() {
     let output = kiri_with_fresh_manifest_cache("cli-run-none", &["run"]);
@@ -123,7 +115,6 @@ fn run_without_a_version_lists_the_latest_ones() {
     assert!(stderr(&output).contains("recent releases:\n  1.20.1"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn run_reports_an_unknown_version_and_creates_no_instance() {
     let data_home = data_home_with_installable_version("cli-run-unknown");
@@ -135,25 +126,23 @@ fn run_reports_an_unknown_version_and_creates_no_instance() {
     assert!(!data_home.join("kiri/instances/9.9").exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn run_launches_the_instance_named_after_the_version() {
     let data_home = data_home_with_installable_version("cli-run-existing");
-    let java = write_script(&data_home, "java", "pwd");
+    let java = write_pwd_java(&data_home, "java");
     let java = java.to_str().unwrap();
     create_named_instance_with_java(&data_home, "1.0", java, &[]);
 
     let output = kiri_in(&data_home, &["run", "1.0"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stdout(&output).ends_with("kiri/instances/1.0/.minecraft\n"));
+    assert!(forward_slashes(&stdout(&output)).ends_with("kiri/instances/1.0/.minecraft\n"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn run_refuses_an_instance_of_that_name_with_another_version() {
     let data_home = data_home_with_installable_version("cli-run-other-version");
-    let java = write_script(&data_home, "java", "pwd");
+    let java = write_pwd_java(&data_home, "java");
     create_named_instance_with_java(&data_home, "1.0", java.to_str().unwrap(), &[]);
     let file = data_home.join("kiri/instances/1.0/instance.json");
     fs::write(
@@ -168,7 +157,6 @@ fn run_refuses_an_instance_of_that_name_with_another_version() {
     assert!(stderr(&output).contains("instance 1.0 already exists with version 2.0"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_installs_the_version_and_writes_the_instance() {
     let data_home = data_home_with_installable_version("cli-instance-create");
@@ -187,7 +175,6 @@ fn instance_add_installs_the_version_and_writes_the_instance() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_refuses_an_existing_name() {
     let data_home = data_home_with_installable_version("cli-instance-create-twice");
@@ -199,7 +186,6 @@ fn instance_add_refuses_an_existing_name() {
     assert!(stderr(&output).contains("instance already exists: main"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_rejects_an_unknown_version_before_creating_anything() {
     let data_home = data_home_with_installable_version("cli-instance-create-unknown");
@@ -211,7 +197,6 @@ fn instance_add_rejects_an_unknown_version_before_creating_anything() {
     assert!(!data_home.join("kiri/instances").exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_rejects_a_path_like_name() {
     let data_home = data_home_with_installable_version("cli-instance-create-bad-name");
@@ -223,7 +208,6 @@ fn instance_add_rejects_a_path_like_name() {
     assert!(!data_home.join("kiri/escape").exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_list_prints_nothing_without_instances() {
     let data_home = data_home_with_installable_version("cli-instance-list-empty");
@@ -234,7 +218,6 @@ fn instance_list_prints_nothing_without_instances() {
     assert_eq!(stdout(&output), "");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_list_prints_aligned_columns_in_alphabetical_order() {
     let data_home = data_home_with_installable_version("cli-instance-list");
@@ -250,7 +233,6 @@ fn instance_list_prints_aligned_columns_in_alphabetical_order() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_clear_removes_every_instance_but_keeps_the_versions() {
     let data_home = data_home_with_installable_version("cli-instance-clear");
@@ -265,7 +247,6 @@ fn instance_clear_removes_every_instance_but_keeps_the_versions() {
     assert!(data_home.join("kiri/versions/1.0/1.0.jar").is_file());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn removing_without_yes_and_without_a_terminal_changes_nothing() {
     let data_home = data_home_with_installable_version("cli-instance-remove-no-yes");
@@ -280,7 +261,6 @@ fn removing_without_yes_and_without_a_terminal_changes_nothing() {
     assert!(data_home.join("kiri/instances/main").is_dir());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_remove_deletes_the_instance() {
     let data_home = data_home_with_installable_version("cli-instance-delete");
@@ -294,7 +274,6 @@ fn instance_remove_deletes_the_instance() {
     assert!(data_home.join("kiri/versions/1.0/1.0.jar").is_file());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_remove_reports_a_missing_instance() {
     let data_home = data_home_with_installable_version("cli-instance-delete-missing");
@@ -305,7 +284,6 @@ fn instance_remove_reports_a_missing_instance() {
     assert!(stderr(&output).contains("instance not found: ghost"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn instance_add_stores_the_launch_settings() {
     let data_home = data_home_with_installable_version("cli-instance-create-settings");
@@ -334,7 +312,6 @@ fn instance_add_stores_the_launch_settings() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_reports_a_missing_instance() {
     let data_home = data_home_with_installable_version("cli-launch-missing");
@@ -346,7 +323,6 @@ fn launch_reports_a_missing_instance() {
     assert!(stderr(&output).contains("there are no instances yet"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_suggests_the_instance_with_a_similar_name() {
     let data_home = data_home_with_installable_version("cli-launch-similar");
@@ -357,12 +333,11 @@ fn launch_suggests_the_instance_with_a_similar_name() {
     assert!(stderr(&output).contains("similar instances:\n  main  1.0  vanilla"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_dry_run_prints_the_command_without_running_it() {
     let data_home = data_home_with_installable_version("cli-launch-dry-run");
     let marker = data_home.join("ran");
-    let java = write_script(&data_home, "java", &format!("touch {}", marker.display()));
+    let java = write_marker_java(&data_home, "java", &marker);
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[&["memory", "512"]]);
 
     let output = kiri_in(&data_home, &["launch", "main", "--dry-run"]);
@@ -370,18 +345,20 @@ fn launch_dry_run_prints_the_command_without_running_it() {
     assert!(output.status.success(), "{}", stderr(&output));
     let line = stdout(&output);
     assert_eq!(line.lines().count(), 1);
-    assert!(line.starts_with(&format!("{} -Xmx512M ", java.display())));
+    assert!(line.starts_with(&format!(
+        "{} -Xmx512M ",
+        shell_quote(&java.display().to_string())
+    )));
     assert!(line.contains(" -cp "));
-    assert!(line.contains("kiri/versions/1.0/1.0.jar"));
+    assert!(forward_slashes(&line).contains("kiri/versions/1.0/1.0.jar"));
     assert!(line.contains(" Main --username Player "));
     assert!(!marker.exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_dry_run_quotes_what_a_shell_would_split() {
     let data_home = data_home_with_installable_version("cli-launch-quoting");
-    let java = write_script(&data_home, "my java", "true");
+    let java = write_noop_java(&data_home, "my java");
     create_instance_with_java(
         &data_home,
         java.to_str().unwrap(),
@@ -392,17 +369,16 @@ fn launch_dry_run_quotes_what_a_shell_would_split() {
 
     let line = stdout(&output);
     assert!(
-        line.starts_with(&format!("'{}' ", java.display())),
+        line.starts_with(&format!("{} ", shell_quote(&java.display().to_string()))),
         "{line}"
     );
     assert!(line.contains(r#" '-Dgreeting=it'\''s here' '' "#), "{line}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_runs_java_in_the_game_directory_and_passes_its_output_through() {
     let data_home = data_home_with_installable_version("cli-launch-run");
-    let java = write_script(&data_home, "java", "pwd\necho \"$@\"");
+    let java = write_pwd_and_echo_args_java(&data_home, "java");
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
 
     let output = kiri_in(&data_home, &["launch", "main"]);
@@ -410,17 +386,16 @@ fn launch_runs_java_in_the_game_directory_and_passes_its_output_through() {
     assert!(output.status.success(), "{}", stderr(&output));
     let lines: Vec<_> = stdout(&output).lines().map(str::to_owned).collect();
     assert!(
-        lines[0].ends_with("kiri/instances/main/.minecraft"),
+        forward_slashes(&lines[0]).ends_with("kiri/instances/main/.minecraft"),
         "{lines:?}"
     );
     assert!(lines[1].contains(" Main --username Player "), "{lines:?}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_exits_with_the_exit_code_of_the_game() {
     let data_home = data_home_with_installable_version("cli-launch-exit-code");
-    let java = write_script(&data_home, "java", "exit 3");
+    let java = write_exit_java(&data_home, "java", 3);
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
 
     let output = kiri_in(&data_home, &["launch", "main"]);
@@ -428,7 +403,6 @@ fn launch_exits_with_the_exit_code_of_the_game() {
     assert_eq!(output.status.code(), Some(3));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_reports_a_java_that_cannot_be_started() {
     let data_home = data_home_with_installable_version("cli-launch-no-java");
@@ -440,11 +414,10 @@ fn launch_reports_a_java_that_cannot_be_started() {
     assert!(stderr(&output).contains("cannot start /no/such/java"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn launch_prints_timing_and_trace_logs_command_without_dry_run_timing() {
     let data_home = data_home_with_installable_version("cli-launch-timing");
-    let java = write_script(&data_home, "java", "true");
+    let java = write_noop_java(&data_home, "java");
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
 
     let dry_run = kiri_in(&data_home, &["launch", "main", "--dry-run"]);
@@ -471,11 +444,10 @@ fn launch_prints_timing_and_trace_logs_command_without_dry_run_timing() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn config_applies_default_username_memory_and_data_dir() {
     let data_home = data_home_with_installable_version("cli-config");
-    let java = write_script(&data_home, "java", "true");
+    let java = write_noop_java(&data_home, "java");
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
     fs::write(
         data_home.join("kiri/config.json"),
@@ -501,7 +473,6 @@ fn config_applies_default_username_memory_and_data_dir() {
     assert_eq!(stdout(&listed), "");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn theme_generates_example_switches_bundled_and_loads_custom_theme() {
     let data_home = data_home_with_manifest("cli-themes");
@@ -536,7 +507,6 @@ fn theme_generates_example_switches_bundled_and_loads_custom_theme() {
     assert!(!stdout(&listed).contains("_example"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn corrupt_config_fails_fast_and_names_config_file() {
     let data_home = data_home_with_manifest("cli-corrupt-config");
@@ -553,7 +523,6 @@ fn corrupt_config_fails_fast_and_names_config_file() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn mod_disable_list_and_enable_toggle_jars_in_place() {
     let data_home = data_home_with_installable_version("cli-mod-toggle");

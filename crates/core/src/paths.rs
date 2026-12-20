@@ -20,6 +20,10 @@ impl Paths {
     }
 
     pub fn default_location() -> Result<Self> {
+        if let Some(dir) = std::env::var_os("KIRI_DATA_DIR").filter(|dir| !dir.is_empty()) {
+            return Ok(Self::new(dir));
+        }
+
         let dirs = ProjectDirs::from("", "", "kiri").ok_or(Error::NoDataDir)?;
         Ok(Self::new(dirs.data_dir()))
     }

@@ -201,3 +201,44 @@ fn backup_and_saves_paths_follow_layout_and_validate_world_segment() {
         Err(Error::UnsafePath(_))
     ));
 }
+
+#[test]
+fn default_location_uses_kiri_data_dir_and_ignores_empty_value() {
+    if std::env::var_os("KIRI_TEST_DEFAULT_LOCATION").is_some() {
+        let paths = Paths::default_location().unwrap();
+        println!("KIRI_DEFAULT_LOCATION={}", paths.root().display());
+        return;
+    }
+
+    let probe = |value: Option<&str>| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "default_location_uses_kiri_data_dir_and_ignores_empty_value",
+                "--nocapture",
+            ])
+            .env("KIRI_TEST_DEFAULT_LOCATION", "1");
+        match value {
+            Some(dir) => command.env("KIRI_DATA_DIR", dir),
+            None => command.env_remove("KIRI_DATA_DIR"),
+        };
+
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("KIRI_DEFAULT_LOCATION="))
+            .unwrap()
+            .to_owned()
+    };
+
+    let custom = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("custom-kiri-dir");
+    let custom_text = custom.to_str().unwrap();
+    assert_eq!(probe(Some(custom_text)), custom_text);
+
+    let unset = probe(None);
+    assert!(!unset.is_empty());
+    assert_eq!(probe(Some("")), unset);
+}

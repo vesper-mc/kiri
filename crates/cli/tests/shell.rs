@@ -1,4 +1,3 @@
-#[cfg(target_os = "linux")]
 mod common;
 
 #[path = "shell/cells.rs"]
@@ -18,7 +17,6 @@ mod suggestion;
 #[path = "shell/terminal.rs"]
 mod terminal;
 
-#[cfg(target_os = "linux")]
 mod session {
     use std::fs;
 
@@ -154,7 +152,7 @@ mod session {
 
         kiri_with_input(
             &data_home,
-            "instance add main 1.0\ninstance edit main jvm-args \"-Dgreeting=hello world\" '-Dq=it'\\''s'\n",
+            "instance add main 1.0\ninstance edit main jvm-args \"-Dgreeting=hello world\" \"-Dq=it's\"\n",
         );
 
         let stored =
@@ -169,7 +167,7 @@ mod session {
     #[test]
     fn a_game_that_fails_is_reported_without_ending_the_shell() {
         let data_home = data_home_with_installable_version("cli-shell-game-exit");
-        let java = write_script(&data_home, "java", "exit 3");
+        let java = write_exit_java(&data_home, "java", 3);
         create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
 
         let output = kiri_with_input(&data_home, "launch main\ninstance list\n");
@@ -200,7 +198,7 @@ import time
 binary, data_home, script = sys.argv[1], sys.argv[2], sys.argv[3]
 pid, master_fd = pty.fork()
 if pid == 0:
-    os.environ["XDG_DATA_HOME"] = data_home
+    os.environ["KIRI_DATA_DIR"] = os.path.join(data_home, "kiri")
     os.environ["TERM"] = "xterm-256color"
     os.execv(binary, [binary])
 
