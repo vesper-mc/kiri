@@ -1,16 +1,12 @@
 mod common;
 
-use std::{
-    fs,
-    io::{Cursor, Write},
-};
+use std::io::{Cursor, Write};
 
 use common::{Server, fresh_dir};
 use kiri_loader::{
     Error, LoaderPaths,
     neoforge::{self, Endpoints, NeoForgeInstaller, NeoForgeVersion},
 };
-use kiri_meta::loader::LoaderKind;
 use kiri_net::http;
 use tokio::sync::mpsc::unbounded_channel;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -201,8 +197,9 @@ async fn rejects_legacy_install_profile_for_neoforge() {
 #[cfg(unix)]
 mod modern {
     use super::*;
+    use kiri_meta::loader::LoaderKind;
     use sha1::{Digest, Sha1};
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
     fn sha1_hex(contents: impl AsRef<[u8]>) -> String {
         hex::encode(Sha1::digest(contents))
