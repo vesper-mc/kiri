@@ -448,7 +448,7 @@ async fn prepares_fabric_launch_command_with_merged_profile() {
         .unwrap();
     let classpath = &command.arguments[cp_index + 1];
     assert!(classpath.contains("fabric-loader-0.16.9.jar"));
-    assert!(classpath.contains("versions/1.20.1/1.20.1.jar"));
+    assert!(classpath.contains(&paths.version_jar("1.20.1").display().to_string()));
 }
 
 #[tokio::test]
@@ -535,5 +535,5 @@ async fn prepares_forge_launch_command_with_merged_profile() {
         .unwrap();
     let classpath = &command.arguments[cp_index + 1];
     assert!(classpath.contains("forge-1.12.2-14.23.5.2847.jar"));
-    assert!(classpath.contains("versions/1.12.2/1.12.2.jar"));
+    assert!(classpath.contains(&paths.version_jar("1.12.2").display().to_string()));
 }
