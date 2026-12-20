@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 mod common;
 
 #[path = "shell/cells.rs"]
@@ -17,12 +18,11 @@ mod suggestion;
 #[path = "shell/terminal.rs"]
 mod terminal;
 
-use std::fs;
-
-use common::*;
 #[cfg(target_os = "linux")]
 mod session {
-    use super::*;
+    use std::fs;
+
+    use super::common::*;
 
     fn listing_lines(output: &std::process::Output) -> usize {
         stdout(output)

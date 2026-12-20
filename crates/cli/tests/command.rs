@@ -16,6 +16,7 @@ mod instance;
 mod listed;
 #[path = "command/loader_tag.rs"]
 mod loader_tag;
+#[cfg(target_os = "linux")]
 #[path = "command/login.rs"]
 mod login;
 #[path = "command/path_complete.rs"]

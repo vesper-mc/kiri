@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 use kiri_command::Suggestion;
 
@@ -74,7 +71,7 @@ fn expand_home(directory: &str) -> PathBuf {
         }
 
         if let Some(rest) = directory.strip_prefix("~/") {
-            return Path::new(&home).join(rest);
+            return std::path::Path::new(&home).join(rest);
         }
     }
 

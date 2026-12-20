@@ -51,7 +51,6 @@ pub fn kiri_with_fresh_manifest_cache(test: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[cfg(target_os = "linux")]
 pub fn serve_in_background(build: impl FnOnce(&str) -> Vec<(String, String)>) -> String {
     use std::{
         io::{Read, Write},
@@ -91,7 +90,6 @@ pub fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
 
-#[cfg(target_os = "linux")]
 pub fn data_home_with_installable_version(test: &str) -> PathBuf {
     const CLIENT: &str = "client";
     const INDEX: &str = r#"{"objects": {}}"#;

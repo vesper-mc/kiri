@@ -1,81 +1,10 @@
-use std::fs;
-
-use crate::common::*;
+use crate::common::serve_in_background;
 use kiri_auth::microsoft::{Endpoints, MicrosoftAuth};
 use kiri_cli::{
     command::account::{BORROWED_CLIENT_ID, client_id, sign_in_prompt, sign_in_prompt_styled},
     theme::palettes,
 };
 use kiri_net::http;
-
-#[test]
-fn accounts_are_listed_alphabetically_in_aligned_columns() {
-    let data_home = data_home_with_installable_version("cli-account-list");
-    add_offline_account(&data_home, "Steve");
-    add_offline_account(&data_home, "alexander");
-    add_microsoft_account(&data_home, "Bob", "token");
-
-    let listed = stdout(&kiri_in(&data_home, &["account", "list"]));
-
-    let kinds: Vec<_> = listed
-        .lines()
-        .map(|line| line.split_whitespace().take(2).collect::<Vec<_>>())
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            ["alexander", "offline"],
-            ["Bob", "microsoft"],
-            ["Steve", "offline"]
-        ]
-    );
-    assert!(
-        listed
-            .lines()
-            .all(|line| line.len() == listed.lines().next().unwrap().len())
-    );
-}
-
-#[test]
-fn listing_without_accounts_prints_nothing() {
-    let data_home = data_home_with_installable_version("cli-account-list-empty");
-
-    let listed = kiri_in(&data_home, &["account", "list"]);
-
-    assert!(listed.status.success());
-    assert_eq!(stdout(&listed), "");
-}
-
-#[test]
-fn the_accounts_file_is_hidden_binary_and_shows_no_name_or_token() {
-    let data_home = data_home_with_installable_version("cli-account-file");
-    add_offline_account(&data_home, "Steve");
-    add_microsoft_account(&data_home, "Alexandra", "access-token-value");
-
-    let stored = fs::read(data_home.join("kiri/.accounts")).unwrap();
-
-    assert!(stored.starts_with(b"KIRI"));
-    [
-        &b"Steve"[..],
-        b"Alexandra",
-        b"access-token-value",
-        b"refresh-token-value",
-    ]
-    .iter()
-    .for_each(|text| assert!(!stored.windows(text.len()).any(|window| window == *text)));
-    assert!(!data_home.join("kiri/accounts.json").exists());
-}
-
-#[test]
-fn adding_rejects_a_name_or_microsoft_flag() {
-    let data_home = data_home_with_installable_version("cli-account-add-args");
-
-    let with_name = kiri_in(&data_home, &["account", "add", "Steve"]);
-    let with_flag = kiri_in(&data_home, &["account", "add", "--microsoft"]);
-
-    assert!(!with_name.status.success());
-    assert!(!with_flag.status.success());
-}
 
 #[test]
 fn client_id_falls_back_to_the_borrowed_one_when_unset_or_blank() {
@@ -88,7 +17,6 @@ fn client_id_prefers_the_configured_one_trimmed() {
     assert_eq!(client_id(Some(" my-client ")), "my-client");
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn sign_in_prompt_includes_the_clickable_link_and_the_code() {
     let url = serve_in_background(|_| {
@@ -162,93 +90,169 @@ async fn sign_in_prompt_includes_the_clickable_link_and_the_code() {
     );
 }
 
-#[test]
-fn removing_needs_no_confirmation_and_forgets_the_account() {
-    let data_home = data_home_with_installable_version("cli-account-remove");
-    add_offline_account(&data_home, "Steve");
-    add_offline_account(&data_home, "Alex");
+#[cfg(target_os = "linux")]
+mod cli {
+    use std::fs;
 
-    let removed = kiri_in(&data_home, &["account", "remove", "steve"]);
+    use crate::common::*;
 
-    assert!(removed.status.success(), "{}", stderr(&removed));
-    assert_eq!(stdout(&removed), "removed account Steve\n");
-    assert!(stdout(&kiri_in(&data_home, &["account", "list"])).starts_with("Alex"));
-}
+    #[test]
+    fn accounts_are_listed_alphabetically_in_aligned_columns() {
+        let data_home = data_home_with_installable_version("cli-account-list");
+        add_offline_account(&data_home, "Steve");
+        add_offline_account(&data_home, "alexander");
+        add_microsoft_account(&data_home, "Bob", "token");
 
-#[test]
-fn removing_an_unknown_account_suggests_similar_ones() {
-    let data_home = data_home_with_installable_version("cli-account-remove-unknown");
-    add_offline_account(&data_home, "Steve");
+        let listed = stdout(&kiri_in(&data_home, &["account", "list"]));
 
-    let removed = kiri_in(&data_home, &["account", "remove", "Stev"]);
+        let kinds: Vec<_> = listed
+            .lines()
+            .map(|line| line.split_whitespace().take(2).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ["alexander", "offline"],
+                ["Bob", "microsoft"],
+                ["Steve", "offline"]
+            ]
+        );
+        assert!(
+            listed
+                .lines()
+                .all(|line| line.len() == listed.lines().next().unwrap().len())
+        );
+    }
 
-    assert!(!removed.status.success());
-    assert!(stderr(&removed).contains("account not found: Stev"));
-    assert!(stderr(&removed).contains("similar accounts:\n  Steve  offline"));
-}
+    #[test]
+    fn listing_without_accounts_prints_nothing() {
+        let data_home = data_home_with_installable_version("cli-account-list-empty");
 
-#[test]
-fn clearing_needs_yes_without_a_terminal_and_then_removes_everything() {
-    let data_home = data_home_with_installable_version("cli-account-clear");
-    add_offline_account(&data_home, "Steve");
-    add_offline_account(&data_home, "Alex");
+        let listed = kiri_in(&data_home, &["account", "list"]);
 
-    let refused = kiri_in(&data_home, &["account", "clear"]);
-    let cleared = kiri_in(&data_home, &["account", "clear", "--yes"]);
+        assert!(listed.status.success());
+        assert_eq!(stdout(&listed), "");
+    }
 
-    assert!(!refused.status.success());
-    assert!(stderr(&refused).contains("Pass --yes"));
-    assert_eq!(stdout(&cleared), "removed 2 account(s)\n");
-    assert_eq!(stdout(&kiri_in(&data_home, &["account", "list"])), "");
-}
+    #[test]
+    fn the_accounts_file_is_hidden_binary_and_shows_no_name_or_token() {
+        let data_home = data_home_with_installable_version("cli-account-file");
+        add_offline_account(&data_home, "Steve");
+        add_microsoft_account(&data_home, "Alexandra", "access-token-value");
 
-#[test]
-fn a_file_from_another_machine_is_reported_and_left_alone() {
-    let data_home = data_home_with_installable_version("cli-account-foreign-file");
-    fs::write(data_home.join("kiri/.accounts"), b"KIRI\x01not sealed here").unwrap();
+        let stored = fs::read(data_home.join("kiri/.accounts")).unwrap();
 
-    let listed = kiri_in(&data_home, &["account", "list"]);
+        assert!(stored.starts_with(b"KIRI"));
+        [
+            &b"Steve"[..],
+            b"Alexandra",
+            b"access-token-value",
+            b"refresh-token-value",
+        ]
+        .iter()
+        .for_each(|text| assert!(!stored.windows(text.len()).any(|window| window == *text)));
+        assert!(!data_home.join("kiri/accounts.json").exists());
+    }
 
-    assert!(!listed.status.success());
-    assert!(stderr(&listed).contains("damaged or was saved on another machine"));
-    assert_eq!(
-        fs::read(data_home.join("kiri/.accounts")).unwrap(),
-        b"KIRI\x01not sealed here"
-    );
-}
+    #[test]
+    fn adding_rejects_a_name_or_microsoft_flag() {
+        let data_home = data_home_with_installable_version("cli-account-add-args");
 
-#[test]
-fn refreshing_without_microsoft_accounts_says_so() {
-    let data_home = data_home_with_installable_version("cli-account-refresh-none");
-    add_offline_account(&data_home, "Steve");
+        let with_name = kiri_in(&data_home, &["account", "add", "Steve"]);
+        let with_flag = kiri_in(&data_home, &["account", "add", "--microsoft"]);
 
-    let refreshed = kiri_in(&data_home, &["account", "refresh"]);
+        assert!(!with_name.status.success());
+        assert!(!with_flag.status.success());
+    }
 
-    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
-    assert_eq!(
-        stdout(&refreshed),
-        "there are no Microsoft accounts to refresh\n"
-    );
-}
+    #[test]
+    fn removing_needs_no_confirmation_and_forgets_the_account() {
+        let data_home = data_home_with_installable_version("cli-account-remove");
+        add_offline_account(&data_home, "Steve");
+        add_offline_account(&data_home, "Alex");
 
-#[test]
-fn refreshing_an_offline_account_by_name_is_an_error() {
-    let data_home = data_home_with_installable_version("cli-account-refresh-offline");
-    add_offline_account(&data_home, "Steve");
+        let removed = kiri_in(&data_home, &["account", "remove", "steve"]);
 
-    let refreshed = kiri_in(&data_home, &["account", "refresh", "Steve"]);
+        assert!(removed.status.success(), "{}", stderr(&removed));
+        assert_eq!(stdout(&removed), "removed account Steve\n");
+        assert!(stdout(&kiri_in(&data_home, &["account", "list"])).starts_with("Alex"));
+    }
 
-    assert!(!refreshed.status.success());
-    assert!(stderr(&refreshed).contains("Steve is an offline account"));
-}
+    #[test]
+    fn removing_an_unknown_account_suggests_similar_ones() {
+        let data_home = data_home_with_installable_version("cli-account-remove-unknown");
+        add_offline_account(&data_home, "Steve");
 
-#[test]
-fn refreshing_an_unknown_account_suggests_similar_ones() {
-    let data_home = data_home_with_installable_version("cli-account-refresh-unknown");
-    add_offline_account(&data_home, "Steve");
+        let removed = kiri_in(&data_home, &["account", "remove", "Stev"]);
 
-    let refreshed = kiri_in(&data_home, &["account", "refresh", "ste"]);
+        assert!(!removed.status.success());
+        assert!(stderr(&removed).contains("account not found: Stev"));
+        assert!(stderr(&removed).contains("similar accounts:\n  Steve  offline"));
+    }
 
-    assert!(!refreshed.status.success());
-    assert!(stderr(&refreshed).contains("similar accounts:"));
+    #[test]
+    fn clearing_needs_yes_without_a_terminal_and_then_removes_everything() {
+        let data_home = data_home_with_installable_version("cli-account-clear");
+        add_offline_account(&data_home, "Steve");
+        add_offline_account(&data_home, "Alex");
+
+        let refused = kiri_in(&data_home, &["account", "clear"]);
+        let cleared = kiri_in(&data_home, &["account", "clear", "--yes"]);
+
+        assert!(!refused.status.success());
+        assert!(stderr(&refused).contains("Pass --yes"));
+        assert_eq!(stdout(&cleared), "removed 2 account(s)\n");
+        assert_eq!(stdout(&kiri_in(&data_home, &["account", "list"])), "");
+    }
+
+    #[test]
+    fn a_file_from_another_machine_is_reported_and_left_alone() {
+        let data_home = data_home_with_installable_version("cli-account-foreign-file");
+        fs::write(data_home.join("kiri/.accounts"), b"KIRI\x01not sealed here").unwrap();
+
+        let listed = kiri_in(&data_home, &["account", "list"]);
+
+        assert!(!listed.status.success());
+        assert!(stderr(&listed).contains("damaged or was saved on another machine"));
+        assert_eq!(
+            fs::read(data_home.join("kiri/.accounts")).unwrap(),
+            b"KIRI\x01not sealed here"
+        );
+    }
+
+    #[test]
+    fn refreshing_without_microsoft_accounts_says_so() {
+        let data_home = data_home_with_installable_version("cli-account-refresh-none");
+        add_offline_account(&data_home, "Steve");
+
+        let refreshed = kiri_in(&data_home, &["account", "refresh"]);
+
+        assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+        assert_eq!(
+            stdout(&refreshed),
+            "there are no Microsoft accounts to refresh\n"
+        );
+    }
+
+    #[test]
+    fn refreshing_an_offline_account_by_name_is_an_error() {
+        let data_home = data_home_with_installable_version("cli-account-refresh-offline");
+        add_offline_account(&data_home, "Steve");
+
+        let refreshed = kiri_in(&data_home, &["account", "refresh", "Steve"]);
+
+        assert!(!refreshed.status.success());
+        assert!(stderr(&refreshed).contains("Steve is an offline account"));
+    }
+
+    #[test]
+    fn refreshing_an_unknown_account_suggests_similar_ones() {
+        let data_home = data_home_with_installable_version("cli-account-refresh-unknown");
+        add_offline_account(&data_home, "Steve");
+
+        let refreshed = kiri_in(&data_home, &["account", "refresh", "ste"]);
+
+        assert!(!refreshed.status.success());
+        assert!(stderr(&refreshed).contains("similar accounts:"));
+    }
 }
