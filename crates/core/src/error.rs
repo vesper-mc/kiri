@@ -34,6 +34,9 @@ pub enum Error {
         source: zip::result::ZipError,
     },
 
+    #[error("invalid instance archive {}: {reason}", path.display())]
+    InvalidArchive { path: PathBuf, reason: String },
+
     #[error("background task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 

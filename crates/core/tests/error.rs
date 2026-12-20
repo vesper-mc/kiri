@@ -62,6 +62,14 @@ fn messages_carry_their_context() {
         Error::NoDataDir.to_string(),
         "could not determine the data directory"
     );
+    assert_eq!(
+        Error::InvalidArchive {
+            path: "/tmp/pack.zip".into(),
+            reason: "missing instance.json".into(),
+        }
+        .to_string(),
+        "invalid instance archive /tmp/pack.zip: missing instance.json"
+    );
 }
 
 #[test]

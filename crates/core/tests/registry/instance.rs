@@ -551,3 +551,221 @@ fn duplicate_rejects_missing_source_invalid_name_and_existing_target() {
         .any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp."));
     assert!(!stray_tmp);
 }
+
+#[test]
+fn export_and_import_round_trip_preserves_settings_mods_saves_and_empty_dirs() {
+    use std::collections::BTreeMap;
+
+    use kiri_core::instance::{QuickPlay, Resolution};
+    use kiri_meta::loader::{Loader, LoaderKind};
+
+    let paths = paths("instance-export-import-roundtrip");
+    let mut registry = registry_with(&paths, &["Main"]);
+    registry
+        .update("Main", |instance| {
+            instance.loader = Some(Loader {
+                kind: LoaderKind::Fabric,
+                version: "0.16.9".to_owned(),
+            });
+            instance.jvm_args = vec!["-XX:+UseG1GC".to_owned()];
+            instance.max_memory_mib = Some(4096);
+            instance.java_path = Some("/opt/java/bin/java".into());
+            instance.resolution = Some(Resolution {
+                width: 1280,
+                height: 720,
+            });
+            instance.demo = true;
+            instance.quick_play = Some(QuickPlay::Singleplayer("Survival".to_owned()));
+            instance.quick_play_path = Some("qp.log".into());
+            instance.wrapper_command = vec!["gamemoderun".to_owned()];
+            instance.env = BTreeMap::from([("DRI_PRIME".to_owned(), "1".to_owned())]);
+        })
+        .unwrap();
+    fs::write(paths.instance_mods_json("Main"), r#"[{"id":"sodium"}]"#).unwrap();
+    let save = paths
+        .instance_game_dir("Main")
+        .join("saves/world/level.dat");
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, "world-data").unwrap();
+    fs::create_dir_all(paths.instance_game_dir("Main").join("resourcepacks")).unwrap();
+    fs::write(paths.instance_dir("Main").join(".lock"), "busy").unwrap();
+
+    let archive = paths.root().join("backups/main.zip");
+    let exported_count = registry.export("mAIN", &archive).unwrap();
+    assert_eq!(exported_count, 3);
+
+    let mut target_registry = InstanceRegistry::load(&paths).unwrap();
+    let imported = target_registry.import(&archive, "restored").unwrap();
+
+    let expected = Instance {
+        name: "restored".to_owned(),
+        ..registry.entries().get("Main").unwrap().clone()
+    };
+    assert_eq!(imported, expected);
+    assert_eq!(target_registry.entries().get("restored"), Some(&expected));
+    assert_eq!(
+        InstanceRegistry::load(&paths)
+            .unwrap()
+            .entries()
+            .get("restored"),
+        Some(&expected)
+    );
+    assert_eq!(
+        fs::read_to_string(paths.instance_mods_json("restored")).unwrap(),
+        r#"[{"id":"sodium"}]"#
+    );
+    assert_eq!(
+        fs::read_to_string(
+            paths
+                .instance_game_dir("restored")
+                .join("saves/world/level.dat")
+        )
+        .unwrap(),
+        "world-data"
+    );
+    assert!(
+        paths
+            .instance_game_dir("restored")
+            .join("resourcepacks")
+            .is_dir()
+    );
+    assert!(!paths.instance_dir("restored").join(".lock").exists());
+}
+
+#[test]
+fn export_reloads_latest_disk_state_and_rejects_missing_source() {
+    let paths = paths("instance-export-reload-missing");
+    let mut first = registry_with(&paths, &["Main"]);
+    let second = InstanceRegistry::load(&paths).unwrap();
+    first
+        .update("Main", |instance| instance.max_memory_mib = Some(6144))
+        .unwrap();
+
+    let archive = paths.root().join("main.zip");
+    second.export("Main", &archive).unwrap();
+    let mut fresh = InstanceRegistry::load(&paths).unwrap();
+    let imported = fresh.import(&archive, "reloaded").unwrap();
+    assert_eq!(imported.max_memory_mib, Some(6144));
+
+    let missing_archive = paths.root().join("missing.zip");
+    assert!(matches!(
+        second.export("ghost", &missing_archive),
+        Err(Error::NotFound {
+            what: "instance",
+            ..
+        })
+    ));
+    assert!(!missing_archive.exists());
+}
+
+#[test]
+fn import_rejects_invalid_archives_and_conflicts_without_leaving_temp_dirs() {
+    use std::io::Write;
+
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    let paths = paths("instance-import-errors");
+    let mut registry = registry_with(&paths, &["Main"]);
+    fs::write(paths.instance_dir("taken"), "").unwrap();
+    let write_zip = |name: &str, entries: &[(&str, &str)]| {
+        let path = paths.root().join(name);
+        let file = fs::File::create(&path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (entry_name, content) in entries {
+            writer.start_file(*entry_name, options).unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+
+        writer.finish().unwrap();
+        path
+    };
+
+    assert!(matches!(
+        registry.import(&paths.root().join("nope.zip"), "copy"),
+        Err(Error::Io { .. })
+    ));
+
+    let corrupt = paths.root().join("corrupt.zip");
+    fs::write(&corrupt, b"not a zip").unwrap();
+    assert!(matches!(
+        registry.import(&corrupt, "copy"),
+        Err(Error::Zip { .. })
+    ));
+
+    let missing_json = write_zip("missing-json.zip", &[(".minecraft/options.txt", "fov:1")]);
+    assert!(matches!(
+        registry.import(&missing_json, "copy"),
+        Err(Error::InvalidArchive { .. })
+    ));
+
+    let empty_version = write_zip(
+        "empty-version.zip",
+        &[("instance.json", r#"{"version":"  "}"#)],
+    );
+    assert!(matches!(
+        registry.import(&empty_version, "copy"),
+        Err(Error::InvalidArchive { .. })
+    ));
+
+    let traversal = write_zip(
+        "traversal.zip",
+        &[
+            ("instance.json", r#"{"version":"1.20.1"}"#),
+            ("../escape.txt", "boom"),
+        ],
+    );
+    assert!(matches!(
+        registry.import(&traversal, "copy"),
+        Err(Error::UnsafePath(_))
+    ));
+
+    let absolute = write_zip(
+        "absolute.zip",
+        &[
+            ("instance.json", r#"{"version":"1.20.1"}"#),
+            ("/abs.txt", "boom"),
+        ],
+    );
+    assert!(matches!(
+        registry.import(&absolute, "copy"),
+        Err(Error::UnsafePath(_))
+    ));
+
+    let valid = write_zip(
+        "valid.zip",
+        &[
+            ("instance.json", r#"{"version":"1.20.1"}"#),
+            (".lock", "ignore-me"),
+        ],
+    );
+    assert!(matches!(
+        registry.import(&valid, "../bad"),
+        Err(Error::InvalidInstanceName { .. })
+    ));
+    assert!(matches!(
+        registry.import(&valid, "main"),
+        Err(Error::AlreadyExists {
+            what: "instance",
+            ..
+        })
+    ));
+    assert!(matches!(
+        registry.import(&valid, "taken"),
+        Err(Error::AlreadyExists {
+            what: "instance",
+            ..
+        })
+    ));
+
+    let minimal = registry.import(&valid, "minimal").unwrap();
+    assert_eq!(minimal.version, "1.20.1");
+    assert!(paths.instance_game_dir("minimal").is_dir());
+    assert!(!paths.instance_dir("minimal").join(".lock").exists());
+
+    let stray_tmp = fs::read_dir(paths.instances())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp."));
+    assert!(!stray_tmp);
+}

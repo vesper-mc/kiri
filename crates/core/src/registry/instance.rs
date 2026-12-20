@@ -1,6 +1,12 @@
-use std::{fs, io, mem::DropGuard, path::Path};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    mem::DropGuard,
+    path::Path,
+};
 
 use kiri_registry::{PersistedRegistry, Registry, nameable::compare_alphabetically};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
 
 use crate::{
     error::{Error, Result},
@@ -131,6 +137,123 @@ impl InstanceRegistry {
             .register(duplicate.clone())
             .map_err(|taken| already_exists(&taken.name))?;
         Ok(duplicate)
+    }
+
+    pub fn export(&self, source: &str, output: &Path) -> Result<usize> {
+        let stored_name = self
+            .entries
+            .get(source)
+            .ok_or_else(|| not_found(source))?
+            .name
+            .clone();
+        let source_dir = self.paths.instance_dir(&stored_name);
+        if !source_dir.is_dir() {
+            return Err(not_found(&stored_name));
+        }
+
+        let lock_path = source_dir.join(".lock");
+        let _lock = kiri_fs::FileLock::shared(&lock_path)
+            .map_err(|source| io_error(&stored_name, &lock_path, source))?;
+        let stored = read(&self.paths, &stored_name)?;
+        let mut entries = ArchiveEntries::default();
+        collect_archive_entries(&source_dir, &source_dir, &mut entries)?;
+
+        if let Some(parent) = output.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
+        }
+
+        let tmp_path = kiri_fs::temp_path(output, "tmp");
+        let tmp = DropGuard::new(tmp_path, |path| {
+            let _ = fs::remove_file(path);
+        });
+        let file = File::create(&*tmp).map_err(|source| Error::io(&*tmp, source))?;
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let zip_error = |source| Error::Zip {
+            path: output.to_path_buf(),
+            source,
+        };
+
+        let json_bytes = serde_json::to_vec_pretty(&stored)?;
+        writer
+            .start_file("instance.json", options)
+            .map_err(zip_error)?;
+        writer
+            .write_all(&json_bytes)
+            .map_err(|source| Error::io(&*tmp, source))?;
+
+        for directory in &entries.empty_dirs {
+            writer
+                .add_directory(format!("{directory}/"), options)
+                .map_err(zip_error)?;
+        }
+
+        for relative in &entries.files {
+            let source_path = source_dir.join(relative);
+            writer.start_file(relative, options).map_err(zip_error)?;
+            let mut input =
+                File::open(&source_path).map_err(|source| Error::io(&source_path, source))?;
+            io::copy(&mut input, &mut writer).map_err(|source| Error::io(&*tmp, source))?;
+        }
+
+        let file = writer.finish().map_err(zip_error)?;
+        file.sync_all().map_err(|source| Error::io(&*tmp, source))?;
+        drop(file);
+        fs::rename(&*tmp, output).map_err(|source| Error::io(output, source))?;
+        DropGuard::dismiss(tmp);
+        let _ = kiri_fs::sync_parent_dir(output);
+        Ok(1 + entries.files.len())
+    }
+
+    pub fn import(&mut self, archive_path: &Path, name: &str) -> Result<Instance> {
+        validate_name(name)?;
+        if self.entries.get(name).is_some() {
+            return Err(already_exists(name));
+        }
+
+        let target_dir = self.paths.instance_dir(name);
+        if target_dir.exists() {
+            return Err(already_exists(name));
+        }
+
+        let archive_file =
+            File::open(archive_path).map_err(|source| Error::io(archive_path, source))?;
+        let mut archive = ZipArchive::new(archive_file).map_err(|source| Error::Zip {
+            path: archive_path.to_path_buf(),
+            source,
+        })?;
+        let instance = read_archive_instance(&mut archive, archive_path, name)?;
+        validate_archive_entries(&mut archive, archive_path, &target_dir)?;
+
+        let instances = self.paths.instances();
+        fs::create_dir_all(&instances).map_err(|source| Error::io(&instances, source))?;
+        let staging = kiri_fs::temp_path(&instances.join(format!(".tmp.{name}")), "dir");
+        fs::create_dir(&staging).map_err(|source| Error::io(&staging, source))?;
+        let guard = DropGuard::new(staging, |dir| {
+            let _ = fs::remove_dir_all(dir);
+        });
+        extract_archive_entries(&mut archive, archive_path, &guard)?;
+        let game_dir = guard.join(".minecraft");
+        fs::create_dir_all(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
+        let json_file = guard.join("instance.json");
+        kiri_fs::write(&json_file, serde_json::to_vec_pretty(&instance)?)
+            .map_err(|source| Error::io(json_file, source))?;
+        if target_dir.exists() {
+            return Err(already_exists(name));
+        }
+
+        fs::rename(&*guard, &target_dir).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => already_exists(name),
+            _ => Error::io(&target_dir, source),
+        })?;
+        DropGuard::dismiss(guard);
+        let _ = kiri_fs::sync_parent_dir(&target_dir);
+        self.entries
+            .register(instance.clone())
+            .map_err(|taken| already_exists(&taken.name))?;
+        Ok(instance)
     }
 }
 
@@ -271,6 +394,180 @@ fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
             Ok(())
         }
     }
+}
+
+#[derive(Default)]
+struct ArchiveEntries {
+    files: Vec<String>,
+    empty_dirs: Vec<String>,
+}
+
+fn collect_archive_entries(root: &Path, dir: &Path, out: &mut ArchiveEntries) -> Result<()> {
+    let mut entries = fs::read_dir(dir)
+        .map_err(|source| Error::io(dir, source))?
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|source| Error::io(dir, source))?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+
+    let at_root = dir == root;
+    let mut has_children = false;
+    for entry in entries {
+        let file_name = entry.file_name();
+        if at_root && (file_name == ".lock" || file_name == "instance.json") {
+            continue;
+        }
+
+        let file_type = entry
+            .file_type()
+            .map_err(|source| Error::io(entry.path(), source))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+
+        let path = entry.path();
+        if file_type.is_dir() {
+            has_children = true;
+            collect_archive_entries(root, &path, out)?;
+        } else if file_type.is_file() {
+            has_children = true;
+            out.files.push(normalized_relative(root, &path));
+        }
+    }
+
+    if !at_root && !has_children {
+        out.empty_dirs.push(normalized_relative(root, dir));
+    }
+
+    Ok(())
+}
+
+fn normalized_relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn read_archive_instance(
+    archive: &mut ZipArchive<File>,
+    archive_path: &Path,
+    name: &str,
+) -> Result<Instance> {
+    let mut entry = match archive.by_name("instance.json") {
+        Ok(entry) => entry,
+        Err(ZipError::FileNotFound) => {
+            return Err(Error::InvalidArchive {
+                path: archive_path.to_path_buf(),
+                reason: "missing instance.json".to_owned(),
+            });
+        }
+        Err(source) => {
+            return Err(Error::Zip {
+                path: archive_path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut contents = String::new();
+    entry
+        .read_to_string(&mut contents)
+        .map_err(|source| Error::io(archive_path, source))?;
+    drop(entry);
+
+    let stored: Instance = serde_json::from_str(&contents)?;
+    if stored.version.trim().is_empty() {
+        return Err(Error::InvalidArchive {
+            path: archive_path.to_path_buf(),
+            reason: "missing Minecraft version in instance.json".to_owned(),
+        });
+    }
+
+    Ok(Instance {
+        name: name.to_owned(),
+        ..stored
+    })
+}
+
+fn validate_archive_entries(
+    archive: &mut ZipArchive<File>,
+    archive_path: &Path,
+    target_dir: &Path,
+) -> Result<()> {
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(|source| Error::Zip {
+            path: archive_path.to_path_buf(),
+            source,
+        })?;
+        if entry.is_symlink() {
+            continue;
+        }
+
+        let name = entry.name().map_err(|source| Error::Zip {
+            path: archive_path.to_path_buf(),
+            source,
+        })?;
+        let relative = if entry.is_dir() {
+            name.trim_end_matches('/')
+        } else {
+            &*name
+        };
+        if relative.is_empty() {
+            continue;
+        }
+
+        kiri_fs::safe_join(target_dir, relative)?;
+    }
+
+    Ok(())
+}
+
+fn extract_archive_entries(
+    archive: &mut ZipArchive<File>,
+    archive_path: &Path,
+    staging_dir: &Path,
+) -> Result<()> {
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|source| Error::Zip {
+            path: archive_path.to_path_buf(),
+            source,
+        })?;
+        if entry.is_symlink() {
+            continue;
+        }
+
+        let name = entry
+            .name()
+            .map_err(|source| Error::Zip {
+                path: archive_path.to_path_buf(),
+                source,
+            })?
+            .into_owned();
+        if entry.is_dir() {
+            let trimmed = name.trim_end_matches('/');
+            if !trimmed.is_empty() {
+                let target = kiri_fs::safe_join(staging_dir, trimmed)?;
+                fs::create_dir_all(&target).map_err(|source| Error::io(target, source))?;
+            }
+
+            continue;
+        }
+
+        if name == ".lock" || name == "instance.json" {
+            continue;
+        }
+
+        let target = kiri_fs::safe_join(staging_dir, &name)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
+        }
+
+        let mut out = File::create(&target).map_err(|source| Error::io(&target, source))?;
+        io::copy(&mut entry, &mut out).map_err(|source| Error::io(&target, source))?;
+    }
+
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<()> {

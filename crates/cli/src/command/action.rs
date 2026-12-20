@@ -54,6 +54,14 @@ pub enum InstanceAction {
         source: String,
         name: String,
     },
+    Export {
+        instance: String,
+        output: Option<PathBuf>,
+    },
+    Import {
+        file: PathBuf,
+        name: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

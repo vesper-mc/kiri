@@ -1,6 +1,6 @@
 use std::{
     io::{self, IsTerminal},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::Result;
@@ -65,6 +65,10 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
         InstanceAction::Duplicate { source, name } => {
             duplicate(context, registry, &source, &name).await
         }
+        InstanceAction::Export { instance, output } => {
+            export(context, registry, &instance, output).await
+        }
+        InstanceAction::Import { file, name } => import(context, registry, &file, name).await,
     }
 }
 
@@ -290,6 +294,83 @@ async fn duplicate(
     Ok(())
 }
 
+async fn export(
+    context: &Context,
+    registry: InstanceRegistry,
+    instance: &str,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    let stored_name = find(&registry, instance)?.name.clone();
+    let output = output.unwrap_or_else(|| PathBuf::from(format!("{stored_name}.zip")));
+    let source_name = stored_name.clone();
+    let output_path = output.clone();
+    let files =
+        tokio::task::spawn_blocking(move || registry.export(&source_name, &output_path)).await??;
+    let theme = context.theme().current();
+    let style = Style::stdout(&theme);
+    let count = format!("({files} files)");
+    println!(
+        "{} {} {} {} {}",
+        style.info("exported instance"),
+        style.accent(&stored_name),
+        style.muted("to"),
+        style.accent(&output.display().to_string()),
+        style.muted(&count),
+    );
+    Ok(())
+}
+
+async fn import(
+    context: &Context,
+    mut registry: InstanceRegistry,
+    file: &Path,
+    name: Option<String>,
+) -> Result<()> {
+    let target_name = name.unwrap_or_else(|| default_instance_name(file));
+    let archive_path = file.to_path_buf();
+    let imported =
+        tokio::task::spawn_blocking(move || registry.import(&archive_path, &target_name)).await??;
+    let loader_summary = imported
+        .loader
+        .as_ref()
+        .map_or_else(String::new, |loader| format!(", {loader}"));
+    let theme = context.theme().current();
+    let style = Style::stdout(&theme);
+    let detail = format!("({}{loader_summary})", imported.version);
+    println!(
+        "{} {} {}",
+        style.info("imported instance"),
+        style.accent(&imported.name),
+        style.muted(&detail),
+    );
+    Ok(())
+}
+
+fn default_instance_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("instance");
+    let mut result = String::with_capacity(stem.len());
+    let mut previous_dash = false;
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+            result.push(ch);
+            previous_dash = false;
+        } else if !previous_dash {
+            result.push('-');
+            previous_dash = true;
+        }
+    }
+
+    let trimmed = result.trim_start_matches(['.', '-']).trim_end_matches('-');
+    if trimmed.is_empty() {
+        "instance".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn choice_from_kind(kind: LoaderKind) -> LoaderChoice {
     match kind {
         LoaderKind::Fabric => LoaderChoice::Fabric(None),
@@ -314,6 +395,8 @@ pub(crate) fn command() -> Node {
         .then(add_command())
         .then(edit_command())
         .then(duplicate_command())
+        .then(export_command())
+        .then(import_command())
         .then(registry::remove(
             "instance",
             instance_names(),
@@ -335,6 +418,56 @@ fn duplicate_command() -> Node {
                             Ok(Action::Instance(InstanceAction::Duplicate {
                                 source: string(ctx, "source"),
                                 name: string(ctx, "name"),
+                            }))
+                        }),
+                ),
+        )
+}
+
+fn export_command() -> Node {
+    Command::literal("export")
+        .help("Export an instance to a zip archive")
+        .then(
+            Command::arg("instance", instance_names())
+                .help("Instance to export")
+                .executes(|ctx| {
+                    Ok(Action::Instance(InstanceAction::Export {
+                        instance: string(ctx, "instance"),
+                        output: None,
+                    }))
+                })
+                .then(
+                    Command::arg("output", FilePath)
+                        .help("Optional output zip path")
+                        .executes(|ctx| {
+                            Ok(Action::Instance(InstanceAction::Export {
+                                instance: string(ctx, "instance"),
+                                output: Some(PathBuf::from(string(ctx, "output"))),
+                            }))
+                        }),
+                ),
+        )
+}
+
+fn import_command() -> Node {
+    Command::literal("import")
+        .help("Import an instance from a zip archive")
+        .then(
+            Command::arg("file", FilePath)
+                .help("Path to the instance zip archive")
+                .executes(|ctx| {
+                    Ok(Action::Instance(InstanceAction::Import {
+                        file: PathBuf::from(string(ctx, "file")),
+                        name: None,
+                    }))
+                })
+                .then(
+                    Command::arg("name", Word::new())
+                        .help("Optional name for the imported instance")
+                        .executes(|ctx| {
+                            Ok(Action::Instance(InstanceAction::Import {
+                                file: PathBuf::from(string(ctx, "file")),
+                                name: Some(string(ctx, "name")),
                             }))
                         }),
                 ),

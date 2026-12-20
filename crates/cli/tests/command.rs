@@ -674,3 +674,35 @@ fn theme_shows_lists_or_sets_a_theme() {
         Action::Theme(ThemeAction::Set("catppuccin-mocha".to_owned()))
     );
 }
+
+#[test]
+fn instance_export_and_import_parse_optional_arguments() {
+    assert_eq!(
+        action("instance export main"),
+        Action::Instance(InstanceAction::Export {
+            instance: "main".to_owned(),
+            output: None,
+        })
+    );
+    assert_eq!(
+        action("instance export main backup.zip"),
+        Action::Instance(InstanceAction::Export {
+            instance: "main".to_owned(),
+            output: Some("backup.zip".into()),
+        })
+    );
+    assert_eq!(
+        action("instance import backup.zip"),
+        Action::Instance(InstanceAction::Import {
+            file: "backup.zip".into(),
+            name: None,
+        })
+    );
+    assert_eq!(
+        action("instance import backup.zip restored"),
+        Action::Instance(InstanceAction::Import {
+            file: "backup.zip".into(),
+            name: Some("restored".to_owned()),
+        })
+    );
+}

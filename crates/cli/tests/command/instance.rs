@@ -470,3 +470,96 @@ async fn edit_persists_merges_removes_and_clears_wrapper_and_env() {
     assert!(stored(&paths).wrapper_command.is_empty());
     assert!(stored(&paths).env.is_empty());
 }
+
+#[tokio::test]
+async fn export_and_import_restore_instance_with_explicit_and_default_names() {
+    let (context, paths) = setup_with_instance("cli-instance-command-export-import").await;
+    execute(&context, edit("main", InstanceSetting::Memory(Some(4096))))
+        .await
+        .unwrap();
+    let save = paths
+        .instance_game_dir("main")
+        .join("saves/world/level.dat");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    std::fs::write(&save, "saved-world").unwrap();
+
+    let archive = paths.root().join("my backup.zip");
+    execute(
+        &context,
+        InstanceAction::Export {
+            instance: "main".to_owned(),
+            output: Some(archive.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(archive.is_file());
+
+    execute(
+        &context,
+        InstanceAction::Import {
+            file: archive.clone(),
+            name: Some("restored".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    execute(
+        &context,
+        InstanceAction::Import {
+            file: archive.clone(),
+            name: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let registry = InstanceRegistry::load(&paths).unwrap();
+    assert_eq!(
+        registry.entries().get("restored").unwrap().max_memory_mib,
+        Some(4096)
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            paths
+                .instance_game_dir("restored")
+                .join("saves/world/level.dat")
+        )
+        .unwrap(),
+        "saved-world"
+    );
+    assert_eq!(
+        registry.entries().get("my-backup").unwrap().max_memory_mib,
+        Some(4096)
+    );
+
+    let missing_error = execute(
+        &context,
+        InstanceAction::Export {
+            instance: "ghost".to_owned(),
+            output: Some(paths.root().join("ghost.zip")),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        missing_error
+            .to_string()
+            .contains("instance not found: ghost")
+    );
+
+    let exists_error = execute(
+        &context,
+        InstanceAction::Import {
+            file: archive,
+            name: Some("main".to_owned()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        exists_error
+            .to_string()
+            .contains("instance already exists: main")
+    );
+}
