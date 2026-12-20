@@ -50,8 +50,8 @@ async fn serve(answers: Answers) -> Server {
     let mut token_requests = 0;
     Server::serve(move |path| {
         let (status, body) = match path {
-            "/devicecode" => (200, answers.device),
-            "/token" => {
+            "/devicecode" | "/titledevicecode" => (200, answers.device),
+            "/token" | "/titletoken" => {
                 let answer = answers.token[token_requests.min(answers.token.len() - 1)];
                 token_requests += 1;
                 answer
@@ -400,6 +400,65 @@ async fn an_offline_account_cannot_be_refreshed() {
         .unwrap_err();
 
     assert!(matches!(error, Error::NotMicrosoftAccount { name } if name == "Steve"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_title_client_id_signs_in_through_the_live_endpoints_with_a_title_ticket() {
+    let server = serve(Answers::default()).await;
+    let client = reqwest::Client::new();
+    let endpoints = Endpoints::under(&server.url);
+
+    MicrosoftAuth::new(&client, &endpoints)
+        .sign_in("00000000402b5328", |_| {})
+        .await
+        .unwrap();
+
+    let requests = server.requests();
+    assert_eq!(
+        server.requested_paths()[..3],
+        ["/titledevicecode", "/titletoken", "/titletoken"]
+    );
+    assert!(requests[0].contains("client_id=00000000402b5328"));
+    assert!(requests[0].contains("scope=service%3A%3Auser.auth.xboxlive.com%3A%3AMBI_SSL"));
+    assert!(requests[0].contains("response_type=device_code"));
+    assert!(requests[3].contains(r#""RpsTicket":"t=msa-access""#));
+}
+
+#[tokio::test(start_paused = true)]
+async fn refreshing_a_title_account_uses_the_title_token_endpoint_and_scope() {
+    let server = serve(Answers {
+        token: vec![TOKENS],
+        ..Answers::default()
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let endpoints = Endpoints::under(&server.url);
+    let mut account = microsoft_account("Alex");
+    let Credentials::Microsoft(microsoft) = &mut account.credentials else {
+        panic!("not a Microsoft account");
+    };
+    microsoft.client_id = "00000000402b5328".to_owned();
+
+    MicrosoftAuth::new(&client, &endpoints)
+        .refresh(&account)
+        .await
+        .unwrap();
+
+    assert_eq!(server.requested_paths()[0], "/titletoken");
+    assert!(server.requests()[0].contains("scope=service%3A%3Auser.auth.xboxlive.com"));
+    assert!(server.requests()[1].contains(r#""RpsTicket":"t=msa-access""#));
+}
+
+#[test]
+fn the_production_title_endpoints_are_the_live_login_service() {
+    let endpoints = Endpoints::production();
+
+    assert!(
+        endpoints
+            .title_device_code
+            .starts_with("https://login.live.com/")
+    );
+    assert!(endpoints.title_token.starts_with("https://login.live.com/"));
 }
 
 #[test]

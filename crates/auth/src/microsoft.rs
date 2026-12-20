@@ -10,7 +10,8 @@ use crate::{
     unix_seconds,
 };
 
-const SCOPE: &str = "XboxLive.signin offline_access";
+const APPLICATION_SCOPE: &str = "XboxLive.signin offline_access";
+const TITLE_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const SLOW_DOWN_SECONDS: u64 = 5;
 const DEFAULT_POLL_SECONDS: u64 = 5;
@@ -28,6 +29,8 @@ const STEP_PROFILE: &str = "Minecraft profile";
 pub struct Endpoints {
     pub device_code: String,
     pub token: String,
+    pub title_device_code: String,
+    pub title_token: String,
     pub xbox_user: String,
     pub xsts: String,
     pub minecraft_login: String,
@@ -40,6 +43,8 @@ impl Endpoints {
             device_code: "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode"
                 .to_owned(),
             token: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token".to_owned(),
+            title_device_code: "https://login.live.com/oauth20_connect.srf".to_owned(),
+            title_token: "https://login.live.com/oauth20_token.srf".to_owned(),
             xbox_user: "https://user.auth.xboxlive.com/user/authenticate".to_owned(),
             xsts: "https://xsts.auth.xboxlive.com/xsts/authorize".to_owned(),
             minecraft_login: "https://api.minecraftservices.com/authentication/login_with_xbox"
@@ -53,6 +58,8 @@ impl Endpoints {
         Self {
             device_code: at("devicecode"),
             token: at("token"),
+            title_device_code: at("titledevicecode"),
+            title_token: at("titletoken"),
             xbox_user: at("xbox"),
             xsts: at("xsts"),
             minecraft_login: at("login"),
@@ -69,6 +76,13 @@ pub struct DeviceCode {
     device_code: String,
     expires_in: Duration,
     interval: Duration,
+}
+
+struct Flow<'a> {
+    scope: &'static str,
+    rps_prefix: &'static str,
+    device_code_url: &'a str,
+    token_url: &'a str,
 }
 
 pub struct MicrosoftAuth<'a> {
@@ -140,10 +154,11 @@ impl<'a> MicrosoftAuth<'a> {
         client_id: &str,
         on_code: impl FnOnce(&DeviceCode),
     ) -> Result<Account> {
-        let code = self.request_device_code(client_id).await?;
+        let flow = self.flow(client_id);
+        let code = self.request_device_code(&flow, client_id).await?;
         on_code(&code);
-        let tokens = self.await_approval(client_id, &code).await?;
-        self.account_for(client_id, tokens).await
+        let tokens = self.await_approval(&flow, client_id, &code).await?;
+        self.account_for(&flow, client_id, tokens).await
     }
 
     pub async fn refresh(&self, account: &Account) -> Result<Account> {
@@ -153,24 +168,44 @@ impl<'a> MicrosoftAuth<'a> {
             });
         };
 
-        let request = self.client.post(&self.endpoints.token).form(&[
+        let flow = self.flow(&microsoft.client_id);
+        let request = self.client.post(flow.token_url).form(&[
             ("client_id", microsoft.client_id.as_str()),
             ("grant_type", "refresh_token"),
             ("refresh_token", microsoft.refresh_token.as_str()),
-            ("scope", SCOPE),
+            ("scope", flow.scope),
         ]);
         let mut tokens: TokenAnswer = self.send(STEP_TOKEN, request).await?;
         tokens
             .refresh_token
             .get_or_insert_with(|| microsoft.refresh_token.clone());
-        self.account_for(&microsoft.client_id, tokens).await
+        self.account_for(&flow, &microsoft.client_id, tokens).await
     }
 
-    async fn request_device_code(&self, client_id: &str) -> Result<DeviceCode> {
-        let request = self
-            .client
-            .post(&self.endpoints.device_code)
-            .form(&[("client_id", client_id), ("scope", SCOPE)]);
+    fn flow(&self, client_id: &str) -> Flow<'a> {
+        if is_title_id(client_id) {
+            Flow {
+                scope: TITLE_SCOPE,
+                rps_prefix: "t=",
+                device_code_url: &self.endpoints.title_device_code,
+                token_url: &self.endpoints.title_token,
+            }
+        } else {
+            Flow {
+                scope: APPLICATION_SCOPE,
+                rps_prefix: "d=",
+                device_code_url: &self.endpoints.device_code,
+                token_url: &self.endpoints.token,
+            }
+        }
+    }
+
+    async fn request_device_code(&self, flow: &Flow<'_>, client_id: &str) -> Result<DeviceCode> {
+        let request = self.client.post(flow.device_code_url).form(&[
+            ("client_id", client_id),
+            ("scope", flow.scope),
+            ("response_type", "device_code"),
+        ]);
         let answer: DeviceCodeAnswer = self.send(STEP_DEVICE_CODE, request).await?;
         let verification_uri_complete = answer
             .verification_uri_complete
@@ -188,13 +223,18 @@ impl<'a> MicrosoftAuth<'a> {
         })
     }
 
-    async fn await_approval(&self, client_id: &str, code: &DeviceCode) -> Result<TokenAnswer> {
+    async fn await_approval(
+        &self,
+        flow: &Flow<'_>,
+        client_id: &str,
+        code: &DeviceCode,
+    ) -> Result<TokenAnswer> {
         let mut interval = code.interval;
         let mut waited = Duration::ZERO;
         while waited < code.expires_in {
             tokio::time::sleep(interval).await;
             waited += interval;
-            let request = self.client.post(&self.endpoints.token).form(&[
+            let request = self.client.post(flow.token_url).form(&[
                 ("client_id", client_id),
                 ("grant_type", DEVICE_CODE_GRANT),
                 ("device_code", code.device_code.as_str()),
@@ -217,8 +257,15 @@ impl<'a> MicrosoftAuth<'a> {
         })
     }
 
-    async fn account_for(&self, client_id: &str, tokens: TokenAnswer) -> Result<Account> {
-        let user = self.xbox_user_token(&tokens.access_token).await?;
+    async fn account_for(
+        &self,
+        flow: &Flow<'_>,
+        client_id: &str,
+        tokens: TokenAnswer,
+    ) -> Result<Account> {
+        let user = self
+            .xbox_user_token(flow.rps_prefix, &tokens.access_token)
+            .await?;
         let security = self.xsts_token(&user.token).await?;
         let identity = format!("XBL3.0 x={};{}", security.user_hash()?, security.token);
         let minecraft = self.minecraft_login(&identity).await?;
@@ -235,12 +282,16 @@ impl<'a> MicrosoftAuth<'a> {
         })
     }
 
-    async fn xbox_user_token(&self, microsoft_access_token: &str) -> Result<XboxAnswer> {
+    async fn xbox_user_token(
+        &self,
+        rps_prefix: &str,
+        microsoft_access_token: &str,
+    ) -> Result<XboxAnswer> {
         let body = XboxRequest {
             properties: json!({
                 "AuthMethod": "RPS",
                 "SiteName": "user.auth.xboxlive.com",
-                "RpsTicket": format!("d={microsoft_access_token}"),
+                "RpsTicket": format!("{rps_prefix}{microsoft_access_token}"),
             }),
             relying_party: "http://auth.xboxlive.com",
             token_type: "JWT",
@@ -336,6 +387,10 @@ impl XboxAnswer {
                 detail: "the answer has no user hash".to_owned(),
             })
     }
+}
+
+fn is_title_id(client_id: &str) -> bool {
+    !client_id.contains('-')
 }
 
 fn complete_verification_uri(verification_uri: &str, user_code: &str) -> String {

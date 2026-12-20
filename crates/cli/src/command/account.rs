@@ -26,7 +26,7 @@ use crate::{
 };
 
 pub const CLIENT_ID_VARIABLE: &str = "KIRI_MICROSOFT_CLIENT_ID";
-pub const BORROWED_CLIENT_ID: &str = "499546d9-bbfe-4b9b-a086-eb3d75afb78f";
+pub const BORROWED_CLIENT_ID: &str = "00000000402b5328";
 
 pub async fn execute(context: &Context, action: AccountAction) -> Result<()> {
     let mut registry = AccountRegistry::load(context.paths().accounts_file())?;
