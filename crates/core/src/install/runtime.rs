@@ -1,5 +1,4 @@
 use std::{
-    env::consts::EXE_SUFFIX,
     fs, io,
     path::{Component, Path, PathBuf},
     time::Duration,
@@ -57,10 +56,11 @@ impl<'a> RuntimeInstaller<'a> {
     pub async fn install(&self, component: &str) -> Result<PathBuf> {
         let manifest = self.fetch_manifest(component).await?;
         let root = self.paths.runtime(component);
-        let java = find_java(&manifest, &root).ok_or_else(|| Error::NotFound {
-            what: "java executable",
-            name: component.to_owned(),
-        })??;
+        let java =
+            find_java(&manifest, &root, &self.environment).ok_or_else(|| Error::NotFound {
+                what: "java executable",
+                name: component.to_owned(),
+            })??;
 
         download_all(self.client, &file_downloads(&manifest, &root)?, self.events).await?;
         tokio::task::spawn_blocking(move || materialize(&manifest, &root)).await??;
@@ -120,14 +120,22 @@ fn safe_join(root: &Path, relative: &str) -> Result<PathBuf> {
         })
 }
 
-fn find_java(manifest: &RuntimeManifest, root: &Path) -> Option<Result<PathBuf>> {
-    let file_name = format!("bin/java{EXE_SUFFIX}");
+fn find_java(
+    manifest: &RuntimeManifest,
+    root: &Path,
+    environment: &Environment,
+) -> Option<Result<PathBuf>> {
+    let file_name = if environment.os == "windows" {
+        "bin/java.exe"
+    } else {
+        "bin/java"
+    };
     manifest
         .files
         .keys()
         .find(|relative| {
             relative
-                .strip_suffix(&file_name)
+                .strip_suffix(file_name)
                 .is_some_and(|parent| parent.is_empty() || parent.ends_with('/'))
         })
         .map(|relative| safe_join(root, relative))

@@ -232,11 +232,7 @@ async fn finds_java_exe_on_windows() {
 
     let java = fixture.install(&paths, WINDOWS, COMPONENT).await;
 
-    if cfg!(windows) {
-        assert_eq!(java.unwrap(), paths.runtime(COMPONENT).join("bin/java.exe"));
-    } else {
-        assert!(matches!(java, Err(Error::NotFound { .. })));
-    }
+    assert_eq!(java.unwrap(), paths.runtime(COMPONENT).join("bin/java.exe"));
 }
 
 #[tokio::test]
