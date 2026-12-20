@@ -1,5 +1,6 @@
 use std::{fs, io, path::PathBuf};
 
+use kiri_fs::FileLock;
 use kiri_registry::PersistedRegistry;
 use serde::{Deserialize, Serialize};
 
@@ -57,16 +58,26 @@ impl LoginManager {
             .entries()
             .get(name)
             .ok_or_else(|| not_found(name))?;
+        let _lock = self.lock()?;
         self.save(Some(&account.name))?;
         self.account = Some(account.name.clone());
         Ok(account)
     }
 
     pub fn logout(&mut self) -> Result<()> {
-        match fs::remove_file(&self.file) {
-            Ok(()) => {}
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(Error::io(&self.file, source)),
+        let parent_exists = self
+            .file
+            .parent()
+            .is_none_or(|dir| dir.as_os_str().is_empty() || dir.exists());
+        if parent_exists {
+            let _lock = self.lock()?;
+            match fs::remove_file(&self.file) {
+                Ok(()) => {
+                    let _ = kiri_fs::sync_parent_dir(&self.file);
+                }
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(Error::io(&self.file, source)),
+            }
         }
 
         self.account = None;
@@ -99,11 +110,21 @@ impl LoginManager {
         let refreshed_name = refreshed.name.clone();
         let session = refreshed.session();
         if refreshed_name != name {
+            let _lock = self.lock()?;
             self.save(Some(&refreshed_name))?;
             self.account = Some(refreshed_name);
         }
 
         Ok(session)
+    }
+
+    fn lock(&self) -> Result<FileLock> {
+        if let Some(directory) = self.file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            fs::create_dir_all(directory).map_err(|source| Error::io(directory, source))?;
+        }
+
+        let lock_path = kiri_fs::with_suffix(&self.file, ".lock");
+        FileLock::exclusive(&lock_path).map_err(|source| Error::io(lock_path, source))
     }
 
     fn save(&self, account: Option<&str>) -> Result<()> {

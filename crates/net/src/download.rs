@@ -134,7 +134,7 @@ impl Transfer<'_> {
     }
 
     async fn attempt(&self) -> Result<()> {
-        let part = DropGuard::new(kiri_fs::with_suffix(self.path, ".part"), |part| {
+        let part = DropGuard::new(kiri_fs::temp_path(self.path, "part"), |part| {
             let _ = std::fs::remove_file(part);
         });
 
@@ -149,6 +149,17 @@ impl Transfer<'_> {
             .await
             .map_err(|source| Error::io(self.path, source))?;
         DropGuard::dismiss(part);
+        #[cfg(unix)]
+        {
+            let parent = match self.path.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir,
+                _ => Path::new("."),
+            };
+            if let Ok(dir) = tokio::fs::File::open(parent).await {
+                let _ = dir.sync_all().await;
+            }
+        }
+
         let _ = self.events.send(Event::FileDownloaded);
         Ok(())
     }
@@ -164,7 +175,12 @@ impl Transfer<'_> {
             .map_err(http_error)?;
 
         let io_error = |source| Error::io(part, source);
-        let mut out = tokio::fs::File::create(part).await.map_err(io_error)?;
+        let mut out = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(part)
+            .await
+            .map_err(io_error)?;
         let mut hasher = Sha1::new();
         while let Some(chunk) = response.chunk().await.map_err(http_error)? {
             hasher.update(&chunk);
@@ -175,7 +191,7 @@ impl Transfer<'_> {
             });
         }
 
-        out.flush().await.map_err(io_error)?;
+        out.sync_all().await.map_err(io_error)?;
 
         let valid = match (self.sha1, self.size) {
             (Some(expected), _) => digest_matches(hasher, expected),
@@ -208,6 +224,10 @@ fn matches_on_disk(path: &Path, sha1: Option<&str>, size: Option<u64>) -> bool {
     let Ok(metadata) = file.metadata() else {
         return false;
     };
+    if !metadata.is_file() {
+        return false;
+    }
+
     if let Some(expected_size) = size
         && metadata.len() != expected_size
     {

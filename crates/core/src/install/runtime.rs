@@ -1,6 +1,11 @@
 use std::{
     fs, io,
+    mem::DropGuard,
     path::{Component, Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -54,6 +59,7 @@ impl<'a> RuntimeInstaller<'a> {
     }
 
     pub async fn install(&self, component: &str) -> Result<PathBuf> {
+        kiri_fs::safe_segment(component)?;
         let manifest = self.fetch_manifest(component).await?;
         let root = self.paths.runtime(component);
         let java =
@@ -63,7 +69,12 @@ impl<'a> RuntimeInstaller<'a> {
             })??;
 
         download_all(self.client, &file_downloads(&manifest, &root)?, self.events).await?;
-        tokio::task::spawn_blocking(move || materialize(&manifest, &root)).await??;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
+            flag.store(true, Ordering::Relaxed);
+        });
+        tokio::task::spawn_blocking(move || materialize(&manifest, &root, &cancelled)).await??;
+        DropGuard::dismiss(guard);
         Ok(java)
     }
 
@@ -111,13 +122,49 @@ fn platform_name(environment: &Environment) -> Option<&'static str> {
 }
 
 fn safe_join(root: &Path, relative: &str) -> Result<PathBuf> {
-    Path::new(relative)
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)))
-        .then(|| root.join(relative))
-        .ok_or_else(|| Error::InvalidRuntimePath {
-            path: relative.to_owned(),
+    kiri_fs::safe_join(root, relative).map_err(|_| Error::InvalidRuntimePath {
+        path: relative.to_owned(),
+    })
+}
+
+fn validate_link_target(relative: &str, target: &str) -> Result<()> {
+    let invalid = || Error::InvalidRuntimePath {
+        path: target.to_owned(),
+    };
+    if target.is_empty() || target.contains(['\\', '\0']) {
+        return Err(invalid());
+    }
+
+    let target_path = Path::new(target);
+    if target_path.is_absolute() {
+        return Err(invalid());
+    }
+
+    let mut depth = Path::new(relative)
+        .parent()
+        .map(|parent| {
+            parent
+                .components()
+                .filter(|component| matches!(component, Component::Normal(_)))
+                .count()
         })
+        .unwrap_or(0);
+    for component in target_path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                if depth == 0 {
+                    return Err(invalid());
+                }
+
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return Err(invalid()),
+        }
+    }
+
+    Ok(())
 }
 
 fn find_java(
@@ -160,18 +207,32 @@ fn file_downloads<'m>(manifest: &'m RuntimeManifest, root: &Path) -> Result<Vec<
         .collect()
 }
 
-fn materialize(manifest: &RuntimeManifest, root: &Path) -> Result<()> {
+fn materialize(manifest: &RuntimeManifest, root: &Path, cancelled: &AtomicBool) -> Result<()> {
     manifest.files.iter().try_for_each(|(relative, entry)| {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::io(
+                root,
+                io::Error::new(io::ErrorKind::Interrupted, "cancelled"),
+            ));
+        }
+
         let path = safe_join(root, relative)?;
+        let io_error = |source| Error::io(&path, source);
         match entry {
-            RuntimeEntry::Directory => fs::create_dir_all(&path),
+            RuntimeEntry::Directory => fs::create_dir_all(&path).map_err(io_error),
             RuntimeEntry::File {
                 executable: true, ..
-            } => make_executable(&path),
+            } => make_executable(&path).map_err(io_error),
             RuntimeEntry::File { .. } => Ok(()),
-            RuntimeEntry::Link { target } => link(target, &path),
+            RuntimeEntry::Link { target } => {
+                validate_link_target(relative, target)?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
+                }
+
+                link(target, &path).map_err(io_error)
+            }
         }
-        .map_err(|source| Error::io(&path, source))
     })
 }
 
@@ -191,16 +252,7 @@ fn make_executable(_path: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn link(target: &str, path: &Path) -> io::Result<()> {
-    if fs::read_link(path).is_ok_and(|existing| existing == Path::new(target)) {
-        return Ok(());
-    }
-
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-
-    std::os::unix::fs::symlink(target, path)
+    kiri_fs::replace_symlink(target, path)
 }
 
 #[cfg(not(unix))]

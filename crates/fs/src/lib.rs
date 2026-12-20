@@ -4,8 +4,12 @@ use std::{
     io::{self, Write},
     mem::DropGuard,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+const MAX_TEMP_ATTEMPTS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsafePath {
@@ -22,7 +26,7 @@ impl error::Error for UnsafePath {}
 
 pub fn safe_join(root: &Path, relative: &str) -> Result<PathBuf, UnsafePath> {
     let safe = !relative.is_empty()
-        && !relative.contains('\\')
+        && !relative.contains(['\\', '\0'])
         && Path::new(relative)
             .components()
             .all(|component| matches!(component, Component::Normal(_)));
@@ -102,25 +106,119 @@ pub fn with_suffix(file: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+pub fn temp_path(file: &Path, tag: &str) -> PathBuf {
+    with_suffix(
+        file,
+        &format!(".{tag}.{}.{}", std::process::id(), next_temp_id()),
+    )
+}
+
+pub fn sync_parent_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let parent = match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        File::open(parent)?.sync_all()?;
+    }
+
+    #[cfg(not(unix))]
+    let _ = path;
+
+    Ok(())
+}
+
 pub fn write(file: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    write_bytes(file.as_ref(), contents.as_ref(), false)
+}
+
+pub fn write_private(file: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    write_bytes(file.as_ref(), contents.as_ref(), true)
+}
+
+pub fn write_reader(file: impl AsRef<Path>, reader: &mut impl io::Read) -> io::Result<u64> {
     let file = file.as_ref();
-    let tmp = DropGuard::new(with_suffix(file, ".tmp"), |tmp| {
+    let (path, mut out) = create_temp(file, "tmp", false)?;
+    let tmp = DropGuard::new(path, |tmp| {
         let _ = fs::remove_file(tmp);
     });
 
-    let mut out = File::create(&*tmp)?;
-    out.write_all(contents.as_ref())?;
+    let written = io::copy(reader, &mut out)?;
     out.sync_all()?;
     drop(out);
 
     fs::rename(&*tmp, file)?;
     DropGuard::dismiss(tmp);
+    let _ = sync_parent_dir(file);
+    Ok(written)
+}
 
-    #[cfg(unix)]
-    if let Some(parent) = file.parent() {
-        let _ = File::open(parent).and_then(|dir| dir.sync_all());
+pub fn link_or_copy(source: impl AsRef<Path>, target: impl AsRef<Path>) -> io::Result<()> {
+    let source = source.as_ref();
+    let target = target.as_ref();
+    let tmp = DropGuard::new(temp_path(target, "tmp"), |tmp| {
+        let _ = fs::remove_file(tmp);
+    });
+
+    if fs::hard_link(source, &*tmp).is_err() {
+        let mut input = File::open(source)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&*tmp)?;
+        io::copy(&mut input, &mut output)?;
+        output.sync_all()?;
     }
 
+    fs::rename(&*tmp, target)?;
+    drop(tmp);
+    let _ = sync_parent_dir(target);
+    Ok(())
+}
+
+pub struct FileLock {
+    _file: File,
+}
+
+impl FileLock {
+    pub fn exclusive(path: impl AsRef<Path>) -> io::Result<Self> {
+        let file = open_lock_file(path.as_ref())?;
+        file.lock()?;
+        Ok(Self { _file: file })
+    }
+
+    pub fn shared(path: impl AsRef<Path>) -> io::Result<Self> {
+        let file = open_lock_file(path.as_ref())?;
+        file.lock_shared()?;
+        Ok(Self { _file: file })
+    }
+}
+
+fn open_lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+#[cfg(unix)]
+pub fn replace_symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+    let target = target.as_ref();
+    let link = link.as_ref();
+    if fs::read_link(link).is_ok_and(|existing| existing == target) {
+        return Ok(());
+    }
+
+    let tmp = DropGuard::new(temp_path(link, "lnk"), |tmp| {
+        let _ = fs::remove_file(tmp);
+    });
+    std::os::unix::fs::symlink(target, &*tmp)?;
+    fs::rename(&*tmp, link)?;
+    DropGuard::dismiss(tmp);
+    let _ = sync_parent_dir(link);
     Ok(())
 }
 
@@ -130,7 +228,57 @@ pub fn move_aside(file: impl AsRef<Path>) -> io::Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let broken = with_suffix(file, &format!(".broken-{millis}"));
+    let broken = with_suffix(file, &format!(".broken-{millis}-{}", next_temp_id()));
     fs::rename(file, &broken)?;
+    let _ = sync_parent_dir(file);
     Ok(broken)
+}
+
+fn next_temp_id() -> u64 {
+    TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+fn write_bytes(file: &Path, contents: &[u8], private: bool) -> io::Result<()> {
+    let (path, mut out) = create_temp(file, "tmp", private)?;
+    let tmp = DropGuard::new(path, |tmp| {
+        let _ = fs::remove_file(tmp);
+    });
+
+    out.write_all(contents)?;
+    out.sync_all()?;
+    drop(out);
+
+    fs::rename(&*tmp, file)?;
+    DropGuard::dismiss(tmp);
+    let _ = sync_parent_dir(file);
+    Ok(())
+}
+
+fn create_temp(file: &Path, tag: &str, private: bool) -> io::Result<(PathBuf, File)> {
+    let mut attempt = 0;
+    loop {
+        let path = temp_path(file, tag);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(0o600);
+        }
+
+        #[cfg(not(unix))]
+        let _ = private;
+
+        match options.open(&path) {
+            Ok(out) => return Ok((path, out)),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && attempt + 1 < MAX_TEMP_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }

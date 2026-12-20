@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::Path,
@@ -132,8 +133,11 @@ pub fn first_word(hint: &str) -> &str {
 }
 
 pub fn load(file: &Path) -> History {
-    fs::read_to_string(file)
-        .map(|contents| History::from_lines(contents.lines()))
+    fs::read(file)
+        .map(|bytes| {
+            let contents = String::from_utf8_lossy(&bytes);
+            History::from_lines(contents.lines())
+        })
         .unwrap_or_default()
 }
 
@@ -142,6 +146,39 @@ pub fn append(file: &Path, line: &str) -> io::Result<()> {
         fs::create_dir_all(directory)?;
     }
 
-    let mut file = OpenOptions::new().create(true).append(true).open(file)?;
-    writeln!(file, "{line}")
+    let sanitized = sanitize_line(line);
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+
+    let mut out = options.open(file)?;
+    writeln!(out, "{sanitized}")?;
+    drop(out);
+    compact_if_oversized(file)
+}
+
+fn sanitize_line(line: &str) -> Cow<'_, str> {
+    if line.contains(['\r', '\n']) {
+        Cow::Owned(line.replace("\r\n", " ").replace(['\r', '\n'], " "))
+    } else {
+        Cow::Borrowed(line)
+    }
+}
+
+fn compact_if_oversized(file: &Path) -> io::Result<()> {
+    let bytes = fs::read(file)?;
+    let contents = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = contents.lines().collect();
+    if lines.len() <= 2 * MAX_ENTRIES {
+        return Ok(());
+    }
+
+    let mut compacted = lines[lines.len() - MAX_ENTRIES..].join("\n");
+    compacted.push('\n');
+    kiri_fs::write_private(file, compacted)
 }

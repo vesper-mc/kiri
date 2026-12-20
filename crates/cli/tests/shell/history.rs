@@ -158,3 +158,49 @@ fn a_missing_history_file_is_an_empty_history() {
 
     assert_eq!(older(&mut loaded, ""), None);
 }
+
+#[test]
+fn load_recovers_valid_lines_around_invalid_utf8() {
+    let file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("cli-history-invalid-utf8/history");
+    let _ = fs::remove_dir_all(file.parent().unwrap());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"versions\n\xff\xfe\nrun 1.20.1\n").unwrap();
+
+    let mut loaded = history::load(&file);
+
+    assert_eq!(older(&mut loaded, "").as_deref(), Some("run 1.20.1"));
+    loaded.reset();
+    assert_eq!(older(&mut loaded, "ver").as_deref(), Some("versions"));
+}
+
+#[test]
+fn append_sanitizes_embedded_newlines() {
+    let file =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-history-newlines/history");
+    let _ = fs::remove_dir_all(file.parent().unwrap());
+
+    history::append(&file, "first\r\nsecond\nthird").unwrap();
+
+    let contents = fs::read_to_string(&file).unwrap();
+    assert_eq!(contents, "first second third\n");
+}
+
+#[test]
+fn append_compacts_history_when_it_exceeds_twice_max_entries() {
+    let file =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-history-compact/history");
+    let _ = fs::remove_dir_all(file.parent().unwrap());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let total = 2 * MAX_ENTRIES;
+    let initial: String = (0..total).map(|index| format!("cmd {index}\n")).collect();
+    fs::write(&file, initial).unwrap();
+
+    history::append(&file, "latest").unwrap();
+
+    let contents = fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = contents.lines().collect();
+    assert_eq!(lines.len(), MAX_ENTRIES);
+    assert_eq!(lines.last().copied(), Some("latest"));
+    assert_eq!(lines.first().copied(), Some("cmd 1001"));
+}

@@ -1,4 +1,9 @@
-use std::{borrow::Cow, fs, io, path::Path};
+use std::{
+    borrow::Cow,
+    fs, io,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use kiri_meta::assets::{AssetIndex, AssetObject};
 use kiri_net::download::Download;
@@ -31,7 +36,23 @@ pub fn downloads<'a>(
 }
 
 pub fn lay_out_by_name(index: &AssetIndex, paths: &Paths, directory: &Path) -> Result<()> {
+    lay_out_by_name_until(index, paths, directory, &AtomicBool::new(false))
+}
+
+pub(crate) fn lay_out_by_name_until(
+    index: &AssetIndex,
+    paths: &Paths,
+    directory: &Path,
+    cancelled: &AtomicBool,
+) -> Result<()> {
     index.objects.iter().try_for_each(|(name, object)| {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::io(
+                directory,
+                io::Error::new(io::ErrorKind::Interrupted, "cancelled"),
+            ));
+        }
+
         let source = paths.asset_object(hash_prefix(object)?, &object.hash);
         let target = kiri_fs::safe_join(directory, name)?;
         link_or_copy(&source, &target, object.size).map_err(|error| Error::io(target, error))
@@ -39,16 +60,19 @@ pub fn lay_out_by_name(index: &AssetIndex, paths: &Paths, directory: &Path) -> R
 }
 
 fn hash_prefix(object: &AssetObject) -> Result<&str> {
-    object
-        .hash
-        .get(..PREFIX_LENGTH)
-        .ok_or_else(|| Error::InvalidAssetHash {
+    if object.hash.len() < PREFIX_LENGTH
+        || !object.hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(Error::InvalidAssetHash {
             hash: object.hash.clone(),
-        })
+        });
+    }
+
+    Ok(&object.hash[..PREFIX_LENGTH])
 }
 
 fn link_or_copy(source: &Path, target: &Path, size: u64) -> io::Result<()> {
-    if fs::metadata(target).is_ok_and(|metadata| metadata.len() == size) {
+    if fs::metadata(target).is_ok_and(|metadata| metadata.is_file() && metadata.len() == size) {
         return Ok(());
     }
 
@@ -56,6 +80,5 @@ fn link_or_copy(source: &Path, target: &Path, size: u64) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
 
-    let _ = fs::remove_file(target);
-    fs::hard_link(source, target).or_else(|_| fs::copy(source, target).map(drop))
+    kiri_fs::link_or_copy(source, target)
 }

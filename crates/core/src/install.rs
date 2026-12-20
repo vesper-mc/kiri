@@ -3,7 +3,14 @@ pub mod natives;
 pub mod runtime;
 pub mod versions;
 
-use std::path::PathBuf;
+use std::{
+    mem::DropGuard,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use kiri_meta::{
     assets::AssetIndex, libraries, manifest::VersionEntry, rules::Environment, version::Version,
@@ -49,6 +56,7 @@ impl<'a> Installer<'a> {
     }
 
     pub async fn install(&self, entry: &VersionEntry) -> Result<Version> {
+        kiri_fs::safe_segment(&entry.id)?;
         let version: Version = serde_json::from_slice(
             &read_or_download(
                 self.client,
@@ -60,6 +68,7 @@ impl<'a> Installer<'a> {
             .await?,
         )?;
         let index_ref = &version.asset_index;
+        kiri_fs::safe_segment(&index_ref.id)?;
         let index: AssetIndex = serde_json::from_slice(
             &read_or_download(
                 self.client,
@@ -88,10 +97,15 @@ impl<'a> Installer<'a> {
         if index.is_virtual {
             let paths = self.paths.clone();
             let directory = paths.legacy_assets(&index_ref.id);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
+                flag.store(true, Ordering::Relaxed);
+            });
             tokio::task::spawn_blocking(move || {
-                assets::lay_out_by_name(&index, &paths, &directory)
+                assets::lay_out_by_name_until(&index, &paths, &directory, &cancelled)
             })
             .await??;
+            DropGuard::dismiss(guard);
         }
 
         Ok(version)
@@ -142,12 +156,22 @@ impl<'a> Installer<'a> {
             })
             .collect::<Result<_>>()?;
         let destination = self.paths.natives(&version.id);
-
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
+            flag.store(true, Ordering::Relaxed);
+        });
         tokio::task::spawn_blocking(move || {
             jars.iter().try_for_each(|native| {
-                natives::extract(&native.jar, &destination, &native.excluded_prefixes)
+                natives::extract_until(
+                    &native.jar,
+                    &destination,
+                    &native.excluded_prefixes,
+                    &cancelled,
+                )
             })
         })
-        .await?
+        .await??;
+        DropGuard::dismiss(guard);
+        Ok(())
     }
 }

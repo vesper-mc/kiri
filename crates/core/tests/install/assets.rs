@@ -38,6 +38,14 @@ fn a_hash_too_short_for_a_prefix_is_an_error() {
 }
 
 #[test]
+fn a_non_hex_asset_hash_is_an_error() {
+    let index = index(r#"{"objects": {"a": {"hash": "../../evil", "size": 1}}}"#);
+    let error = assets::downloads(&index, &Paths::new("/data/kiri"), "https://x").unwrap_err();
+
+    assert!(matches!(error, Error::InvalidAssetHash { hash } if hash == "../../evil"));
+}
+
+#[test]
 fn lay_out_by_name_makes_each_object_readable_under_its_name() {
     let paths = Paths::new(fresh_dir("assets-by-name"));
     let object = paths.asset_object("bd", HASH);
@@ -80,4 +88,23 @@ fn lay_out_by_name_rejects_path_traversal_in_asset_name() {
         assets::lay_out_by_name(&index, &paths, &paths.legacy_assets("legacy")).unwrap_err();
 
     assert!(matches!(error, Error::UnsafePath { .. }));
+}
+
+#[test]
+fn lay_out_by_name_replaces_an_existing_file_of_a_different_size() {
+    let paths = Paths::new(fresh_dir("assets-by-name-replace"));
+    let object = paths.asset_object("bd", HASH);
+    fs::create_dir_all(object.parent().unwrap()).unwrap();
+    fs::write(&object, "icon").unwrap();
+    let target_dir = paths.legacy_assets("legacy");
+    let target = target_dir.join("icons/icon.png");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "stale-content").unwrap();
+    let index = index(&format!(
+        r#"{{"objects": {{"icons/icon.png": {{"hash": "{HASH}", "size": 4}}}}, "virtual": true}}"#
+    ));
+
+    assets::lay_out_by_name(&index, &paths, &target_dir).unwrap();
+
+    assert_eq!(fs::read_to_string(&target).unwrap(), "icon");
 }

@@ -535,3 +535,20 @@ fn theme_generates_example_switches_bundled_and_loads_custom_theme() {
     assert!(stdout(&listed).contains("* ocean"));
     assert!(!stdout(&listed).contains("_example"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn corrupt_config_fails_fast_and_names_config_file() {
+    let data_home = data_home_with_manifest("cli-corrupt-config");
+    let config_file = data_home.join("kiri/config.json");
+    fs::write(&config_file, "{ invalid json").unwrap();
+
+    let output = kiri_in(&data_home, &["versions"]);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("config.json"),
+        "{}",
+        stderr(&output)
+    );
+}

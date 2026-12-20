@@ -2,8 +2,13 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
+    mem::DropGuard,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use kiri_meta::{
@@ -100,8 +105,18 @@ impl<'a> ForgeInstaller<'a> {
         forge_version: &str,
         installer_path: &Path,
     ) -> Result<()> {
-        if fs::metadata(installer_path).is_ok_and(|metadata| metadata.len() > 0) {
-            return Ok(());
+        if fs::metadata(installer_path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        {
+            let candidate = installer_path.to_path_buf();
+            let valid = tokio::task::spawn_blocking(move || open_zip(&candidate).is_ok())
+                .await
+                .unwrap_or(false);
+            if valid {
+                return Ok(());
+            }
+
+            let _ = fs::remove_file(installer_path);
         }
 
         let versions =
@@ -138,9 +153,13 @@ impl<'a> ForgeInstaller<'a> {
         let file_path = legacy.install.file_path.clone();
         let install_coord = legacy.install.path.clone();
 
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
+            flag.store(true, Ordering::Relaxed);
+        });
         tokio::task::spawn_blocking(move || {
             let mut archive = open_zip(&installer_clone)?;
-            extract_maven_entries(&mut archive, &paths)?;
+            extract_maven_entries(&mut archive, &paths, &cancelled)?;
             let coord = MavenCoordinate::parse(&install_coord)?;
             let target = paths.safe_library(&coord.path())?;
             let primary_entry = file_path.trim_start_matches('/');
@@ -166,6 +185,7 @@ impl<'a> ForgeInstaller<'a> {
             )
         })
         .await??;
+        DropGuard::dismiss(guard);
 
         install_libraries(
             self.client,
@@ -195,15 +215,20 @@ impl<'a> ForgeInstaller<'a> {
         let installer_clone = installer_path.to_path_buf();
         let profile_clone = profile_path.to_path_buf();
         let paths = self.paths.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
+            flag.store(true, Ordering::Relaxed);
+        });
         let version_profile = tokio::task::spawn_blocking(move || {
             let mut archive = open_zip(&installer_clone)?;
             let version_bytes = read_zip_entry(&mut archive, &json_entry)?;
             let version_profile: VersionProfile = serde_json::from_slice(&version_bytes)?;
             write_file(&profile_clone, &version_bytes)?;
-            extract_maven_entries(&mut archive, &paths)?;
+            extract_maven_entries(&mut archive, &paths, &cancelled)?;
             Ok::<_, Error>(version_profile)
         })
         .await??;
+        DropGuard::dismiss(guard);
 
         let mut all_libraries = modern.libraries.clone();
         all_libraries.extend(version_profile.libraries.iter().cloned());
@@ -272,10 +297,21 @@ impl<'a> ForgeInstaller<'a> {
         let paths = self.paths.clone();
         let installer = installer_path.to_path_buf();
         let data_dir = data_dir.to_path_buf();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
+            flag.store(true, Ordering::Relaxed);
+        });
         let resolved = tokio::task::spawn_blocking(move || {
             let mut archive = open_zip(&installer)?;
             let mut resolved = Vec::with_capacity(entries.len());
             for (key, value) in entries {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(Error::io(
+                        &data_dir,
+                        io::Error::new(io::ErrorKind::Interrupted, "cancelled"),
+                    ));
+                }
+
                 let mapped = if let Some(inner) = strip_wrapped(&value, '[', ']') {
                     path_text(&paths.safe_library(&MavenCoordinate::parse(inner)?.path())?)
                 } else if let Some(literal) = strip_wrapped(&value, '\'', '\'') {
@@ -294,6 +330,7 @@ impl<'a> ForgeInstaller<'a> {
             Ok::<_, Error>(resolved)
         })
         .await??;
+        DropGuard::dismiss(guard);
 
         for (key, value) in resolved {
             data.insert(key, value);
@@ -341,6 +378,7 @@ impl<'a> ForgeInstaller<'a> {
             .arg(classpath.join(CLASSPATH_SEPARATOR))
             .arg(&main_class)
             .args(&args)
+            .kill_on_drop(true)
             .output()
             .await
             .map_err(|source| Error::io(java_executable, source))?;
@@ -395,13 +433,24 @@ fn read_zip_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>>
     Ok(bytes)
 }
 
-fn extract_maven_entries(archive: &mut ZipArchive<File>, paths: &LoaderPaths) -> Result<()> {
+fn extract_maven_entries(
+    archive: &mut ZipArchive<File>,
+    paths: &LoaderPaths,
+    cancelled: &AtomicBool,
+) -> Result<()> {
     for index in 0..archive.len() {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::io(
+                paths.libraries(),
+                io::Error::new(io::ErrorKind::Interrupted, "cancelled"),
+            ));
+        }
+
         let mut entry = archive.by_index(index).map_err(|source| Error::Zip {
             path: paths.libraries(),
             source,
         })?;
-        if entry.is_dir() {
+        if entry.is_dir() || entry.is_symlink() {
             continue;
         }
 
@@ -417,11 +466,11 @@ fn extract_maven_entries(archive: &mut ZipArchive<File>, paths: &LoaderPaths) ->
         }
 
         let target = paths.safe_library(&relative)?;
-        let mut bytes = Vec::new();
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|source| Error::io(&target, source))?;
-        write_file(&target, &bytes)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
+        }
+
+        kiri_fs::write_reader(&target, &mut entry).map_err(|source| Error::io(&target, source))?;
     }
 
     Ok(())

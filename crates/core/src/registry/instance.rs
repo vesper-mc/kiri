@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::{fs, io, mem::DropGuard, path::Path};
 
 use kiri_registry::{PersistedRegistry, Registry, nameable::compare_alphabetically};
 
@@ -50,12 +50,21 @@ impl InstanceRegistry {
 
     /// The name stays whatever `change` does to it; the file is written before the registry changes.
     pub fn update(&mut self, name: &str, change: impl FnOnce(&mut Instance)) -> Result<()> {
-        let mut instance = self
+        let stored_name = self
             .entries
             .get(name)
             .ok_or_else(|| not_found(name))?
+            .name
             .clone();
-        let stored_name = instance.name.clone();
+        let instance_dir = self.paths.instance_dir(&stored_name);
+        if !instance_dir.is_dir() {
+            return Err(not_found(&stored_name));
+        }
+
+        let lock_path = instance_dir.join(".lock");
+        let _lock = kiri_fs::FileLock::exclusive(&lock_path)
+            .map_err(|source| io_error(&stored_name, &lock_path, source))?;
+        let mut instance = read(&self.paths, &stored_name)?;
         change(&mut instance);
         instance.name = stored_name;
         write_json(&self.paths, &instance)?;
@@ -76,17 +85,35 @@ impl PersistedRegistry for InstanceRegistry {
 
     fn add(&mut self, instance: Instance) -> Result<()> {
         validate_name(&instance.name)?;
+        if self.entries.get(&instance.name).is_some() {
+            return Err(already_exists(&instance.name));
+        }
+
         let instances = self.paths.instances();
         fs::create_dir_all(&instances).map_err(|source| Error::io(&instances, source))?;
         let directory = self.paths.instance_dir(&instance.name);
-        fs::create_dir(&directory).map_err(|source| match source.kind() {
-            io::ErrorKind::AlreadyExists => already_exists(&instance.name),
+        if directory.exists() {
+            return Err(already_exists(&instance.name));
+        }
+
+        let staging = kiri_fs::temp_path(&instances.join(format!(".tmp.{}", instance.name)), "dir");
+        fs::create_dir(&staging).map_err(|source| Error::io(&staging, source))?;
+        let guard = DropGuard::new(staging, |dir| {
+            let _ = fs::remove_dir_all(dir);
+        });
+        populate(&guard, &instance)?;
+        if directory.exists() {
+            return Err(already_exists(&instance.name));
+        }
+
+        fs::rename(&*guard, &directory).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => {
+                already_exists(&instance.name)
+            }
             _ => Error::io(&directory, source),
         })?;
-
-        populate(&self.paths, &instance).inspect_err(|_| {
-            let _ = fs::remove_dir_all(&directory);
-        })?;
+        DropGuard::dismiss(guard);
+        let _ = kiri_fs::sync_parent_dir(&directory);
         self.entries
             .register(instance)
             .map_err(|taken| already_exists(&taken.name))
@@ -126,13 +153,18 @@ fn read(paths: &Paths, name: &str) -> Result<Instance> {
 
 fn delete_directory(paths: &Paths, name: &str) -> Result<()> {
     let directory = paths.instance_dir(name);
-    fs::remove_dir_all(&directory).map_err(|source| io_error(name, &directory, source))
+    let staged = kiri_fs::temp_path(&paths.instances().join(format!(".removing.{name}")), "dir");
+    fs::rename(&directory, &staged).map_err(|source| io_error(name, &directory, source))?;
+    let _ = kiri_fs::sync_parent_dir(&directory);
+    fs::remove_dir_all(&staged).map_err(|source| Error::io(&staged, source))
 }
 
-fn populate(paths: &Paths, instance: &Instance) -> Result<()> {
-    let game_dir = paths.instance_game_dir(&instance.name);
+fn populate(directory: &Path, instance: &Instance) -> Result<()> {
+    let game_dir = directory.join(".minecraft");
     fs::create_dir(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
-    write_json(paths, instance)
+    let file = directory.join("instance.json");
+    kiri_fs::write(&file, serde_json::to_vec_pretty(instance)?)
+        .map_err(|source| Error::io(file, source))
 }
 
 fn write_json(paths: &Paths, instance: &Instance) -> Result<()> {

@@ -29,7 +29,23 @@ fn download<'a>(server: &'a Server, path: &Path, sha1: &'a str) -> Download<'a> 
 }
 
 fn part_file_exists(path: &Path) -> bool {
-    kiri_fs::with_suffix(path, ".part").exists()
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let prefix = format!("{file_name}.part");
+    fs::read_dir(parent)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(&prefix))
+            })
+        })
+        .unwrap_or(false)
 }
 
 #[tokio::test]
@@ -385,4 +401,27 @@ async fn download_with_hash_and_no_size_verifies_the_hash() {
         .await
         .unwrap();
     assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_downloads_to_the_same_path_succeed_without_leaving_part_files() {
+    let dir = fresh_dir("download-concurrent-same-path");
+    let path = dir.join("shared.jar");
+    let server = Server::start(200, BODY).await;
+    let sha1 = sha1_hex(BODY);
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let first_entry = download(&server, &path, &sha1);
+    let second_entry = download(&server, &path, &sha1);
+
+    let (first, second) = tokio::join!(
+        download_file(&client, &first_entry, &events),
+        download_file(&client, &second_entry, &events),
+    );
+
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), BODY);
+    assert!(!part_file_exists(&path));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 }

@@ -312,6 +312,28 @@ async fn a_path_that_escapes_the_runtime_directory_is_rejected() {
     );
 }
 
+#[tokio::test]
+async fn an_empty_or_backslash_path_in_the_runtime_manifest_is_rejected() {
+    for bad in ["", "lib\\modules"] {
+        let bad_path = bad.to_owned();
+        let fixture = Fixture::linux(|url| {
+            let mut files = standard_files(url);
+            files[bad_path.as_str()] = file_entry(url, MODULES, false);
+            files
+        })
+        .await;
+        let paths = Paths::new(fresh_dir(if bad.is_empty() {
+            "runtime-empty-path"
+        } else {
+            "runtime-backslash-path"
+        }));
+
+        let error = fixture.install(&paths, LINUX, COMPONENT).await.unwrap_err();
+
+        assert!(matches!(&error, Error::InvalidRuntimePath { path } if path == bad));
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
@@ -380,5 +402,39 @@ mod unix {
 
         fixture.install(&paths, LINUX, COMPONENT).await.unwrap();
         assert_eq!(fs::read_link(&link).unwrap(), Path::new("modules"));
+    }
+
+    #[tokio::test]
+    async fn rejects_symlinks_that_escape_the_runtime_directory() {
+        for bad_target in ["../../etc/passwd", "/etc/passwd"] {
+            let fixture = Fixture::linux(|url| files_with_link(url, bad_target)).await;
+            let paths = Paths::new(fresh_dir(if bad_target.starts_with('/') {
+                "runtime-link-absolute"
+            } else {
+                "runtime-link-escape"
+            }));
+
+            let error = fixture.install(&paths, LINUX, COMPONENT).await.unwrap_err();
+
+            assert!(matches!(&error, Error::InvalidRuntimePath { path } if path == bad_target));
+            assert!(!paths.runtime(COMPONENT).join("lib/modules.link").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn allows_relative_symlinks_with_parent_segments_inside_the_runtime_directory() {
+        let fixture = Fixture::linux(|url| {
+            let mut files = standard_files(url);
+            files["lib/sub/modules.link"] = json!({ "type": "link", "target": "../modules" });
+            files
+        })
+        .await;
+        let paths = Paths::new(fresh_dir("runtime-link-inside"));
+
+        fixture.install(&paths, LINUX, COMPONENT).await.unwrap();
+
+        let link = paths.runtime(COMPONENT).join("lib/sub/modules.link");
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("../modules"));
+        assert_eq!(fs::read_to_string(&link).unwrap(), MODULES);
     }
 }

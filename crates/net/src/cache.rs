@@ -1,6 +1,7 @@
 use std::{fs, io, path::Path, time::Duration};
 
 use serde::de::DeserializeOwned;
+use tokio::io::AsyncReadExt;
 
 use crate::error::{Error, Result};
 
@@ -47,14 +48,17 @@ async fn read_cached<T>(
     cache_file: &Path,
     parse: &impl Fn(&[u8]) -> Result<T>,
 ) -> Option<Cached<T>> {
-    let age = tokio::fs::metadata(cache_file)
+    let mut file = tokio::fs::File::open(cache_file).await.ok()?;
+    let age = file
+        .metadata()
         .await
         .ok()?
         .modified()
         .ok()?
         .elapsed()
         .unwrap_or_default();
-    let bytes = tokio::fs::read(cache_file).await.ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await.ok()?;
 
     match parse(&bytes) {
         Ok(value) => Some(Cached { value, age }),
@@ -85,8 +89,16 @@ async fn fetch_and_store<T>(
     .map_err(|source| Error::http(url, source))?;
     let value = parse(&bytes)?;
 
-    if let Err(error) = store(cache_file, &bytes) {
-        tracing::warn!(%error, "cannot write cache {}", cache_file.display());
+    let cache_path = cache_file.to_path_buf();
+    let stored = tokio::task::spawn_blocking(move || store(&cache_path, &bytes)).await;
+    match stored {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "cannot write cache {}", cache_file.display());
+        }
+        Err(error) => {
+            tracing::warn!(%error, "cannot write cache {}", cache_file.display());
+        }
     }
 
     Ok(value)

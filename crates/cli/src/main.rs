@@ -61,7 +61,20 @@ async fn run(
         &quote_argv(arguments),
     )
     .map_err(|message| anyhow!(message))?;
-    execute(&context, action).await
+    tokio::select! {
+        result = execute(&context, action) => result,
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!(
+                "{}",
+                context
+                    .theme()
+                    .current()
+                    .warning
+                    .paint("cancelled", io::stderr().is_terminal())
+            );
+            Ok(130)
+        }
+    }
 }
 
 #[tokio::main]
@@ -100,8 +113,18 @@ async fn main() {
     let config = match Config::load(&base_paths) {
         Ok(config) => config,
         Err(error) => {
-            warnings.push(format!("could not load config: {error}"));
-            Config::default()
+            eprintln!(
+                "{}",
+                format::error_line(
+                    &format!(
+                        "could not load {}: {error}",
+                        base_paths.config_file().display()
+                    ),
+                    &Theme::default(),
+                    io::stderr().is_terminal()
+                )
+            );
+            std::process::exit(1);
         }
     };
     let paths = config

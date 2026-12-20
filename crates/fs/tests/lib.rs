@@ -108,7 +108,7 @@ fn safe_join_allows_relative_normal_paths_and_rejects_escapes() {
         PathBuf::from("/data/kiri/com/mojang/brigadier.jar")
     );
 
-    for bad in ["", "../x", "a/../b", "/abs", "a\\b"] {
+    for bad in ["", "../x", "a/../b", "/abs", "a\\b", "a\0b"] {
         assert_eq!(
             safe_join(root, bad),
             Err(UnsafePath {
@@ -138,4 +138,188 @@ fn unsafe_path_formats_cleanly() {
         path: "../escape".to_owned(),
     };
     assert_eq!(error.to_string(), "unsafe path: ../escape");
+}
+
+#[test]
+fn temp_path_produces_unique_paths_on_consecutive_calls() {
+    let base = Path::new("/tmp/file.json");
+    let first = kiri_fs::temp_path(base, "tmp");
+    let second = kiri_fs::temp_path(base, "tmp");
+
+    assert_ne!(first, second);
+    assert!(
+        first
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("file.json.tmp.")
+    );
+    assert!(
+        second
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("file.json.tmp.")
+    );
+}
+
+#[test]
+fn write_private_writes_atomically_and_restricts_mode() {
+    let dir = fresh_dir("file-write-private");
+    let target = dir.join("secret.bin");
+
+    kiri_fs::write_private(&target, "secret").unwrap();
+
+    assert_eq!(fs::read_to_string(&target).unwrap(), "secret");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn write_reader_replaces_existing_file_and_cleans_up_on_error() {
+    struct FailingReader;
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("read failed"))
+        }
+    }
+
+    let dir = fresh_dir("file-write-reader");
+    let target = dir.join("stream.bin");
+
+    let first = kiri_fs::write_reader(&target, &mut std::io::Cursor::new("first")).unwrap();
+    assert_eq!(first, 5);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "first");
+
+    let second = kiri_fs::write_reader(&target, &mut std::io::Cursor::new("second")).unwrap();
+    assert_eq!(second, 6);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "second");
+
+    assert!(kiri_fs::write_reader(&target, &mut FailingReader).is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "second");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[test]
+fn link_or_copy_replaces_atomically_and_preserves_target_on_missing_source() {
+    let dir = fresh_dir("file-link-or-copy");
+    let source = dir.join("source.bin");
+    let target = dir.join("target.bin");
+    fs::write(&source, "from-source").unwrap();
+
+    kiri_fs::link_or_copy(&source, &target).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "from-source");
+
+    fs::write(&source, "updated").unwrap();
+    kiri_fs::link_or_copy(&source, &target).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "updated");
+
+    assert!(kiri_fs::link_or_copy(dir.join("missing.bin"), &target).is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "updated");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn replace_symlink_creates_keeps_and_replaces_atomically() {
+    let dir = fresh_dir("file-replace-symlink");
+    let link = dir.join("current");
+
+    kiri_fs::replace_symlink("target-a", &link).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("target-a"));
+
+    kiri_fs::replace_symlink("target-a", &link).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("target-a"));
+
+    kiri_fs::replace_symlink("target-b", &link).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("target-b"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[test]
+fn move_aside_produces_distinct_paths_in_succession() {
+    let dir = fresh_dir("file-move-aside-distinct");
+    let target = dir.join("manifest.json");
+
+    fs::write(&target, "one").unwrap();
+    let first = kiri_fs::move_aside(&target).unwrap();
+
+    fs::write(&target, "two").unwrap();
+    let second = kiri_fs::move_aside(&target).unwrap();
+
+    assert_ne!(first, second);
+    assert_eq!(fs::read_to_string(&first).unwrap(), "one");
+    assert_eq!(fs::read_to_string(&second).unwrap(), "two");
+}
+
+#[test]
+fn file_lock_exclusive_serializes_concurrent_writers() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let dir = fresh_dir("file-lock-exclusive");
+    let lock_path = dir.join("state.lock");
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let lock_path = lock_path.clone();
+            let active = Arc::clone(&active);
+            let max_active = Arc::clone(&max_active);
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    let _lock = kiri_fs::FileLock::exclusive(&lock_path).unwrap();
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(current, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    assert_eq!(max_active.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn file_lock_shared_allows_concurrent_readers_and_blocks_writer() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = fresh_dir("file-lock-shared");
+    let lock_path = dir.join("state.lock");
+    let first = kiri_fs::FileLock::shared(&lock_path).unwrap();
+    let second = kiri_fs::FileLock::shared(&lock_path).unwrap();
+    let acquired = Arc::new(AtomicBool::new(false));
+    let acquired_by_thread = Arc::clone(&acquired);
+    let thread_lock = lock_path;
+    let writer = std::thread::spawn(move || {
+        let _exclusive = kiri_fs::FileLock::exclusive(&thread_lock).unwrap();
+        acquired_by_thread.store(true, Ordering::SeqCst);
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!acquired.load(Ordering::SeqCst));
+    drop(first);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(!acquired.load(Ordering::SeqCst));
+    drop(second);
+
+    writer.join().unwrap();
+    assert!(acquired.load(Ordering::SeqCst));
 }

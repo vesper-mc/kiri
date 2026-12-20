@@ -337,3 +337,73 @@ async fn refreshing_an_unknown_account_is_not_found_without_a_request() {
     ));
     assert!(setup.server.requests().is_empty());
 }
+
+#[test]
+fn concurrent_add_from_separate_registries_preserves_all_accounts() {
+    let file = file("accounts-concurrent-add");
+    let handles: Vec<_> = (0..4)
+        .map(|index| {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                let mut registry = AccountRegistry::load_from(file, secret()).unwrap();
+                registry
+                    .add(Account::offline(&format!("Player{index}")).unwrap())
+                    .unwrap();
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    assert_eq!(
+        names(&reload(&file)),
+        ["Player0", "Player1", "Player2", "Player3"]
+    );
+}
+
+#[tokio::test]
+async fn refresh_reloads_and_preserves_an_account_added_concurrently() {
+    let file = file("accounts-refresh-concurrent-add");
+    let mut primary = AccountRegistry::load_from(file.clone(), secret()).unwrap();
+    primary.add(microsoft("Alex", 1)).unwrap();
+    let other_file = file.clone();
+    let added = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let added_in_server = std::sync::Arc::clone(&added);
+    let server = Server::serve(move |path| {
+        if path == "/token" && !added_in_server.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let mut secondary = AccountRegistry::load_from(other_file.clone(), secret()).unwrap();
+            secondary.add(Account::offline("Steve").unwrap()).unwrap();
+        }
+
+        let body = match path {
+            "/token" => {
+                r#"{"access_token":"msa-access","refresh_token":"new-refresh","expires_in":3600}"#
+                    .to_owned()
+            }
+            "/xbox" | "/xsts" => {
+                r#"{"Token":"t","DisplayClaims":{"xui":[{"uhs":"h"}]}}"#.to_owned()
+            }
+            "/login" => r#"{"access_token":"new-access","expires_in":86400}"#.to_owned(),
+            "/profile" => r#"{"id":"0123456789abcdef0123456789abcdef","name":"Alex"}"#.to_owned(),
+            _ => return (404, Vec::new()),
+        };
+        (200, body.into_bytes())
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let endpoints = Endpoints::under(&server.url);
+    let auth = MicrosoftAuth::new(&client, &endpoints);
+
+    primary.refresh(&auth, "Alex").await.unwrap();
+
+    let reloaded = reload(&file);
+    assert_eq!(names(&reloaded), ["Alex", "Steve"]);
+    assert_eq!(names(&primary), ["Alex", "Steve"]);
+    let Credentials::Microsoft(credentials) = &reloaded.entries().get("Alex").unwrap().credentials
+    else {
+        panic!("not a Microsoft account");
+    };
+    assert_eq!(credentials.refresh_token, "new-refresh");
+}

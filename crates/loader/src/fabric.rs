@@ -181,11 +181,14 @@ impl<'a> FabricInstaller<'a> {
         .await
         .map_err(|source| kiri_net::Error::http(&url, source))?;
         let profile: VersionProfile = serde_json::from_slice(&bytes)?;
-        if let Some(parent) = profile_path.parent() {
-            fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
-        }
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = profile_path.parent() {
+                fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
+            }
 
-        kiri_fs::write(&profile_path, &bytes).map_err(|source| Error::io(&profile_path, source))?;
+            kiri_fs::write(&profile_path, &bytes).map_err(|source| Error::io(&profile_path, source))
+        })
+        .await??;
         Ok(profile)
     }
 }

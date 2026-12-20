@@ -532,3 +532,64 @@ fn cached_versions_is_empty_without_a_metadata_cache() {
     let paths = LoaderPaths::new(fresh_dir("forge-cached-versions-missing"));
     assert!(forge::cached_versions(&paths, "1.20.1").is_empty());
 }
+
+#[tokio::test]
+async fn corrupt_cached_installer_jar_is_redownloaded() {
+    let dir = fresh_dir("forge-corrupt-installer");
+    let paths = LoaderPaths::new(dir.join("kiri"));
+    let installer_path = paths.forge_installer("1.12.2", "14.23.5.2860").unwrap();
+    fs::create_dir_all(installer_path.parent().unwrap()).unwrap();
+    fs::write(&installer_path, b"not a zip archive").unwrap();
+    let server = Server::routes(|_| {
+        let metadata = "<metadata><versioning><versions><version>1.12.2-14.23.5.2860</version></versions></versioning></metadata>";
+        let promos = r#"{"promos":{"1.12.2-recommended":"14.23.5.2860"}}"#;
+        let bundled = b"forge-jar-bytes";
+        let install_profile = serde_json::json!({
+            "install": {
+                "path": "net.minecraftforge:forge:1.12.2-14.23.5.2860",
+                "filePath": "forge.jar",
+                "minecraft": "1.12.2"
+            },
+            "versionInfo": {
+                "id": "1.12.2-forge-14.23.5.2860",
+                "inheritsFrom": "1.12.2",
+                "mainClass": "net.minecraft.launchwrapper.Launch",
+                "libraries": []
+            }
+        })
+        .to_string();
+        let installer_jar = zip_binary(&[
+            ("install_profile.json", install_profile.as_bytes()),
+            ("forge.jar", bundled),
+        ]);
+        vec![
+            ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+            ("/promotions_slim.json".to_owned(), promos.as_bytes().to_vec()),
+            (
+                "/net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860-installer.jar".to_owned(),
+                installer_jar,
+            ),
+        ]
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let installer =
+        ForgeInstaller::new(&client, &paths, &events).with_endpoints(Endpoints::under(&server.url));
+
+    let profile = installer
+        .install("1.12.2", "14.23.5.2860", std::path::Path::new("java"))
+        .await
+        .unwrap();
+
+    assert_eq!(profile.id, "1.12.2-forge-14.23.5.2860");
+    assert_eq!(
+        fs::read(
+            paths
+                .libraries()
+                .join("net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860.jar")
+        )
+        .unwrap(),
+        b"forge-jar-bytes"
+    );
+}

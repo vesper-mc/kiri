@@ -174,6 +174,8 @@ fn load_skips_entries_that_are_not_instances() {
     fs::create_dir_all(paths.instance_dir("empty-dir")).unwrap();
     fs::write(paths.instances().join("notes.txt"), "").unwrap();
     fs::create_dir_all(paths.instance_dir(".trash")).unwrap();
+    fs::create_dir_all(paths.instances().join(".tmp.partial.dir.1.0")).unwrap();
+    fs::create_dir_all(paths.instances().join(".removing.old.dir.1.0")).unwrap();
 
     let registry = InstanceRegistry::load(&paths).unwrap();
 
@@ -370,8 +372,29 @@ fn a_failed_write_leaves_the_instance_as_it_was() {
         .update("main", |instance| instance.max_memory_mib = Some(1))
         .unwrap_err();
 
-    assert!(matches!(error, Error::Io { .. }));
+    assert!(matches!(error, Error::NotFound { .. }));
     assert_eq!(registry.entries().get("main"), Some(&steve("main")));
+}
+
+#[test]
+fn update_reloads_changes_made_by_another_registry() {
+    let paths = paths("instance-update-reload");
+    let mut first = registry_with(&paths, &["main"]);
+    let mut second = InstanceRegistry::load(&paths).unwrap();
+
+    first
+        .update("main", |instance| instance.max_memory_mib = Some(4096))
+        .unwrap();
+    second
+        .update("main", |instance| {
+            instance.java_path = Some("/opt/java/bin/java".into());
+        })
+        .unwrap();
+
+    let reloaded = InstanceRegistry::load(&paths).unwrap();
+    let updated = reloaded.entries().get("main").unwrap();
+    assert_eq!(updated.max_memory_mib, Some(4096));
+    assert_eq!(updated.java_path, Some("/opt/java/bin/java".into()));
 }
 
 #[test]

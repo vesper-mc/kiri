@@ -1,5 +1,9 @@
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
+use kiri_fs::FileLock;
 use kiri_registry::{PersistedRegistry, Registry};
 
 use crate::{
@@ -28,20 +32,7 @@ impl AccountRegistry {
     }
 
     pub fn load_from(file: PathBuf, secret: Secret) -> Result<Self> {
-        let accounts = match fs::read(&file) {
-            Ok(stored) => open(&secret, &stored)
-                .ok_or_else(|| Error::AccountsUnreadable { path: file.clone() })?,
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(source) => return Err(Error::io(file, source)),
-        };
-
-        let mut entries = Registry::default();
-        for account in accounts {
-            entries
-                .register(account)
-                .map_err(|_| Error::AccountsUnreadable { path: file.clone() })?;
-        }
-
+        let entries = read_entries(&file, &secret)?;
         Ok(Self {
             file,
             secret,
@@ -50,41 +41,38 @@ impl AccountRegistry {
     }
 
     pub async fn refresh(&mut self, auth: &MicrosoftAuth<'_>, name: &str) -> Result<&Account> {
-        let current = self.entries.get(name).ok_or_else(|| not_found(name))?;
-        let refreshed = auth.refresh(current).await?;
-        let renamed_to_a_taken_name = !refreshed.name.eq_ignore_ascii_case(&current.name)
-            && self.entries.get(&refreshed.name).is_some();
+        let current = self
+            .entries
+            .get(name)
+            .ok_or_else(|| not_found(name))?
+            .clone();
+        let refreshed = auth.refresh(&current).await?;
+        let refreshed_name = refreshed.name.clone();
+        let _lock = self.lock()?;
+        let mut disk = read_entries(&self.file, &self.secret)?;
+        let current_name = disk
+            .get(name)
+            .map(|account| account.name.clone())
+            .ok_or_else(|| not_found(name))?;
+        let renamed_to_a_taken_name = !refreshed.name.eq_ignore_ascii_case(&current_name)
+            && disk.get(&refreshed.name).is_some();
         if renamed_to_a_taken_name {
             return Err(already_exists(&refreshed.name));
         }
 
-        let refreshed_name = refreshed.name.clone();
-        let previous = self
-            .entries
-            .unregister(name)
-            .ok_or_else(|| not_found(name))?;
-        let _ = self.entries.register(refreshed);
-        if let Err(error) = self.save() {
-            self.entries.unregister(&refreshed_name);
-            let _ = self.entries.register(previous);
-            return Err(error);
-        }
-
+        disk.unregister(name).ok_or_else(|| not_found(name))?;
+        let _ = disk.register(refreshed);
+        save_entries(&self.file, &self.secret, &disk)?;
+        self.entries = disk;
         self.entries
             .get(&refreshed_name)
             .ok_or_else(|| not_found(&refreshed_name))
     }
 
-    fn save(&self) -> Result<()> {
-        let accounts: Vec<&Account> = self.entries.iter().collect();
-        let sealed = self.secret.seal(&encode(&accounts), &HEADER);
-        if let Some(directory) = self.file.parent() {
-            fs::create_dir_all(directory).map_err(|source| Error::io(directory, source))?;
-        }
-
-        kiri_fs::write(&self.file, [HEADER.as_slice(), &sealed].concat())
-            .map_err(|source| Error::io(&self.file, source))?;
-        restrict_to_owner(&self.file)
+    fn lock(&self) -> Result<FileLock> {
+        ensure_parent_dir(&self.file)?;
+        let lock_path = kiri_fs::with_suffix(&self.file, ".lock");
+        FileLock::exclusive(&lock_path).map_err(|source| Error::io(lock_path, source))
     }
 }
 
@@ -97,41 +85,70 @@ impl PersistedRegistry for AccountRegistry {
     }
 
     fn add(&mut self, account: Account) -> Result<()> {
-        let name = account.name.clone();
-        self.entries
-            .register(account)
+        let _lock = self.lock()?;
+        let mut disk = read_entries(&self.file, &self.secret)?;
+        disk.register(account)
             .map_err(|taken| already_exists(&taken.name))?;
-        self.save().inspect_err(|_| {
-            self.entries.unregister(&name);
-        })
+        save_entries(&self.file, &self.secret, &disk)?;
+        self.entries = disk;
+        Ok(())
     }
 
     fn remove(&mut self, name: &str) -> Result<Account> {
-        let removed = self
-            .entries
-            .unregister(name)
-            .ok_or_else(|| not_found(name))?;
-        match self.save() {
-            Ok(()) => Ok(removed),
-            Err(error) => {
-                let _ = self.entries.register(removed);
-                Err(error)
-            }
-        }
+        let _lock = self.lock()?;
+        let mut disk = read_entries(&self.file, &self.secret)?;
+        let removed = disk.unregister(name).ok_or_else(|| not_found(name))?;
+        save_entries(&self.file, &self.secret, &disk)?;
+        self.entries = disk;
+        Ok(removed)
     }
 
     fn clear(&mut self) -> Result<usize> {
-        let previous: Vec<Account> = self.entries.iter().cloned().collect();
-        self.entries.clear();
-        if let Err(error) = self.save() {
-            previous.into_iter().for_each(|account| {
-                let _ = self.entries.register(account);
-            });
-            return Err(error);
-        }
-
-        Ok(previous.len())
+        let _lock = self.lock()?;
+        let mut disk = read_entries(&self.file, &self.secret)?;
+        let count = disk.iter().count();
+        disk.clear();
+        save_entries(&self.file, &self.secret, &disk)?;
+        self.entries = disk;
+        Ok(count)
     }
+}
+
+fn read_entries(file: &Path, secret: &Secret) -> Result<Registry<Account>> {
+    let accounts = match fs::read(file) {
+        Ok(stored) => open(secret, &stored).ok_or_else(|| Error::AccountsUnreadable {
+            path: file.to_path_buf(),
+        })?,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(source) => return Err(Error::io(file, source)),
+    };
+
+    let mut entries = Registry::default();
+    for account in accounts {
+        entries
+            .register(account)
+            .map_err(|_| Error::AccountsUnreadable {
+                path: file.to_path_buf(),
+            })?;
+    }
+
+    Ok(entries)
+}
+
+fn save_entries(file: &Path, secret: &Secret, entries: &Registry<Account>) -> Result<()> {
+    let accounts: Vec<&Account> = entries.iter().collect();
+    let sealed = secret.seal(&encode(&accounts), &HEADER);
+    ensure_parent_dir(file)?;
+    kiri_fs::write_private(file, [HEADER.as_slice(), &sealed].concat())
+        .map_err(|source| Error::io(file, source))
+}
+
+fn ensure_parent_dir(file: &Path) -> Result<()> {
+    if let Some(directory) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(directory).map_err(|source| Error::io(directory, source))?;
+    }
+
+    Ok(())
 }
 
 fn encode(accounts: &[&Account]) -> Vec<u8> {
@@ -202,17 +219,4 @@ fn not_found(name: &str) -> Error {
         what: WHAT,
         name: name.to_owned(),
     }
-}
-
-#[cfg(unix)]
-fn restrict_to_owner(file: &std::path::Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(file, fs::Permissions::from_mode(0o600))
-        .map_err(|source| Error::io(file, source))
-}
-
-#[cfg(not(unix))]
-fn restrict_to_owner(_file: &std::path::Path) -> Result<()> {
-    Ok(())
 }
