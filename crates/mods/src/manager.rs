@@ -68,10 +68,10 @@ pub struct UpdateOutcome {
     pub skipped: Vec<(String, String)>,
 }
 
-struct PlannedInstall {
-    entry: InstalledMod,
-    url: String,
-    preserve_disabled: bool,
+pub(crate) struct PlannedInstall {
+    pub(crate) entry: InstalledMod,
+    pub(crate) url: String,
+    pub(crate) preserve_disabled: bool,
 }
 
 pub fn list_mods(mods_dir: &Path, manifest_path: &Path) -> Result<ModList> {
@@ -126,11 +126,11 @@ pub fn list_mods(mods_dir: &Path, manifest_path: &Path) -> Result<ModList> {
 }
 
 pub struct ModManager<'a> {
-    http: &'a Client,
-    api: ModrinthClient<'a>,
-    mods_dir: PathBuf,
-    manifest_path: PathBuf,
-    events: &'a EventSender,
+    pub(crate) http: &'a Client,
+    pub(crate) api: ModrinthClient<'a>,
+    pub(crate) mods_dir: PathBuf,
+    pub(crate) manifest_path: PathBuf,
+    pub(crate) events: &'a EventSender,
 }
 
 impl<'a> ModManager<'a> {
@@ -532,7 +532,7 @@ impl<'a> ModManager<'a> {
         Ok(())
     }
 
-    async fn download_planned(&self, planned: &[PlannedInstall]) -> Result<()> {
+    pub(crate) async fn download_planned(&self, planned: &[PlannedInstall]) -> Result<()> {
         let downloads: Vec<Download<'_>> = planned
             .iter()
             .map(|item| Download {
@@ -546,7 +546,7 @@ impl<'a> ModManager<'a> {
         Ok(())
     }
 
-    fn commit_planned(
+    pub(crate) fn commit_planned(
         &self,
         manifest: &mut ModManifest,
         planned: Vec<PlannedInstall>,
@@ -586,15 +586,15 @@ impl<'a> ModManager<'a> {
     }
 }
 
-fn disabled_filename(filename: &str) -> String {
+pub(crate) fn disabled_filename(filename: &str) -> String {
     format!("{filename}{DISABLED_SUFFIX}")
 }
 
-fn is_disabled(mods_dir: &Path, filename: &str) -> bool {
+pub(crate) fn is_disabled(mods_dir: &Path, filename: &str) -> bool {
     mods_dir.join(disabled_filename(filename)).is_file() && !mods_dir.join(filename).is_file()
 }
 
-fn remove_if_present(path: &Path) -> Result<()> {
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -602,14 +602,14 @@ fn remove_if_present(path: &Path) -> Result<()> {
     }
 }
 
-fn require_file<'a>(slug: &str, version: &'a ProjectVersion) -> Result<&'a VersionFile> {
+pub(crate) fn require_file<'a>(slug: &str, version: &'a ProjectVersion) -> Result<&'a VersionFile> {
     version.primary_file().ok_or_else(|| Error::NoVersionFile {
         slug: slug.to_owned(),
         version: version.version_number.clone(),
     })
 }
 
-fn installed_entry(
+pub(crate) fn installed_entry(
     project: &Project,
     version: &ProjectVersion,
     file: &VersionFile,

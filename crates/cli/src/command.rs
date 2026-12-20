@@ -10,6 +10,7 @@ pub mod launch_flags;
 pub mod listed;
 pub mod loader_tag;
 pub mod login;
+pub mod migrate_flags;
 pub mod modpack;
 pub mod mods;
 pub mod path_complete;

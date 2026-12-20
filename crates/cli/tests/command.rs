@@ -708,3 +708,138 @@ fn instance_export_and_import_parse_optional_arguments() {
         })
     );
 }
+
+#[test]
+fn instance_migrate_parses_loaders_and_flags() {
+    assert_eq!(
+        action("instance migrate surv 1.21.1"),
+        Action::Instance(InstanceAction::Migrate {
+            instance: "surv".to_owned(),
+            version: "1.21.1".to_owned(),
+            loader: None,
+            to: None,
+            dry_run: false,
+            backup: false,
+            remove_incompatible: false,
+        })
+    );
+    assert_eq!(
+        action("instance migrate surv 1.21.1 vanilla --dry-run"),
+        Action::Instance(InstanceAction::Migrate {
+            instance: "surv".to_owned(),
+            version: "1.21.1".to_owned(),
+            loader: Some(LoaderChoice::Vanilla),
+            to: None,
+            dry_run: true,
+            backup: false,
+            remove_incompatible: false,
+        })
+    );
+    assert_eq!(
+        action("instance migrate surv 1.21.1 fabric --to surv-21 --backup --remove-incompatible"),
+        Action::Instance(InstanceAction::Migrate {
+            instance: "surv".to_owned(),
+            version: "1.21.1".to_owned(),
+            loader: Some(LoaderChoice::Fabric(None)),
+            to: Some("surv-21".to_owned()),
+            dry_run: false,
+            backup: true,
+            remove_incompatible: true,
+        })
+    );
+    assert_eq!(
+        action("instance migrate surv 1.21.1 fabric 0.16.0 --dry-run"),
+        Action::Instance(InstanceAction::Migrate {
+            instance: "surv".to_owned(),
+            version: "1.21.1".to_owned(),
+            loader: Some(LoaderChoice::Fabric(Some("0.16.0".to_owned()))),
+            to: None,
+            dry_run: true,
+            backup: false,
+            remove_incompatible: false,
+        })
+    );
+    let commands = build();
+    let candidates = Candidates::empty(Paths::new(
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("migrate-empty"),
+    ));
+    assert!(
+        parse(
+            &commands,
+            &candidates,
+            "instance migrate surv 1.21.1 --dry-run --dry-run"
+        )
+        .is_err()
+    );
+    assert!(parse(&commands, &candidates, "instance migrate surv 1.21.1 --to").is_err());
+    assert!(
+        parse(
+            &commands,
+            &candidates,
+            "instance migrate surv 1.21.1 --unknown"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn instance_migrate_suggests_loaders_versions_and_remaining_flags() {
+    let data_home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("migrate-suggest");
+    let _ = fs::remove_dir_all(&data_home);
+    fs::create_dir_all(data_home.join("cache")).unwrap();
+    fs::write(
+        data_home.join("cache/fabric_loaders_1.21.1.json"),
+        r#"[
+            {"loader":{"version":"0.16.10","stable":true}},
+            {"loader":{"version":"0.16.9","stable":false}}
+        ]"#,
+    )
+    .unwrap();
+    let candidates = Candidates::load(Paths::new(data_home));
+    let commands = build();
+
+    let after_version = commands.suggest(&candidates, "instance migrate surv 1.21.1 ", 29);
+    let after_version_names: Vec<String> = after_version
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    for expected in [
+        "vanilla",
+        "fabric",
+        "forge",
+        "quilt",
+        "neoforge",
+        "--to",
+        "--dry-run",
+        "--backup",
+        "--remove-incompatible",
+    ] {
+        assert!(
+            after_version_names.contains(&expected.to_owned()),
+            "missing {expected} in {after_version_names:?}"
+        );
+    }
+
+    let after_fabric = commands.suggest(&candidates, "instance migrate surv 1.21.1 fabric ", 36);
+    let after_fabric_names: Vec<String> = after_fabric
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    assert!(after_fabric_names.contains(&"0.16.10".to_owned()));
+    assert!(after_fabric_names.contains(&"0.16.9".to_owned()));
+    assert!(after_fabric_names.contains(&"--dry-run".to_owned()));
+
+    let after_dry_run =
+        commands.suggest(&candidates, "instance migrate surv 1.21.1 --dry-run ", 39);
+    let after_dry_run_names: Vec<String> = after_dry_run
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    assert!(!after_dry_run_names.contains(&"--dry-run".to_owned()));
+    assert!(after_dry_run_names.contains(&"--to".to_owned()));
+    assert!(after_dry_run_names.contains(&"--backup".to_owned()));
+    assert!(after_dry_run_names.contains(&"--remove-incompatible".to_owned()));
+}

@@ -63,6 +63,15 @@ pub enum InstanceAction {
         file: PathBuf,
         name: Option<String>,
     },
+    Migrate {
+        instance: String,
+        version: String,
+        loader: Option<LoaderChoice>,
+        to: Option<String>,
+        dry_run: bool,
+        backup: bool,
+        remove_incompatible: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

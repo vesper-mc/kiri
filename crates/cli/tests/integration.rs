@@ -240,4 +240,118 @@ mod lifecycle {
             "{wrapped_out}"
         );
     }
+
+    #[test]
+    fn instance_migrate_dry_run_and_to_with_backup() {
+        let data_home =
+            std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-integration-migrate");
+        let _ = fs::remove_dir_all(&data_home);
+        fs::create_dir_all(&data_home).unwrap();
+        let url = start_fixture_server();
+        let version_bytes = std::io::read_to_string(
+            std::net::TcpStream::connect(url.strip_prefix("http://").unwrap())
+                .and_then(|mut stream| {
+                    stream.write_all(
+                        b"GET /1.20.1.json HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n",
+                    )?;
+                    Ok(stream)
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        let (_, version_body) = version_bytes.split_once("\r\n\r\n").unwrap();
+        let version_sha1 = sha1_hex(version_body);
+        let manifest = serde_json::json!({
+            "latest": { "release": "1.20.1", "snapshot": "1.20.1" },
+            "versions": [
+                {
+                    "id": "1.20.1",
+                    "type": "release",
+                    "url": format!("{url}/1.20.1.json"),
+                    "sha1": version_sha1,
+                    "releaseTime": "2023-06-12T00:00:00+00:00"
+                },
+                {
+                    "id": "1.21.1",
+                    "type": "release",
+                    "url": format!("{url}/1.20.1.json"),
+                    "sha1": version_sha1,
+                    "releaseTime": "2024-08-08T00:00:00+00:00"
+                }
+            ]
+        });
+        let kiri_dir = data_home.join("kiri");
+        fs::create_dir_all(kiri_dir.join("cache")).unwrap();
+        fs::write(
+            kiri_dir.join("cache/version_manifest_v2.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
+
+        let source_dir = kiri_dir.join("instances/source");
+        let world_dir = source_dir.join(".minecraft/saves/myworld");
+        fs::create_dir_all(&world_dir).unwrap();
+        fs::write(world_dir.join("level.dat"), b"world-bytes").unwrap();
+        fs::write(
+            source_dir.join(".minecraft/options.txt"),
+            b"renderDistance:12\n",
+        )
+        .unwrap();
+        fs::write(source_dir.join("instance.json"), r#"{"version":"1.20.1"}"#).unwrap();
+
+        let dry = kiri_in(
+            &data_home,
+            &["instance", "migrate", "source", "1.21.1", "--dry-run"],
+        );
+        assert!(dry.status.success(), "{}", stderr(&dry));
+        let dry_out = stdout(&dry);
+        assert!(dry_out.contains("dry run: no changes made"), "{dry_out}");
+        assert!(
+            fs::read_to_string(source_dir.join("instance.json"))
+                .unwrap()
+                .contains("1.20.1")
+        );
+
+        let migrated = kiri_in(
+            &data_home,
+            &[
+                "instance", "migrate", "source", "1.21.1", "--to", "target", "--backup",
+            ],
+        );
+        assert!(migrated.status.success(), "{}", stderr(&migrated));
+        let migrated_out = stdout(&migrated);
+        assert!(migrated_out.contains("backed up world"), "{migrated_out}");
+        assert!(migrated_out.contains("backed up config"), "{migrated_out}");
+        assert!(
+            migrated_out.contains("migrated instance target"),
+            "{migrated_out}"
+        );
+
+        assert!(
+            fs::read_to_string(source_dir.join("instance.json"))
+                .unwrap()
+                .contains("1.20.1")
+        );
+        assert!(
+            fs::read_to_string(kiri_dir.join("instances/target/instance.json"))
+                .unwrap()
+                .contains("1.21.1")
+        );
+        assert_eq!(
+            fs::read(kiri_dir.join("instances/target/.minecraft/saves/myworld/level.dat")).unwrap(),
+            b"world-bytes"
+        );
+        assert!(
+            fs::read_dir(kiri_dir.join("backups/worlds/source/myworld"))
+                .unwrap()
+                .next()
+                .is_some()
+        );
+        assert!(
+            fs::read_dir(kiri_dir.join("backups/configs"))
+                .unwrap()
+                .next()
+                .is_some()
+        );
+    }
 }

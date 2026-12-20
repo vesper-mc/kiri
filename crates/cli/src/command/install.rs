@@ -47,6 +47,12 @@ pub async fn require_version(context: &Context, version: Option<String>) -> Resu
     }
 }
 
+pub async fn verify_version(context: &Context, version: &str) -> Result<()> {
+    let manifest = versions::fetch_manifest(context.client()?, context.paths()).await?;
+    let _ = find_version(&manifest, version)?;
+    Ok(())
+}
+
 pub async fn install(context: &Context, version: &str) -> Result<Version> {
     let stopwatch = StopWatch::new();
     let client = context.client()?;

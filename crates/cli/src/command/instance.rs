@@ -4,14 +4,20 @@ use std::{
 };
 
 use anyhow::Result;
-use kiri_command::{Command, Many, Suggestion, U32, Word, quote_argv};
+use kiri_command::{Argument, Command, Many, Reader, Suggestion, U32, Word, quote_argv};
 use kiri_core::{
+    Error as CoreError, backup,
     instance::{Instance, QuickPlay, Resolution},
-    registry::instance::InstanceRegistry,
+    registry::instance::{self, InstanceRegistry},
 };
 use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_meta::loader::LoaderKind;
+use kiri_mods::{
+    manager::ModManager,
+    migrate::{IncompatibleAction, MigrationPlan},
+};
 use kiri_registry::PersistedRegistry;
+use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
     command::{
@@ -20,11 +26,13 @@ use crate::{
             Action, EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice,
             RegistryAction,
         },
+        candidates::Candidates,
         game_versions,
-        install::{install, install_loader, require_version},
+        install::{install, install_loader, require_version, spawn_summary, verify_version},
         instance_names,
         listed::loader_name,
         loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
+        migrate_flags::{MigrateFlagsArg, ParsedMigrateFlags},
         registry::{self, find},
         string,
     },
@@ -69,6 +77,30 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
             export(context, registry, &instance, output).await
         }
         InstanceAction::Import { file, name } => import(context, registry, &file, name).await,
+        InstanceAction::Migrate {
+            instance,
+            version,
+            loader,
+            to,
+            dry_run,
+            backup,
+            remove_incompatible,
+        } => {
+            migrate(
+                context,
+                registry,
+                MigrateArgs {
+                    instance,
+                    version,
+                    loader,
+                    to,
+                    dry_run,
+                    backup,
+                    remove_incompatible,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -371,6 +403,318 @@ fn default_instance_name(path: &Path) -> String {
     }
 }
 
+struct MigrateArgs {
+    instance: String,
+    version: String,
+    loader: Option<LoaderChoice>,
+    to: Option<String>,
+    dry_run: bool,
+    backup: bool,
+    remove_incompatible: bool,
+}
+
+async fn migrate(
+    context: &Context,
+    mut registry: InstanceRegistry,
+    args: MigrateArgs,
+) -> Result<()> {
+    let existing = find(&registry, &args.instance)?.clone();
+    if let Some(target) = &args.to {
+        instance::validate_name(target)?;
+        if registry.entries().get(target).is_some() || context.paths().instance_dir(target).exists()
+        {
+            return Err(CoreError::AlreadyExists {
+                what: "instance",
+                name: target.clone(),
+            }
+            .into());
+        }
+    }
+
+    verify_version(context, &args.version).await?;
+    let loader_choice = args.loader.clone().unwrap_or_else(|| {
+        existing
+            .loader
+            .as_ref()
+            .map_or(LoaderChoice::Vanilla, |loader| {
+                choice_from_kind(loader.kind)
+            })
+    });
+    let target_loader_kind = loader_kind_of(&loader_choice);
+    let incompatible_action = if args.remove_incompatible {
+        IncompatibleAction::Remove
+    } else {
+        IncompatibleAction::Disable
+    };
+
+    let (plan_events, _plan_receiver) = unbounded_channel();
+    let plan = ModManager::new(
+        context.client()?,
+        context.paths().instance_mods_dir(&existing.name),
+        context.paths().instance_mods_json(&existing.name),
+        &plan_events,
+    )
+    .plan_migration(&args.version, target_loader_kind)
+    .await?;
+
+    let theme = context.theme().current();
+    let style = Style::stdout(&theme);
+    print_migration_report(
+        &existing,
+        &args,
+        target_loader_kind,
+        &plan,
+        incompatible_action,
+        &style,
+    );
+
+    if args.dry_run {
+        println!("{}", style.muted("dry run: no changes made"));
+        return Ok(());
+    }
+
+    if args.backup {
+        let paths = context.paths().clone();
+        let source_name = existing.name.clone();
+        let (world_backups, config_backup) = tokio::task::spawn_blocking(move || {
+            let mut worlds = Vec::new();
+            for world in backup::list_worlds(&paths, &source_name)? {
+                let result = backup::backup_world(&paths, &source_name, &world, None)?;
+                worlds.push((world, result.name));
+            }
+
+            let config = match backup::backup_config(&paths, &source_name, None) {
+                Ok(result) => Some(result.name),
+                Err(CoreError::NotFound {
+                    what: "config files",
+                    ..
+                }) => None,
+                Err(error) => return Err(error),
+            };
+            Ok::<_, CoreError>((worlds, config))
+        })
+        .await??;
+
+        for (world, name) in world_backups {
+            println!(
+                "{} {} {}",
+                style.info("backed up world"),
+                style.accent(&world),
+                style.muted(&format!("({name})")),
+            );
+        }
+
+        if let Some(name) = config_backup {
+            println!(
+                "{} {}",
+                style.info("backed up config"),
+                style.muted(&format!("({name})")),
+            );
+        }
+    }
+
+    let vanilla = install(context, &args.version).await?;
+    let installed_loader = install_loader(
+        context,
+        &args.version,
+        &loader_choice,
+        Some(&vanilla),
+        existing.java_path.as_deref(),
+    )
+    .await?;
+
+    let (mut registry, target_name) = if let Some(new_name) = args.to {
+        let source_name = existing.name.clone();
+        let (registry, duplicated) = tokio::task::spawn_blocking(move || {
+            let duplicated = registry.duplicate(&source_name, &new_name)?;
+            Ok::<_, CoreError>((registry, duplicated))
+        })
+        .await??;
+        println!(
+            "{} {} {} {}",
+            style.info("duplicated instance"),
+            style.accent(&existing.name),
+            style.muted("to"),
+            style.accent(&duplicated.name),
+        );
+        (registry, duplicated.name)
+    } else {
+        (registry, existing.name.clone())
+    };
+    if !plan.is_empty() {
+        apply_mod_migration(context, &target_name, &plan, incompatible_action, &theme).await?;
+    }
+
+    registry.update(&target_name, |instance| {
+        instance.version = args.version.clone();
+        instance.loader = installed_loader.clone();
+    })?;
+
+    let loader_summary = installed_loader
+        .as_ref()
+        .map_or_else(String::new, |loader| format!(", {loader}"));
+    println!(
+        "{} {} {}",
+        style.info("migrated instance"),
+        style.accent(&target_name),
+        style.muted(&format!("({}{loader_summary})", args.version)),
+    );
+    Ok(())
+}
+
+async fn apply_mod_migration(
+    context: &Context,
+    instance_name: &str,
+    plan: &MigrationPlan,
+    incompatible_action: IncompatibleAction,
+    theme: &Theme,
+) -> Result<()> {
+    let (events, receiver) = unbounded_channel();
+    let summary = spawn_summary(receiver, theme.clone());
+    let result = ModManager::new(
+        context.client()?,
+        context.paths().instance_mods_dir(instance_name),
+        context.paths().instance_mods_json(instance_name),
+        &events,
+    )
+    .apply_migration(plan, incompatible_action)
+    .await;
+    drop(events);
+    let outcome = result?;
+    let _ = summary.await?;
+    let style = Style::stdout(theme);
+    println!(
+        "{} {} upgraded, {} unchanged, {} new deps, {} disabled, {} removed, {} orphans removed, {} unmanaged",
+        style.info("mods:"),
+        outcome.upgraded,
+        outcome.unchanged,
+        outcome.new_dependencies,
+        outcome.disabled,
+        outcome.removed,
+        outcome.orphaned_removed,
+        outcome.unmanaged,
+    );
+    Ok(())
+}
+
+fn print_migration_report(
+    existing: &Instance,
+    args: &MigrateArgs,
+    target_loader: Option<LoaderKind>,
+    plan: &MigrationPlan,
+    incompatible_action: IncompatibleAction,
+    style: &Style,
+) {
+    let from_loader = loader_name(existing);
+    let to_loader = target_loader.map_or_else(|| "vanilla".to_owned(), |kind| kind.to_string());
+    let destination = match &args.to {
+        Some(target) => format!(" -> {target}"),
+        None => String::new(),
+    };
+    println!(
+        "{} {}{}: {} ({}) -> {} ({})",
+        style.info("migration plan"),
+        style.accent(&existing.name),
+        style.accent(&destination),
+        existing.version,
+        from_loader,
+        args.version,
+        to_loader,
+    );
+    if plan.is_empty() {
+        println!("{}", style.muted("no mods to migrate"));
+        return;
+    }
+
+    if !plan.upgrades.is_empty() {
+        println!("{}", style.info("upgrade:"));
+        for upgrade in &plan.upgrades {
+            let disabled = if upgrade.preserve_disabled {
+                " (stays disabled)"
+            } else {
+                ""
+            };
+            println!(
+                "  {} {} -> {}{disabled}",
+                style.accent(&upgrade.current.slug),
+                style.muted(&upgrade.current.version_number),
+                style.text(&upgrade.target.version_number),
+            );
+        }
+    }
+
+    if !plan.unchanged.is_empty() {
+        println!("{}", style.muted("unchanged:"));
+        for entry in &plan.unchanged {
+            println!(
+                "  {} {}",
+                style.text(&entry.slug),
+                style.muted(&entry.version_number)
+            );
+        }
+    }
+
+    if !plan.new_dependencies.is_empty() {
+        println!("{}", style.info("new dependencies:"));
+        for dependency in &plan.new_dependencies {
+            println!(
+                "  {} {}",
+                style.accent(&dependency.entry.slug),
+                style.muted(&dependency.entry.version_number),
+            );
+        }
+    }
+
+    if !plan.incompatible.is_empty() {
+        let action_label = match incompatible_action {
+            IncompatibleAction::Disable => "will disable",
+            IncompatibleAction::Remove => "will remove",
+        };
+        println!("{} ({action_label}):", style.warning("incompatible"));
+        for item in &plan.incompatible {
+            let state = if item.enabled {
+                ""
+            } else {
+                " (already disabled)"
+            };
+            println!(
+                "  {} {}{state}",
+                style.accent(&item.entry.slug),
+                style.muted(&item.reason),
+            );
+        }
+    }
+
+    if !plan.orphaned_dependencies.is_empty() {
+        println!("{}", style.warning("orphaned dependencies (will remove):"));
+        for orphan in &plan.orphaned_dependencies {
+            println!(
+                "  {} {}",
+                style.accent(&orphan.entry.slug),
+                style.muted(&orphan.entry.version_number),
+            );
+        }
+    }
+
+    if !plan.unmanaged.is_empty() {
+        println!("{}", style.muted("unmanaged (left untouched):"));
+        for item in &plan.unmanaged {
+            let state = if item.enabled { "" } else { " (disabled)" };
+            println!("  {}{state}", style.text(&item.filename));
+        }
+    }
+}
+
+fn loader_kind_of(choice: &LoaderChoice) -> Option<LoaderKind> {
+    match choice {
+        LoaderChoice::Vanilla => None,
+        LoaderChoice::Fabric(_) => Some(LoaderKind::Fabric),
+        LoaderChoice::Forge(_) => Some(LoaderKind::Forge),
+        LoaderChoice::Quilt(_) => Some(LoaderKind::Quilt),
+        LoaderChoice::NeoForge(_) => Some(LoaderKind::NeoForge),
+    }
+}
+
 fn choice_from_kind(kind: LoaderKind) -> LoaderChoice {
     match kind {
         LoaderKind::Fabric => LoaderChoice::Fabric(None),
@@ -394,6 +738,7 @@ pub(crate) fn command() -> Node {
         .then(registry::list("List the instances", registry_action))
         .then(add_command())
         .then(edit_command())
+        .then(migrate_command())
         .then(duplicate_command())
         .then(export_command())
         .then(import_command())
@@ -403,6 +748,196 @@ pub(crate) fn command() -> Node {
             registry_action,
         ))
         .then(registry::clear("Remove every instance", registry_action))
+}
+
+struct LoaderVersionArg {
+    kind: LoaderKind,
+}
+
+impl Argument<Candidates, Action> for LoaderVersionArg {
+    type Value = String;
+    type Error = String;
+
+    fn parse(&self, reader: &mut Reader, _: Ctx) -> std::result::Result<Self::Value, Self::Error> {
+        let start = reader.cursor();
+        let token = reader.read_token().map_err(|error| error.to_string())?;
+        if token.starts_with('-') {
+            reader.set_cursor(start);
+            return Err("expected a loader version".to_owned());
+        }
+
+        Ok(token)
+    }
+
+    fn suggest(&self, _: &str, ctx: Ctx, out: &mut Vec<Suggestion>) {
+        let version = string(ctx, "version");
+        let loader_paths = ctx.source.paths.loader();
+        match self.kind {
+            LoaderKind::Fabric => {
+                out.extend(
+                    fabric::cached_versions(&loader_paths, &version)
+                        .into_iter()
+                        .map(|entry| match fabric_tag(&entry) {
+                            Some(tag) => Suggestion::described(entry.version, tag),
+                            None => Suggestion::new(entry.version),
+                        }),
+                );
+            }
+            LoaderKind::Forge => {
+                out.extend(
+                    forge::cached_versions(&loader_paths, &version)
+                        .into_iter()
+                        .map(|entry| match forge_tags(&entry) {
+                            Some(tags) => Suggestion::described(entry.version, tags),
+                            None => Suggestion::new(entry.version),
+                        }),
+                );
+            }
+            LoaderKind::Quilt => {
+                out.extend(
+                    quilt::cached_versions(&loader_paths, &version)
+                        .into_iter()
+                        .map(|entry| match quilt_tag(&entry) {
+                            Some(tag) => Suggestion::described(entry.version, tag),
+                            None => Suggestion::new(entry.version),
+                        }),
+                );
+            }
+            LoaderKind::NeoForge => {
+                out.extend(
+                    neoforge::cached_versions(&loader_paths, &version)
+                        .into_iter()
+                        .map(|entry| match neoforge_tag(&entry) {
+                            Some(tag) => Suggestion::described(entry.version, tag),
+                            None => Suggestion::new(entry.version),
+                        }),
+                );
+            }
+        }
+    }
+
+    fn preserve_order(&self) -> bool {
+        true
+    }
+}
+
+fn migrate_action(ctx: Ctx, loader: Option<LoaderChoice>, flags: ParsedMigrateFlags) -> Action {
+    Action::Instance(InstanceAction::Migrate {
+        instance: string(ctx, "instance"),
+        version: string(ctx, "version"),
+        loader,
+        to: flags.to,
+        dry_run: flags.dry_run,
+        backup: flags.backup,
+        remove_incompatible: flags.remove_incompatible,
+    })
+}
+
+fn migrate_flags_node(loader: Option<LoaderChoice>) -> Node {
+    Command::arg("flags", MigrateFlagsArg)
+        .help("Migration flags (--to, --dry-run, --backup, --remove-incompatible)")
+        .executes(move |ctx| {
+            Ok(migrate_action(
+                ctx,
+                loader.clone(),
+                ctx.get::<ParsedMigrateFlags>("flags").clone(),
+            ))
+        })
+}
+
+fn migrate_loader_node(name: &str, help: &str, kind: LoaderKind) -> Node {
+    let default_choice = choice_from_kind(kind);
+    let build_choice = move |version: String| match kind {
+        LoaderKind::Fabric => LoaderChoice::Fabric(Some(version)),
+        LoaderKind::Forge => LoaderChoice::Forge(Some(version)),
+        LoaderKind::Quilt => LoaderChoice::Quilt(Some(version)),
+        LoaderKind::NeoForge => LoaderChoice::NeoForge(Some(version)),
+    };
+    let default_exec = default_choice.clone();
+    let default_flags = default_choice;
+    Command::literal(name)
+        .help(help)
+        .executes(move |ctx| {
+            Ok(migrate_action(
+                ctx,
+                Some(default_exec.clone()),
+                ParsedMigrateFlags::default(),
+            ))
+        })
+        .then(migrate_flags_node(Some(default_flags)))
+        .then(
+            Command::arg("loader-version", LoaderVersionArg { kind })
+                .help("Mod loader version; omit it for the default")
+                .executes(move |ctx| {
+                    let choice = build_choice(string(ctx, "loader-version"));
+                    Ok(migrate_action(
+                        ctx,
+                        Some(choice),
+                        ParsedMigrateFlags::default(),
+                    ))
+                })
+                .then(
+                    Command::arg("flags", MigrateFlagsArg)
+                        .help("Migration flags (--to, --dry-run, --backup, --remove-incompatible)")
+                        .executes(move |ctx| {
+                            let choice = build_choice(string(ctx, "loader-version"));
+                            Ok(migrate_action(
+                                ctx,
+                                Some(choice),
+                                ctx.get::<ParsedMigrateFlags>("flags").clone(),
+                            ))
+                        }),
+                ),
+        )
+}
+
+fn migrate_command() -> Node {
+    Command::literal("migrate")
+        .help("Migrate an instance to another Minecraft version or loader")
+        .then(
+            Command::arg("instance", instance_names())
+                .help("Instance to migrate")
+                .then(
+                    Command::arg("version", game_versions())
+                        .help("Target Minecraft version")
+                        .executes(|ctx| {
+                            Ok(migrate_action(ctx, None, ParsedMigrateFlags::default()))
+                        })
+                        .then(migrate_flags_node(None))
+                        .then(
+                            Command::literal("vanilla")
+                                .help("Remove the mod loader")
+                                .executes(|ctx| {
+                                    Ok(migrate_action(
+                                        ctx,
+                                        Some(LoaderChoice::Vanilla),
+                                        ParsedMigrateFlags::default(),
+                                    ))
+                                })
+                                .then(migrate_flags_node(Some(LoaderChoice::Vanilla))),
+                        )
+                        .then(migrate_loader_node(
+                            "fabric",
+                            "Migrate to Fabric",
+                            LoaderKind::Fabric,
+                        ))
+                        .then(migrate_loader_node(
+                            "forge",
+                            "Migrate to Forge",
+                            LoaderKind::Forge,
+                        ))
+                        .then(migrate_loader_node(
+                            "quilt",
+                            "Migrate to Quilt",
+                            LoaderKind::Quilt,
+                        ))
+                        .then(migrate_loader_node(
+                            "neoforge",
+                            "Migrate to NeoForge",
+                            LoaderKind::NeoForge,
+                        )),
+                ),
+        )
 }
 
 fn duplicate_command() -> Node {

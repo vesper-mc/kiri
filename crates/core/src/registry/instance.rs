@@ -570,7 +570,7 @@ fn extract_archive_entries(
     Ok(())
 }
 
-fn validate_name(name: &str) -> Result<()> {
+pub fn validate_name(name: &str) -> Result<()> {
     let valid = !name.starts_with('.')
         && !name.is_empty()
         && name
