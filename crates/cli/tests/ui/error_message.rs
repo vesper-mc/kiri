@@ -3,7 +3,10 @@ use std::io;
 use anyhow::{Context, anyhow};
 use kiri_cli::ui::error_message::describe;
 use kiri_core::Error;
-use tokio::{io::AsyncWriteExt, net::TcpListener};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 
 #[test]
 fn java_not_found_suggests_how_to_configure_java() {
@@ -77,9 +80,19 @@ async fn http_status_error_reports_status_and_url() {
     let url = format!("http://{}/missing", listener.local_addr().unwrap());
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
         let _ = socket
             .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .await;
+        let _ = socket.shutdown().await;
     });
     let source = kiri_net::http::client()
         .unwrap()
