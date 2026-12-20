@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use kiri_core::time::{StopWatch, truncate_to_millis};
+use kiri_core::time::{StopWatch, truncate_to_millis, utc_timestamp};
 
 #[test]
 fn reset_restarts_the_watch() {
@@ -29,4 +29,12 @@ fn truncate_to_millis_drops_the_finer_digits() {
         truncate_to_millis(Duration::from_micros(480)),
         Duration::ZERO
     );
+}
+
+#[test]
+fn utc_timestamp_formats_epoch_leap_days_and_recent_dates() {
+    assert_eq!(utc_timestamp(0), "1970-01-01_00-00-00");
+    assert_eq!(utc_timestamp(1_709_251_199), "2024-02-29_23-59-59");
+    assert_eq!(utc_timestamp(1_677_628_800), "2023-03-01_00-00-00");
+    assert_eq!(utc_timestamp(1_797_798_600), "2026-12-20_20-30-00");
 }

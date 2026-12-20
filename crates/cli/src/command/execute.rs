@@ -22,6 +22,7 @@ use tokio::{
 use crate::{
     command::account,
     command::action::{Action, InstanceAdd, KindFilter, LoaderChoice, LoaderKindArg},
+    command::backup,
     command::install::{require_version, spawn_summary},
     command::instance,
     command::loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
@@ -44,6 +45,7 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
         Action::Versions(kind) => list_versions(context, kind).await.map(|()| 0),
         Action::Loaders { kind, version } => list_loaders(context, kind, version).await.map(|()| 0),
         Action::Instance(action) => instance::execute(context, action).await.map(|()| 0),
+        Action::Backup(action) => backup::execute(context, action).await.map(|()| 0),
         Action::Mod(action) => mods::execute(context, action).await.map(|()| 0),
         Action::Modpack(action) => modpack::execute(context, action).await.map(|()| 0),
         Action::Account(action) => account::execute(context, action).await.map(|()| 0),

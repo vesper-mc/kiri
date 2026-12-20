@@ -70,6 +70,13 @@ fn messages_carry_their_context() {
         .to_string(),
         "invalid instance archive /tmp/pack.zip: missing instance.json"
     );
+    assert_eq!(
+        Error::InvalidBackupName {
+            name: "../bad".into(),
+        }
+        .to_string(),
+        "invalid backup name: \"../bad\" (use letters, digits, `-`, `_` and `.`, not starting with `.`)"
+    );
 }
 
 #[test]

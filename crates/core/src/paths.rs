@@ -149,6 +149,31 @@ impl Paths {
         self.root.get(["instances", name, "mods.json"])
     }
 
+    pub fn instance_saves_dir(&self, name: &str) -> PathBuf {
+        self.root.get(["instances", name, ".minecraft", "saves"])
+    }
+
+    pub fn backups(&self) -> PathBuf {
+        self.root.get(["backups"])
+    }
+
+    pub fn world_backups_root(&self) -> PathBuf {
+        self.root.get(["backups", "worlds"])
+    }
+
+    pub fn instance_world_backups_dir(&self, instance: &str) -> PathBuf {
+        self.root.get(["backups", "worlds", instance])
+    }
+
+    pub fn world_backups_dir(&self, instance: &str, world: &str) -> Result<PathBuf> {
+        let world = kiri_fs::safe_segment(world)?;
+        Ok(self.root.get(["backups", "worlds", instance, world]))
+    }
+
+    pub fn config_backups_dir(&self) -> PathBuf {
+        self.root.get(["backups", "configs"])
+    }
+
     pub fn shell_history(&self) -> PathBuf {
         self.root.get(["history"])
     }

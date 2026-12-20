@@ -25,6 +25,7 @@ pub enum Action {
         options: LaunchOptions,
     },
     Instance(InstanceAction),
+    Backup(BackupAction),
     Mod(ModAction),
     Modpack(ModpackAction),
     Account(AccountAction),
@@ -61,6 +62,55 @@ pub enum InstanceAction {
     Import {
         file: PathBuf,
         name: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackupAction {
+    World(WorldBackupAction),
+    Config(ConfigBackupAction),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorldBackupAction {
+    Create {
+        instance: String,
+        world: String,
+        name: Option<String>,
+    },
+    List {
+        instance: String,
+        world: Option<String>,
+    },
+    Restore {
+        instance: String,
+        world: String,
+        backup: String,
+        yes: bool,
+    },
+    Remove {
+        instance: String,
+        world: String,
+        backup: String,
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigBackupAction {
+    Create {
+        instance: String,
+        name: Option<String>,
+    },
+    List,
+    Restore {
+        backup: String,
+        instance: String,
+        yes: bool,
+    },
+    Remove {
+        backup: String,
+        yes: bool,
     },
 }
 

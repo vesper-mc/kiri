@@ -171,3 +171,33 @@ fn instance_mods_paths_live_in_instance_directory() {
         PathBuf::from("/data/kiri/instances/main/mods.json")
     );
 }
+
+#[test]
+fn backup_and_saves_paths_follow_layout_and_validate_world_segment() {
+    let paths = Paths::new("/data/kiri");
+    assert_eq!(
+        paths.instance_saves_dir("main"),
+        PathBuf::from("/data/kiri/instances/main/.minecraft/saves")
+    );
+    assert_eq!(paths.backups(), PathBuf::from("/data/kiri/backups"));
+    assert_eq!(
+        paths.world_backups_root(),
+        PathBuf::from("/data/kiri/backups/worlds")
+    );
+    assert_eq!(
+        paths.instance_world_backups_dir("main"),
+        PathBuf::from("/data/kiri/backups/worlds/main")
+    );
+    assert_eq!(
+        paths.world_backups_dir("main", "New World").unwrap(),
+        PathBuf::from("/data/kiri/backups/worlds/main/New World")
+    );
+    assert_eq!(
+        paths.config_backups_dir(),
+        PathBuf::from("/data/kiri/backups/configs")
+    );
+    assert!(matches!(
+        paths.world_backups_dir("main", "../escape"),
+        Err(Error::UnsafePath(_))
+    ));
+}

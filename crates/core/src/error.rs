@@ -51,6 +51,11 @@ pub enum Error {
     )]
     InvalidInstanceName { name: String },
 
+    #[error(
+        "invalid backup name: {name:?} (use letters, digits, `-`, `_` and `.`, not starting with `.`)"
+    )]
+    InvalidBackupName { name: String },
+
     #[error("{what} already exists: {name}")]
     AlreadyExists { what: &'static str, name: String },
 

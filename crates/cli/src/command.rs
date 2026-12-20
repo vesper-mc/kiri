@@ -1,5 +1,6 @@
 pub mod account;
 pub mod action;
+pub mod backup;
 pub mod candidates;
 pub mod confirm;
 pub mod execute;
@@ -41,6 +42,7 @@ pub fn build() -> Commands {
         run(),
         launch(),
         instance::command(),
+        backup::command(),
         mods::command(),
         modpack::command(),
         account::command(),

@@ -4,6 +4,8 @@ mod common;
 mod account;
 #[path = "command/action.rs"]
 mod action;
+#[path = "command/backup.rs"]
+mod backup;
 #[path = "command/candidates.rs"]
 mod candidates;
 #[path = "command/confirm.rs"]
