@@ -12,13 +12,8 @@ use kiri_loader::{
 };
 use kiri_meta::loader::LoaderKind;
 use kiri_net::http;
-use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-
-fn sha1_hex(contents: impl AsRef<[u8]>) -> String {
-    hex::encode(Sha1::digest(contents))
-}
 
 fn zip_binary(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -202,7 +197,13 @@ async fn installs_legacy_forge_installer_and_skips_clientreq_false() {
 mod modern_unix {
     use std::os::unix::fs::PermissionsExt;
 
+    use sha1::{Digest, Sha1};
+
     use super::*;
+
+    fn sha1_hex(contents: impl AsRef<[u8]>) -> String {
+        hex::encode(Sha1::digest(contents))
+    }
 
     fn write_fake_java(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
         let script = dir.join("fake-java");
