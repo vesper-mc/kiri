@@ -60,6 +60,17 @@ kiri login offline
 
 Run `kiri help` or `kiri help <command>` for usage details.
 
+## Roadmap
+
+- [ ] Graphical interface
+- [ ] Background instances with `ps`, `stop`, and `logs`
+- [ ] Local server instances (Vanilla, Fabric, Paper, NeoForge)
+- [ ] Java runtime management (`kiri java list`)
+- [ ] Declarative instance manifest (`kiri.toml` + `kiri sync`)
+- [ ] Crash and log inspector
+- [ ] `--json` output for scripting
+- [ ] Headless mode for servers and bots
+
 ## License
 
 [MIT](LICENSE)
