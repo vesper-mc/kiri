@@ -1,0 +1,4 @@
+[package]
+name = "kiri-command"
+version.workspace = true
+edition.workspace = true

@@ -1,0 +1,238 @@
+#![allow(dead_code)]
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+pub const MANIFEST: &str = r#"{
+    "latest": { "release": "1.20.1", "snapshot": "24w14a" },
+    "versions": [
+        { "id": "24w14a", "type": "snapshot", "url": "https://example.invalid/a.json",
+          "sha1": "0000000000000000000000000000000000000000", "releaseTime": "2024-04-03T12:00:00+00:00" },
+        { "id": "1.20.1", "type": "release", "url": "https://example.invalid/b.json",
+          "sha1": "1111111111111111111111111111111111111111", "releaseTime": "2023-06-12T13:25:51+00:00" },
+        { "id": "b1.7.3", "type": "old_beta", "url": "https://example.invalid/c.json",
+          "sha1": "2222222222222222222222222222222222222222", "releaseTime": "2011-07-08T00:00:00+00:00" }
+    ]
+}"#;
+
+pub fn data_home_with_manifest(test: &str) -> std::path::PathBuf {
+    let data_home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = fs::remove_dir_all(&data_home);
+    fs::create_dir_all(data_home.join("kiri/cache")).unwrap();
+    fs::write(
+        data_home.join("kiri/cache/version_manifest_v2.json"),
+        MANIFEST,
+    )
+    .unwrap();
+    data_home
+}
+pub fn kiri(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kiri"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+pub fn kiri_with_fresh_manifest_cache(test: &str, args: &[&str]) -> Output {
+    let data_home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let cache = data_home.join("kiri").join("cache");
+    let _ = fs::remove_dir_all(&data_home);
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("version_manifest_v2.json"), MANIFEST).unwrap();
+
+    Command::new(env!("CARGO_BIN_EXE_kiri"))
+        .args(args)
+        .env("XDG_DATA_HOME", data_home)
+        .output()
+        .unwrap()
+}
+
+/// `build` receives the server's base url and returns `(path, body)` pairs; other paths get a 404.
+#[cfg(target_os = "linux")]
+pub fn serve_in_background(build: impl FnOnce(&str) -> Vec<(String, String)>) -> String {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let responses = build(&url);
+    thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let mut buffer = [0; 4096];
+            let read = socket.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let path = request.split_whitespace().nth(1).unwrap_or_default();
+            let (status, body) = responses
+                .iter()
+                .find(|(route, _)| route == path)
+                .map_or((404, ""), |(_, body)| (200, body.as_str()));
+            let _ = write!(
+                socket,
+                "HTTP/1.1 {status} Test\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
+pub fn sha1_hex(contents: &str) -> String {
+    use sha1::{Digest, Sha1};
+    hex::encode(Sha1::digest(contents))
+}
+
+pub fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+pub fn data_home_with_installable_version(test: &str) -> PathBuf {
+    const CLIENT: &str = "client";
+    const INDEX: &str = r#"{"objects": {}}"#;
+    let version_json = |url: &str| {
+        format!(
+            r#"{{"id": "1.0", "type": "release", "mainClass": "Main", "assets": "1",
+                "minecraftArguments": "--username ${{auth_player_name}} --uuid ${{auth_uuid}} --accessToken ${{auth_access_token}} --userType ${{user_type}}",
+                "assetIndex": {{"id": "1", "totalSize": 1, "sha1": "{}", "size": {}, "url": "{url}/index.json"}},
+                "downloads": {{"client": {{"sha1": "{}", "size": {}, "url": "{url}/client.jar"}}}},
+                "libraries": []}}"#,
+            sha1_hex(INDEX),
+            INDEX.len(),
+            sha1_hex(CLIENT),
+            CLIENT.len()
+        )
+    };
+    let url = serve_in_background(|url| {
+        vec![
+            ("/1.0.json".to_owned(), version_json(url)),
+            ("/index.json".to_owned(), INDEX.to_owned()),
+            ("/client.jar".to_owned(), CLIENT.to_owned()),
+        ]
+    });
+    let data_home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = fs::remove_dir_all(&data_home);
+    fs::create_dir_all(data_home.join("kiri/cache")).unwrap();
+    fs::write(
+        data_home.join("kiri/cache/version_manifest_v2.json"),
+        format!(
+            r#"{{"latest": {{"release": "1.0", "snapshot": "1.0"}}, "versions": [
+                {{"id": "1.0", "type": "release", "url": "{url}/1.0.json", "sha1": "{}",
+                  "releaseTime": "2024-01-01T00:00:00+00:00"}}]}}"#,
+            sha1_hex(&version_json(&url))
+        ),
+    )
+    .unwrap();
+    data_home
+}
+
+#[cfg(target_os = "linux")]
+pub fn kiri_in(data_home: &PathBuf, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kiri"))
+        .args(args)
+        .env("XDG_DATA_HOME", data_home)
+        .output()
+        .unwrap()
+}
+
+pub fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[cfg(target_os = "linux")]
+pub fn write_script(data_home: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = data_home.join(name);
+    fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(target_os = "linux")]
+pub fn create_instance_with_java(data_home: &PathBuf, java: &str, settings: &[&[&str]]) {
+    create_named_instance_with_java(data_home, "main", java, settings);
+}
+
+/// Each of `settings` is what follows `instance edit <name>`.
+#[cfg(target_os = "linux")]
+pub fn create_named_instance_with_java(
+    data_home: &PathBuf,
+    name: &str,
+    java: &str,
+    settings: &[&[&str]],
+) {
+    let java_setting = ["java", java];
+    let edits = [&java_setting[..]]
+        .into_iter()
+        .chain(settings.iter().copied());
+    let added = kiri_in(data_home, &["instance", "add", name, "1.0"]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    for setting in edits {
+        let args: Vec<&str> = ["instance", "edit", name]
+            .into_iter()
+            .chain(setting.iter().copied())
+            .collect();
+        let edited = kiri_in(data_home, &args);
+        assert!(edited.status.success(), "{}", stderr(&edited));
+    }
+}
+
+pub fn kiri_with_input(data_home: &PathBuf, input: &str) -> Output {
+    use std::{io::Write, process::Stdio};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kiri"))
+        .env("XDG_DATA_HOME", data_home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+pub fn add_offline_account(data_home: &std::path::Path, name: &str) {
+    use kiri_core::{
+        account::Account, account_registry::AccountRegistry, paths::Paths,
+        registry::PersistedRegistry,
+    };
+
+    let mut registry = AccountRegistry::load(&Paths::new(data_home.join("kiri"))).unwrap();
+    registry.add(Account::offline(name).unwrap()).unwrap();
+}
+
+pub fn add_microsoft_account(data_home: &std::path::Path, name: &str, access_token: &str) {
+    use kiri_core::{
+        account::{Account, Credentials, MicrosoftCredentials},
+        account_registry::AccountRegistry,
+        paths::Paths,
+        registry::PersistedRegistry,
+        time,
+    };
+
+    let mut registry = AccountRegistry::load(&Paths::new(data_home.join("kiri"))).unwrap();
+    registry
+        .add(Account {
+            name: name.to_owned(),
+            uuid: "0123456789abcdef0123456789abcdef".to_owned(),
+            credentials: Credentials::Microsoft(MicrosoftCredentials {
+                client_id: "client".to_owned(),
+                refresh_token: "refresh-token-value".to_owned(),
+                access_token: access_token.to_owned(),
+                access_token_expires_at: time::unix_seconds() + 3_600,
+            }),
+        })
+        .unwrap();
+}

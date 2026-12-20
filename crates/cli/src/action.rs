@@ -1,0 +1,110 @@
+use std::path::PathBuf;
+
+use kiri_command::HelpPage;
+use kiri_meta::manifest::VersionKind;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Versions(KindFilter),
+    Loaders {
+        kind: LoaderKindArg,
+        version: Option<String>,
+    },
+    Run {
+        version: Option<String>,
+    },
+    Launch {
+        instance: String,
+        dry_run: bool,
+    },
+    Instance(InstanceAction),
+    Account(AccountAction),
+    Login(LoginAction),
+    Theme(ThemeAction),
+    Help(HelpPage),
+    Clear,
+    Exit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryAction<Add> {
+    Add(Add),
+    Remove { name: String, yes: bool },
+    List,
+    Clear { yes: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstanceAction {
+    Registry(RegistryAction<InstanceAdd>),
+    Edit {
+        instance: String,
+        setting: Option<InstanceSetting>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceAdd {
+    pub name: String,
+    pub version: Option<String>,
+    pub loader: LoaderChoice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstanceSetting {
+    Version(String),
+    Loader(LoaderChoice),
+    Memory(Option<u32>),
+    Java(Option<PathBuf>),
+    JvmArgs(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoaderChoice {
+    Vanilla,
+    Fabric(Option<String>),
+    Forge(Option<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoaderKindArg {
+    Fabric,
+    Forge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountAction {
+    Registry(RegistryAction<()>),
+    Refresh(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginAction {
+    Show,
+    Offline,
+    Account(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThemeAction {
+    Show,
+    List,
+    Set(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindFilter {
+    Release,
+    Snapshot,
+    All,
+}
+
+impl KindFilter {
+    pub fn allows(self, kind: VersionKind) -> bool {
+        match self {
+            Self::Release => kind == VersionKind::Release,
+            Self::Snapshot => kind == VersionKind::Snapshot,
+            Self::All => true,
+        }
+    }
+}

@@ -1,0 +1,62 @@
+{
+  "latest": {
+    "release": "26.4.1",
+    "snapshot": "26.4.1"
+  },
+  "versions": [
+    {
+      "id": "26.4.1",
+      "type": "release",
+      "url": "https://piston-meta.mojang.com/v1/packages/2e78ccd27d8b41f8450ba452a9d47689ee544578/26.4.1.json",
+      "time": "2026-12-17T14:42:22+00:00",
+      "releaseTime": "2026-12-17T14:36:40+00:00",
+      "sha1": "2e78ccd27d8b41f8450ba452a9d47689ee544578",
+      "complianceLevel": 1
+    },
+    {
+      "id": "24w14a",
+      "type": "snapshot",
+      "url": "https://piston-meta.mojang.com/v1/packages/8f95ca9eaef83e75796dd3912066cd4586eb0773/24w14a.json",
+      "time": "2026-12-17T06:47:15+00:00",
+      "releaseTime": "2024-04-03T11:49:39+00:00",
+      "sha1": "8f95ca9eaef83e75796dd3912066cd4586eb0773",
+      "complianceLevel": 1
+    },
+    {
+      "id": "1.20.1",
+      "type": "release",
+      "url": "https://piston-meta.mojang.com/v1/packages/7d22ec1fc932b4fcd0606ad7d076e47c31bb98c9/1.20.1.json",
+      "time": "2026-12-17T07:02:26+00:00",
+      "releaseTime": "2023-06-12T13:25:51+00:00",
+      "sha1": "7d22ec1fc932b4fcd0606ad7d076e47c31bb98c9",
+      "complianceLevel": 1
+    },
+    {
+      "id": "1.7.10",
+      "type": "release",
+      "url": "https://piston-meta.mojang.com/v1/packages/ed5d8789ed29872ea2ef1c348302b0c55e3f3468/1.7.10.json",
+      "time": "2021-12-15T15:44:05+00:00",
+      "releaseTime": "2014-05-14T17:29:23+00:00",
+      "sha1": "ed5d8789ed29872ea2ef1c348302b0c55e3f3468",
+      "complianceLevel": 0
+    },
+    {
+      "id": "b1.7.3",
+      "type": "old_beta",
+      "url": "https://piston-meta.mojang.com/v1/packages/44f6969326bd45aa00dcd3c4ca3a7c05ebb24c04/b1.7.3.json",
+      "time": "2022-03-10T09:51:38+00:00",
+      "releaseTime": "2011-07-07T22:00:00+00:00",
+      "sha1": "44f6969326bd45aa00dcd3c4ca3a7c05ebb24c04",
+      "complianceLevel": 0
+    },
+    {
+      "id": "rd-132211",
+      "type": "old_alpha",
+      "url": "https://piston-meta.mojang.com/v1/packages/d090f5d3766a28425316473d9ab6c37234d48b02/rd-132211.json",
+      "time": "2022-03-10T09:51:38+00:00",
+      "releaseTime": "2009-05-13T20:11:00+00:00",
+      "sha1": "d090f5d3766a28425316473d9ab6c37234d48b02",
+      "complianceLevel": 0
+    }
+  ]
+}

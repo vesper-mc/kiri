@@ -1,0 +1,192 @@
+use std::io::{self, BufRead, IsTerminal, Write};
+
+use anyhow::Result;
+
+use crate::{
+    action::Action,
+    ansi::CLEAR_SCREEN,
+    candidates::Candidates,
+    commands::{self, Commands},
+    context::Context,
+    error_message,
+    execute::execute,
+    format,
+    history::{self, History},
+    line_reader::{LineReader, Outcome},
+    terminal::{self, RawGuard},
+    theme::{Color, Theme},
+};
+
+enum Flow {
+    Continue,
+    Exit,
+}
+
+/// Runs until `exit` or end of input. A failing command is reported and the shell goes on.
+pub async fn run(context: &Context) -> Result<()> {
+    let commands = commands::build();
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        run_interactive(context, &commands).await
+    } else {
+        run_piped(context, &commands).await
+    }
+}
+
+async fn run_piped(context: &Context, commands: &Commands) -> Result<()> {
+    let mut candidates = Candidates::load(context.paths().clone());
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let input = line.trim();
+        if input.is_empty() {
+            continue;
+        }
+
+        if let Flow::Exit = run_line(context, commands, &mut candidates, input, false).await {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+async fn run_interactive(context: &Context, commands: &Commands) -> Result<()> {
+    let initial = context.theme().current();
+    println!(
+        "{} {}",
+        initial
+            .prompt
+            .wrap(&format!("kiri {}", kiri_core::version())),
+        initial.muted.wrap(
+            "- `help` lists the commands, `clear` clears the screen, `exit` or Ctrl-D leaves"
+        ),
+    );
+    let history_file = context.paths().shell_history();
+    let mut history = history::load(&history_file);
+    let mut candidates = Candidates::load(context.paths().clone());
+    loop {
+        let theme = context.theme().current();
+        let Some(line) = read_line(commands, &candidates, &mut history, &theme)? else {
+            return Ok(());
+        };
+
+        let line = line.trim_end();
+        if history.add(line)
+            && let Err(error) = history::append(&history_file, line)
+        {
+            tracing::warn!("could not save the shell history: {error}");
+        }
+
+        let input = line.trim();
+        if input.is_empty() {
+            continue;
+        }
+
+        if let Flow::Exit = run_line(context, commands, &mut candidates, input, true).await {
+            return Ok(());
+        }
+    }
+}
+
+/// Raw mode lasts only while the line is edited, so commands run on a normal terminal.
+fn read_line(
+    commands: &Commands,
+    candidates: &Candidates,
+    history: &mut History,
+    theme: &Theme,
+) -> Result<Option<String>> {
+    let _raw = RawGuard::enter()?;
+    let mut reader = LineReader::new(commands, candidates, history, theme);
+    let mut stdout = io::stdout();
+    loop {
+        stdout.write_all(reader.paint(terminal::size()).as_bytes())?;
+        stdout.flush()?;
+        match reader.handle(terminal::read_input()?) {
+            Outcome::Pending => {}
+            Outcome::ClearScreen => {
+                stdout.write_all(CLEAR_SCREEN.as_bytes())?;
+                reader.forget_painted();
+            }
+            Outcome::Submitted(line) => {
+                settle(&mut reader, &mut stdout)?;
+                return Ok(Some(line));
+            }
+            Outcome::Interrupted => {
+                settle(&mut reader, &mut stdout)?;
+                reader.start_over();
+            }
+            Outcome::EndOfInput => {
+                settle(&mut reader, &mut stdout)?;
+                return Ok(None);
+            }
+        }
+    }
+}
+
+fn settle(reader: &mut LineReader, stdout: &mut io::Stdout) -> io::Result<()> {
+    stdout.write_all(reader.settle(terminal::size().0).as_bytes())?;
+    stdout.flush()
+}
+
+fn print_styled_stderr(color: Color, message: &str) {
+    if io::stderr().is_terminal() {
+        eprintln!("{}", color.wrap(message));
+    } else {
+        eprintln!("{message}");
+    }
+}
+
+async fn run_line(
+    context: &Context,
+    commands: &Commands,
+    candidates: &mut Candidates,
+    input: &str,
+    interactive: bool,
+) -> Flow {
+    match commands::parse(commands, candidates, input) {
+        Ok(Action::Exit) => return Flow::Exit,
+        Ok(Action::Clear) if interactive => print!("{CLEAR_SCREEN}"),
+        Ok(action) => {
+            run_action(context, action).await;
+            *candidates = Candidates::load(context.paths().clone());
+        }
+        Err(message) => {
+            eprintln!(
+                "{}",
+                format::error_line(
+                    &message,
+                    &context.theme().current(),
+                    io::stderr().is_terminal()
+                )
+            );
+        }
+    }
+
+    Flow::Continue
+}
+
+async fn run_action(context: &Context, action: Action) {
+    tokio::select! {
+        result = execute(context, action) => match result {
+            Ok(0) => {}
+            Ok(code) => {
+                print_styled_stderr(
+                    context.theme().current().warning,
+                    &format!("exited with code {code}"),
+                );
+            }
+            Err(error) => {
+                eprintln!(
+                    "{}",
+                    format::error_line(
+                        &error_message::describe(&error),
+                        &context.theme().current(),
+                        io::stderr().is_terminal()
+                    )
+                );
+            }
+        },
+        _ = tokio::signal::ctrl_c() => {
+            print_styled_stderr(context.theme().current().warning, "cancelled");
+        }
+    }
+}

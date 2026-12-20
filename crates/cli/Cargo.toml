@@ -1,0 +1,28 @@
+[package]
+name = "kiri-cli"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "kiri_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kiri"
+path = "src/main.rs"
+
+[dependencies]
+kiri-core.workspace = true
+kiri-meta.workspace = true
+kiri-command.workspace = true
+crossterm.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+sha1.workspace = true
+hex.workspace = true

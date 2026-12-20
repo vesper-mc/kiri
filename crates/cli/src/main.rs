@@ -1,0 +1,148 @@
+use std::{
+    env,
+    io::{self, IsTerminal},
+};
+
+use anyhow::{Result, anyhow};
+use kiri_cli::{
+    candidates::Candidates,
+    commands,
+    context::Context,
+    error_message,
+    execute::execute,
+    format,
+    global_flags::GlobalFlags,
+    log_format::{LogFormat, SinceStart},
+    shell,
+    theme::{self, SharedTheme, Style, Theme},
+};
+use kiri_command::quote_argv;
+use kiri_core::{config::Config, paths::Paths, time::StopWatch};
+use tracing_subscriber::EnvFilter;
+
+fn init_tracing(verbose: u8, theme: SharedTheme) {
+    let default = match verbose {
+        0 => "warn",
+        1 => "kiri=debug,kiri_cli=debug,kiri_core=debug,warn",
+        _ => "trace",
+    };
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(io::stderr)
+        .with_ansi(io::stderr().is_terminal())
+        .event_format(LogFormat::with_theme(SinceStart::now(), theme))
+        .init();
+}
+
+async fn run(
+    paths: Paths,
+    theme: SharedTheme,
+    config: Config,
+    arguments: &[String],
+    warnings: Vec<String>,
+    stopwatch: StopWatch,
+) -> Result<i32> {
+    for warning in warnings {
+        tracing::warn!("{warning}");
+    }
+
+    tracing::debug!("started in {:?}", stopwatch.elapsed());
+
+    let context = Context::with_theme(paths.clone(), theme).with_config(config);
+    if arguments.is_empty() {
+        shell::run(&context).await?;
+        return Ok(0);
+    }
+
+    let action = commands::parse(
+        &commands::build(),
+        &Candidates::load(paths),
+        &quote_argv(arguments),
+    )
+    .map_err(|message| anyhow!(message))?;
+    execute(&context, action).await
+}
+
+#[tokio::main]
+async fn main() {
+    let stopwatch = StopWatch::new();
+    let (flags, arguments) = GlobalFlags::extract(env::args().skip(1));
+    if flags.show_version {
+        let active = Paths::default_location()
+            .ok()
+            .map(|paths| theme::load_active(&paths).0)
+            .unwrap_or_default();
+        let style = Style::stdout(&active);
+        println!(
+            "{} {}",
+            style.prompt("kiri"),
+            style.accent(kiri_core::version())
+        );
+        return;
+    }
+
+    let base_paths = match Paths::default_location() {
+        Ok(paths) => paths,
+        Err(error) => {
+            eprintln!(
+                "{}",
+                format::error_line(
+                    &error.to_string(),
+                    &Theme::default(),
+                    io::stderr().is_terminal()
+                )
+            );
+            std::process::exit(1);
+        }
+    };
+    let mut warnings = Vec::new();
+    let config = match Config::load(&base_paths) {
+        Ok(config) => config,
+        Err(error) => {
+            warnings.push(format!("could not load config: {error}"));
+            Config::default()
+        }
+    };
+    let paths = config
+        .data_dir
+        .clone()
+        .map(Paths::new)
+        .unwrap_or(base_paths);
+    if let Err(error) = theme::ensure_example_theme(&paths) {
+        warnings.push(format!("could not generate example theme: {error}"));
+    }
+
+    let (active_theme, theme_warning) = theme::load_active(&paths);
+    if let Some(warning) = theme_warning {
+        warnings.push(warning);
+    }
+
+    let shared_theme = SharedTheme::new(active_theme);
+
+    init_tracing(flags.verbose, shared_theme.clone());
+    match run(
+        paths,
+        shared_theme.clone(),
+        config,
+        &arguments,
+        warnings,
+        stopwatch,
+    )
+    .await
+    {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!(
+                "{}",
+                format::error_line(
+                    &error_message::describe(&error),
+                    &shared_theme.current(),
+                    io::stderr().is_terminal()
+                )
+            );
+            std::process::exit(1);
+        }
+    }
+}

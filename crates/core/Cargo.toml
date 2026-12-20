@@ -1,0 +1,23 @@
+[package]
+name = "kiri-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kiri-meta.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+zip.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+ring.workspace = true
+md-5.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+directories.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "test-util"] }

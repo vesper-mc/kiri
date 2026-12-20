@@ -1,0 +1,59 @@
+mod common;
+
+use common::{manager, source};
+use kiri_command::{Command, CommandManager, Word};
+
+#[test]
+fn context_get_returns_the_parsed_value() {
+    assert_eq!(manager().execute(&source(), "add 20 22").unwrap(), "42");
+}
+
+#[test]
+#[should_panic(expected = "no argument `missing` of this type")]
+fn context_get_panics_for_an_unknown_argument() {
+    let manager: CommandManager<(), String> = CommandManager::new(vec![
+        Command::literal("run").executes(|ctx| Ok(ctx.get::<String>("missing").clone())),
+    ]);
+    let _ = manager.execute(&(), "run");
+}
+
+#[test]
+#[should_panic(expected = "no argument `value` of this type")]
+fn context_get_panics_for_a_wrong_type() {
+    let manager: CommandManager<(), String> = CommandManager::new(vec![
+        Command::literal("run").then(
+            Command::arg("value", Word::new())
+                .executes(|ctx| Ok(ctx.get::<u32>("value").to_string())),
+        ),
+    ]);
+    let _ = manager.execute(&(), "run x");
+}
+
+#[test]
+fn earlier_arguments_are_visible_to_later_suggestions() {
+    let manager: CommandManager<(), String> =
+        CommandManager::new(vec![Command::literal("run").then(
+            Command::arg("first", Word::new()).then(Command::arg(
+                "second",
+                Word::new().suggests(|ctx| {
+                    vec![kiri_command::Suggestion::new(format!(
+                        "{}!",
+                        ctx.get::<String>("first")
+                    ))]
+                }),
+            )),
+        )]);
+    let completion = manager.suggest(&(), "run hey ", 8);
+    assert_eq!(completion.items[0].text, "hey!");
+}
+
+#[test]
+fn examples_and_help_are_kept_on_the_node() {
+    let manager: CommandManager<(), String> = CommandManager::new(vec![
+        Command::literal("run")
+            .help("Runs")
+            .example("run now")
+            .executes(|_| Ok(String::new())),
+    ]);
+    assert!(manager.help(&(), "run").unwrap().contains("run now"));
+}
