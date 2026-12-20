@@ -1,0 +1,483 @@
+mod common;
+
+#[path = "command/account.rs"]
+mod account;
+#[path = "command/action.rs"]
+mod action;
+#[path = "command/candidates.rs"]
+mod candidates;
+#[path = "command/confirm.rs"]
+mod confirm;
+#[path = "command/install.rs"]
+mod install;
+#[path = "command/instance.rs"]
+mod instance;
+#[path = "command/listed.rs"]
+mod listed;
+#[path = "command/loader_tag.rs"]
+mod loader_tag;
+#[path = "command/login.rs"]
+mod login;
+#[path = "command/path_complete.rs"]
+mod path_complete;
+#[path = "command/registry.rs"]
+mod registry;
+#[path = "command/theme.rs"]
+mod theme;
+#[path = "command/version_row.rs"]
+mod version_row;
+
+use std::fs;
+
+use kiri_cli::{
+    command::action::{
+        AccountAction, Action, InstanceAction, InstanceAdd, InstanceSetting, KindFilter,
+        LoaderChoice, LoaderKindArg, LoginAction, RegistryAction, ThemeAction,
+    },
+    command::candidates::{AccountCandidate, Candidates},
+    command::{build, parse},
+};
+use kiri_core::{instance::Instance, paths::Paths};
+use kiri_meta::loader::Loader;
+
+fn candidates() -> Candidates {
+    let mut candidates = Candidates::empty(Paths::new("/nowhere"));
+    candidates.versions = ["1.20.1", "1.20", "1.19.4", "24w14a"]
+        .map(str::to_owned)
+        .to_vec();
+    candidates.instances = vec![
+        Instance {
+            name: "main".to_owned(),
+            version: "1.20.1".to_owned(),
+            loader: Some(Loader::fabric("0.16.9")),
+            ..Instance::default()
+        },
+        Instance {
+            name: "play".to_owned(),
+            version: "1.19.4".to_owned(),
+            ..Instance::default()
+        },
+    ];
+    candidates.accounts = vec![
+        AccountCandidate {
+            name: "Alex".to_owned(),
+            kind: "microsoft",
+        },
+        AccountCandidate {
+            name: "Steve".to_owned(),
+            kind: "offline",
+        },
+    ];
+    candidates
+}
+
+fn action(input: &str) -> Action {
+    parse(&build(), &candidates(), input).unwrap()
+}
+
+fn error(input: &str) -> String {
+    parse(&build(), &candidates(), input).unwrap_err()
+}
+
+fn suggested(input: &str) -> Vec<String> {
+    build()
+        .suggest(&candidates(), input, input.len())
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect()
+}
+
+fn expected(input: &str) -> Vec<String> {
+    build()
+        .suggest(&candidates(), input, input.len())
+        .expected
+        .into_iter()
+        .map(|expected| expected.label)
+        .collect()
+}
+
+fn adding(name: &str, version: Option<&str>, loader: LoaderChoice) -> Action {
+    Action::Instance(InstanceAction::Registry(RegistryAction::Add(InstanceAdd {
+        name: name.to_owned(),
+        version: version.map(str::to_owned),
+        loader,
+    })))
+}
+
+fn editing(setting: InstanceSetting) -> Action {
+    Action::Instance(InstanceAction::Edit {
+        instance: "main".to_owned(),
+        setting: Some(setting),
+    })
+}
+
+#[test]
+fn versions_default_to_releases_and_take_a_filter() {
+    assert_eq!(action("versions"), Action::Versions(KindFilter::Release));
+    assert_eq!(
+        action("versions snapshot"),
+        Action::Versions(KindFilter::Snapshot)
+    );
+    assert_eq!(action("versions all"), Action::Versions(KindFilter::All));
+}
+
+#[test]
+fn an_unknown_filter_is_reported_with_its_position() {
+    assert_eq!(
+        error("versions nightly"),
+        "Incorrect argument for command at position 9: versions <--[HERE]"
+    );
+}
+
+#[test]
+fn loaders_take_a_kind_and_an_optional_version() {
+    assert_eq!(
+        action("loaders fabric"),
+        Action::Loaders {
+            kind: LoaderKindArg::Fabric,
+            version: None
+        }
+    );
+    assert_eq!(
+        action("loaders forge 1.20.1"),
+        Action::Loaders {
+            kind: LoaderKindArg::Forge,
+            version: Some("1.20.1".to_owned())
+        }
+    );
+}
+
+#[test]
+fn run_takes_an_optional_version() {
+    assert_eq!(action("run"), Action::Run { version: None });
+    assert_eq!(
+        action("run 1.20.1"),
+        Action::Run {
+            version: Some("1.20.1".to_owned())
+        }
+    );
+}
+
+#[test]
+fn launch_takes_an_instance_and_dry_run() {
+    assert_eq!(
+        action("launch main"),
+        Action::Launch {
+            instance: "main".to_owned(),
+            dry_run: false
+        }
+    );
+    assert_eq!(
+        action("launch main dry-run"),
+        Action::Launch {
+            instance: "main".to_owned(),
+            dry_run: true
+        }
+    );
+    assert!(error("launch").contains("Incomplete command"));
+}
+
+#[test]
+fn instance_add_grows_from_a_name_to_a_loader_version() {
+    assert_eq!(
+        action("instance add main"),
+        adding("main", None, LoaderChoice::Vanilla)
+    );
+    assert_eq!(
+        action("instance add main 1.20.1"),
+        adding("main", Some("1.20.1"), LoaderChoice::Vanilla)
+    );
+    assert_eq!(
+        action("instance add main 1.20.1 fabric"),
+        adding("main", Some("1.20.1"), LoaderChoice::Fabric(None))
+    );
+    assert_eq!(
+        action("instance add main 1.20.1 forge 47.2.0"),
+        adding(
+            "main",
+            Some("1.20.1"),
+            LoaderChoice::Forge(Some("47.2.0".to_owned()))
+        )
+    );
+}
+
+#[test]
+fn instance_add_keeps_a_quoted_name_together() {
+    assert_eq!(
+        action("instance add \"my world\" 1.20.1"),
+        adding("my world", Some("1.20.1"), LoaderChoice::Vanilla)
+    );
+}
+
+#[test]
+fn instance_edit_without_a_setting_shows_them() {
+    assert_eq!(
+        action("instance edit main"),
+        Action::Instance(InstanceAction::Edit {
+            instance: "main".to_owned(),
+            setting: None
+        })
+    );
+}
+
+#[test]
+fn instance_edit_changes_version_and_loader() {
+    assert_eq!(
+        action("instance edit main version 1.19.4"),
+        editing(InstanceSetting::Version("1.19.4".to_owned()))
+    );
+    assert_eq!(
+        action("instance edit main loader vanilla"),
+        editing(InstanceSetting::Loader(LoaderChoice::Vanilla))
+    );
+    assert_eq!(
+        action("instance edit main loader fabric 0.16.9"),
+        editing(InstanceSetting::Loader(LoaderChoice::Fabric(Some(
+            "0.16.9".to_owned()
+        ))))
+    );
+}
+
+#[test]
+fn instance_edit_sets_or_clears_memory_java_and_jvm_arguments() {
+    assert_eq!(
+        action("instance edit main memory 2048"),
+        editing(InstanceSetting::Memory(Some(2048)))
+    );
+    assert_eq!(
+        action("instance edit main memory default"),
+        editing(InstanceSetting::Memory(None))
+    );
+    assert_eq!(
+        action("instance edit main java /opt/java"),
+        editing(InstanceSetting::Java(Some("/opt/java".into())))
+    );
+    assert_eq!(
+        action("instance edit main java default"),
+        editing(InstanceSetting::Java(None))
+    );
+    assert_eq!(
+        action("instance edit main jvm-args \"-Dfoo=bar baz\" -XX:+UseZGC"),
+        editing(InstanceSetting::JvmArgs(vec![
+            "-Dfoo=bar baz".to_owned(),
+            "-XX:+UseZGC".to_owned()
+        ]))
+    );
+    assert_eq!(
+        action("instance edit main jvm-args default"),
+        editing(InstanceSetting::JvmArgs(Vec::new()))
+    );
+}
+
+#[test]
+fn memory_must_be_a_number() {
+    assert!(error("instance edit main memory lots").contains("Expected a number, found 'lots'"));
+}
+
+#[test]
+fn a_bare_registry_command_lists() {
+    assert_eq!(
+        action("instance"),
+        Action::Instance(InstanceAction::Registry(RegistryAction::List))
+    );
+    assert_eq!(
+        action("account"),
+        Action::Account(AccountAction::Registry(RegistryAction::List))
+    );
+}
+
+#[test]
+fn removing_and_clearing_can_skip_the_confirmation() {
+    assert_eq!(
+        action("instance remove main --yes"),
+        Action::Instance(InstanceAction::Registry(RegistryAction::Remove {
+            name: "main".to_owned(),
+            yes: true
+        }))
+    );
+    assert_eq!(
+        action("instance clear"),
+        Action::Instance(InstanceAction::Registry(RegistryAction::Clear {
+            yes: false
+        }))
+    );
+    assert_eq!(
+        action("account clear --yes"),
+        Action::Account(AccountAction::Registry(RegistryAction::Clear { yes: true }))
+    );
+}
+
+#[test]
+fn account_add_takes_no_arguments() {
+    assert_eq!(
+        action("account add"),
+        Action::Account(AccountAction::Registry(RegistryAction::Add(())))
+    );
+    assert!(parse(&build(), &candidates(), "account add Steve").is_err());
+}
+
+#[test]
+fn account_refresh_takes_an_optional_account() {
+    assert_eq!(
+        action("account refresh"),
+        Action::Account(AccountAction::Refresh(None))
+    );
+    assert_eq!(
+        action("account refresh Alex"),
+        Action::Account(AccountAction::Refresh(Some("Alex".to_owned())))
+    );
+}
+
+#[test]
+fn login_shows_goes_offline_or_picks_an_account() {
+    assert_eq!(action("login"), Action::Login(LoginAction::Show));
+    assert_eq!(action("login offline"), Action::Login(LoginAction::Offline));
+    assert_eq!(
+        action("login steve"),
+        Action::Login(LoginAction::Account("steve".to_owned()))
+    );
+}
+
+#[test]
+fn the_shell_built_ins_parse() {
+    assert_eq!(action("clear"), Action::Clear);
+    assert_eq!(action("exit"), Action::Exit);
+}
+
+#[test]
+fn a_help_flag_prints_the_help_of_what_precedes_it() {
+    let Action::Help(overview) = action("--help") else {
+        panic!("expected help");
+    };
+    let Action::Help(add) = action("instance add --help") else {
+        panic!("expected help");
+    };
+
+    assert!(overview.to_string().contains("versions"));
+    assert!(add.to_string().contains("Create an instance"));
+}
+
+#[test]
+fn the_help_command_explains_a_command() {
+    let Action::Help(overview) = action("help") else {
+        panic!("expected help");
+    };
+    let Action::Help(launch) = action("help launch") else {
+        panic!("expected help");
+    };
+
+    assert!(overview.to_string().contains("instance"));
+    assert!(launch.to_string().contains("Launch an instance"));
+}
+
+#[test]
+fn an_unknown_command_is_reported() {
+    assert_eq!(error("bogus"), "Unknown command at position 0: <--[HERE]");
+}
+
+#[test]
+fn commands_are_suggested_with_the_shell_built_ins() {
+    let commands = suggested("");
+
+    for expected in [
+        "versions", "instance", "account", "login", "theme", "help", "clear", "exit",
+    ] {
+        assert!(
+            commands.iter().any(|command| command == expected),
+            "{expected}"
+        );
+    }
+}
+
+#[test]
+fn versions_are_suggested_in_the_order_of_the_candidates() {
+    assert_eq!(suggested("run 1."), ["1.20.1", "1.20", "1.19.4"]);
+}
+
+#[test]
+fn instances_and_accounts_are_suggested_with_a_description() {
+    let completion = build().suggest(&candidates(), "launch ", 7);
+    let described: Vec<_> = completion
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.description.as_deref()))
+        .collect();
+    let accounts = build().suggest(&candidates(), "login ", 6);
+
+    assert_eq!(
+        described,
+        [
+            ("main", Some("1.20.1 · fabric 0.16.9")),
+            ("play", Some("1.19.4 · vanilla"))
+        ]
+    );
+    assert!(
+        accounts.items.iter().any(|item| {
+            item.text == "Alex" && item.description.as_deref() == Some("microsoft")
+        })
+    );
+}
+
+#[test]
+fn free_text_arguments_are_hinted_instead_of_completed() {
+    assert_eq!(expected("instance add "), ["<name>"]);
+    assert_eq!(expected("instance edit main memory "), ["<mib>"]);
+    assert!(suggested("instance edit main java ").contains(&"Cargo.toml".to_owned()));
+}
+
+#[test]
+fn the_filter_flag_is_suggested_for_a_dash() {
+    assert!(suggested("instance remove main -").contains(&"--yes".to_owned()));
+}
+
+#[test]
+fn help_suggests_the_commands_it_can_explain() {
+    assert!(suggested("help inst").contains(&"instance".to_owned()));
+    assert!(suggested("help instance a").contains(&"add".to_owned()));
+}
+
+#[test]
+fn loader_versions_come_from_the_cache_of_the_instances_minecraft_version() {
+    let data_home =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-commands-loaders");
+    let _ = fs::remove_dir_all(&data_home);
+    fs::create_dir_all(data_home.join("cache")).unwrap();
+    fs::write(
+        data_home.join("cache/fabric_loaders_1.20.1.json"),
+        r#"[{"loader": {"version": "0.16.9", "stable": true}}, {"loader": {"version": "0.17.0-beta", "stable": false}}]"#,
+    )
+    .unwrap();
+    let mut candidates = candidates();
+    candidates.paths = Paths::new(&data_home);
+    let commands = build();
+
+    let edit = commands.suggest(&candidates, "instance edit main loader fabric ", 33);
+    let add = commands.suggest(&candidates, "instance add x 1.20.1 fabric ", 29);
+    let other = commands.suggest(&candidates, "instance edit play loader fabric ", 33);
+
+    let texts = |completion: &kiri_command::Completion| {
+        completion
+            .items
+            .iter()
+            .map(|item| (item.text.clone(), item.description.clone()))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        ("0.16.9".to_owned(), Some("stable".to_owned())),
+        ("0.17.0-beta".to_owned(), None),
+    ];
+    assert_eq!(texts(&edit), expected);
+    assert_eq!(texts(&add), expected);
+    assert!(other.items.is_empty());
+}
+
+#[test]
+fn theme_shows_lists_or_sets_a_theme() {
+    assert_eq!(action("theme"), Action::Theme(ThemeAction::Show));
+    assert_eq!(action("theme list"), Action::Theme(ThemeAction::List));
+    assert_eq!(
+        action("theme catppuccin-mocha"),
+        Action::Theme(ThemeAction::Set("catppuccin-mocha".to_owned()))
+    );
+}

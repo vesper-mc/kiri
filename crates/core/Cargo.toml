@@ -2,22 +2,31 @@
 name = "kiri-core"
 version.workspace = true
 edition.workspace = true
+description = "Core Minecraft installation and launch orchestration"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
+kiri-fs.workspace = true
+kiri-registry.workspace = true
 kiri-meta.workspace = true
+kiri-net.workspace = true
+kiri-auth.workspace = true
+kiri-loader.workspace = true
 tokio.workspace = true
-futures-util.workspace = true
 zip.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha1.workspace = true
-ring.workspace = true
-md-5.workspace = true
-hex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 directories.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "test-util"] }
+sha1.workspace = true
+hex.workspace = true

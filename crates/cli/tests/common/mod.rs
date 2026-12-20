@@ -51,7 +51,6 @@ pub fn kiri_with_fresh_manifest_cache(test: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// `build` receives the server's base url and returns `(path, body)` pairs; other paths get a 404.
 #[cfg(target_os = "linux")]
 pub fn serve_in_background(build: impl FnOnce(&str) -> Vec<(String, String)>) -> String {
     use std::{
@@ -160,7 +159,6 @@ pub fn create_instance_with_java(data_home: &PathBuf, java: &str, settings: &[&[
     create_named_instance_with_java(data_home, "main", java, settings);
 }
 
-/// Each of `settings` is what follows `instance edit <name>`.
 #[cfg(target_os = "linux")]
 pub fn create_named_instance_with_java(
     data_home: &PathBuf,
@@ -204,25 +202,25 @@ pub fn kiri_with_input(data_home: &PathBuf, input: &str) -> Output {
 }
 
 pub fn add_offline_account(data_home: &std::path::Path, name: &str) {
-    use kiri_core::{
-        account::Account, account_registry::AccountRegistry, paths::Paths,
-        registry::PersistedRegistry,
-    };
+    use kiri_auth::{account::Account, registry::AccountRegistry};
+    use kiri_core::paths::Paths;
+    use kiri_registry::PersistedRegistry;
 
-    let mut registry = AccountRegistry::load(&Paths::new(data_home.join("kiri"))).unwrap();
+    let mut registry =
+        AccountRegistry::load(Paths::new(data_home.join("kiri")).accounts_file()).unwrap();
     registry.add(Account::offline(name).unwrap()).unwrap();
 }
 
 pub fn add_microsoft_account(data_home: &std::path::Path, name: &str, access_token: &str) {
-    use kiri_core::{
+    use kiri_auth::{
         account::{Account, Credentials, MicrosoftCredentials},
-        account_registry::AccountRegistry,
-        paths::Paths,
-        registry::PersistedRegistry,
-        time,
+        registry::AccountRegistry,
     };
+    use kiri_core::{paths::Paths, time};
+    use kiri_registry::PersistedRegistry;
 
-    let mut registry = AccountRegistry::load(&Paths::new(data_home.join("kiri"))).unwrap();
+    let mut registry =
+        AccountRegistry::load(Paths::new(data_home.join("kiri")).accounts_file()).unwrap();
     registry
         .add(Account {
             name: name.to_owned(),

@@ -1,10 +1,7 @@
 use std::cell::OnceCell;
 
-use kiri_core::{
-    config::Config,
-    http::{self, Client},
-    paths::Paths,
-};
+use kiri_core::{config::Config, paths::Paths};
+use kiri_net::http::{self, Client};
 
 use crate::theme::SharedTheme;
 
@@ -45,7 +42,6 @@ impl Context {
         &self.config
     }
 
-    /// Built on first use and then shared, so commands that never go online do not pay for it.
     pub fn client(&self) -> kiri_core::Result<&Client> {
         if let Some(client) = self.client.get() {
             return Ok(client);

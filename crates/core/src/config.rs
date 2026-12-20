@@ -1,9 +1,9 @@
 use std::{fs, io, path::PathBuf};
 
+use kiri_auth::account::{DEFAULT_PLAYER_NAME, is_valid_player_name};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    account::{DEFAULT_PLAYER_NAME, is_valid_player_name},
     error::{Error, Result},
     paths::Paths,
 };
@@ -31,9 +31,10 @@ impl Config {
         if let Some(name) = &config.default_username
             && !is_valid_player_name(name)
         {
-            return Err(Error::InvalidAccountName {
+            return Err(kiri_auth::Error::InvalidAccountName {
                 name: name.to_owned(),
-            });
+            }
+            .into());
         }
 
         Ok(config)

@@ -604,15 +604,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiri-auth"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "kiri-fs",
+ "kiri-registry",
+ "md-5",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kiri-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm",
  "hex",
+ "kiri-auth",
  "kiri-command",
  "kiri-core",
+ "kiri-fs",
+ "kiri-loader",
  "kiri-meta",
+ "kiri-net",
+ "kiri-registry",
  "serde",
  "serde_json",
  "sha1",
@@ -630,13 +652,36 @@ name = "kiri-core"
 version = "0.1.0"
 dependencies = [
  "directories",
- "futures-util",
  "hex",
+ "kiri-auth",
+ "kiri-fs",
+ "kiri-loader",
  "kiri-meta",
- "md-5",
+ "kiri-net",
+ "kiri-registry",
  "reqwest",
- "ring",
  "serde",
+ "serde_json",
+ "sha1",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zip",
+]
+
+[[package]]
+name = "kiri-fs"
+version = "0.1.0"
+
+[[package]]
+name = "kiri-loader"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "kiri-fs",
+ "kiri-meta",
+ "kiri-net",
+ "reqwest",
  "serde_json",
  "sha1",
  "thiserror",
@@ -649,9 +694,30 @@ dependencies = [
 name = "kiri-meta"
 version = "0.1.0"
 dependencies = [
+ "kiri-fs",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "kiri-net"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hex",
+ "kiri-fs",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "kiri-registry"
+version = "0.1.0"
 
 [[package]]
 name = "lazy_static"

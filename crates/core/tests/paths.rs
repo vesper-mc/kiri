@@ -1,10 +1,7 @@
 use std::path::PathBuf;
 
-use kiri_core::{
-    Error,
-    loader::LoaderKind,
-    paths::{self, Paths},
-};
+use kiri_core::{Error, paths::Paths};
+use kiri_meta::loader::LoaderKind;
 
 #[test]
 fn layout() {
@@ -124,7 +121,7 @@ fn theme_paths_live_in_the_data_directory() {
 }
 
 #[test]
-fn loader_and_forge_paths_live_under_loaders() {
+fn loader_and_forge_paths_delegate_to_loader_paths() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(paths.root(), PathBuf::from("/data/kiri"));
     assert_eq!(
@@ -154,25 +151,10 @@ fn loader_and_forge_paths_live_under_loaders() {
 }
 
 #[test]
-fn safe_join_and_safe_paths_reject_escapes() {
+fn safe_library_rejects_escapes() {
     let paths = Paths::new("/data/kiri");
-    for bad in ["", "../x", "a/../b", "/abs", "a\\b"] {
-        assert!(matches!(
-            paths::safe_join(paths.root(), bad),
-            Err(Error::UnsafePath { .. })
-        ));
-    }
-
     assert!(matches!(
         paths.safe_library("../escape.jar"),
-        Err(Error::UnsafePath { .. })
-    ));
-    assert!(matches!(
-        paths.loader_profile(LoaderKind::Fabric, "../1.20.1", "0.16.9"),
-        Err(Error::UnsafePath { .. })
-    ));
-    assert!(matches!(
-        paths.loader_profile(LoaderKind::Forge, "1.20.1", ".hidden"),
-        Err(Error::UnsafePath { .. })
+        Err(Error::UnsafePath(_))
     ));
 }

@@ -1,41 +1,11 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
+use kiri_fs::FileManager;
+use kiri_loader::LoaderPaths;
+use kiri_meta::loader::LoaderKind;
 
-use crate::{
-    error::{Error, Result},
-    file::FileManager,
-    loader::LoaderKind,
-};
-
-pub fn safe_join(root: &Path, relative: &str) -> Result<PathBuf> {
-    let safe = !relative.is_empty()
-        && !relative.contains('\\')
-        && Path::new(relative)
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)));
-    if safe {
-        Ok(root.join(relative))
-    } else {
-        Err(Error::UnsafePath {
-            path: relative.to_owned(),
-        })
-    }
-}
-
-pub fn safe_segment(segment: &str) -> Result<&str> {
-    let safe = !segment.is_empty()
-        && !segment.starts_with('.')
-        && !segment.contains(['/', '\\', '\0'])
-        && !segment.contains("..");
-    if safe {
-        Ok(segment)
-    } else {
-        Err(Error::UnsafePath {
-            path: segment.to_owned(),
-        })
-    }
-}
+use crate::error::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -56,6 +26,10 @@ impl Paths {
 
     pub fn root(&self) -> &Path {
         self.root.root()
+    }
+
+    pub fn loader(&self) -> LoaderPaths {
+        LoaderPaths::new(self.root())
     }
 
     pub fn versions(&self) -> PathBuf {
@@ -83,7 +57,7 @@ impl Paths {
     }
 
     pub fn safe_library(&self, maven_path: &str) -> Result<PathBuf> {
-        safe_join(&self.libraries(), maven_path)
+        Ok(kiri_fs::safe_join(&self.libraries(), maven_path)?)
     }
 
     pub fn loader_profile(
@@ -92,42 +66,25 @@ impl Paths {
         game_version: &str,
         loader_version: &str,
     ) -> Result<PathBuf> {
-        let game = safe_segment(game_version)?;
-        let loader = safe_segment(loader_version)?;
-        Ok(match kind {
-            LoaderKind::Fabric => {
-                self.root
-                    .get(["loaders", "fabric", game, &format!("{loader}.json")])
-            }
-            LoaderKind::Forge => self
-                .root
-                .get(["loaders", "forge", game, loader, "version.json"]),
-        })
+        Ok(self
+            .loader()
+            .loader_profile(kind, game_version, loader_version)?)
     }
 
     pub fn forge_dir(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
-        Ok(self.root.get([
-            "loaders",
-            "forge",
-            safe_segment(game_version)?,
-            safe_segment(forge_version)?,
-        ]))
+        Ok(self.loader().forge_dir(game_version, forge_version)?)
     }
 
     pub fn forge_installer(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
-        Ok(self
-            .forge_dir(game_version, forge_version)?
-            .join("installer.jar"))
+        Ok(self.loader().forge_installer(game_version, forge_version)?)
     }
 
     pub fn forge_data_dir(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
-        Ok(self.forge_dir(game_version, forge_version)?.join("data"))
+        Ok(self.loader().forge_data_dir(game_version, forge_version)?)
     }
 
     pub fn forge_marker(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
-        Ok(self
-            .forge_dir(game_version, forge_version)?
-            .join(".installed"))
+        Ok(self.loader().forge_marker(game_version, forge_version)?)
     }
 
     pub fn asset_index(&self, id: &str) -> PathBuf {

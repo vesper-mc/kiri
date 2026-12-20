@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use kiri_core::event::Event;
+use kiri_net::event::Event;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -47,7 +47,6 @@ impl Server {
         Self::sequence(&[(status, body)]).await
     }
 
-    /// The nth request gets the nth response; the last one repeats.
     pub async fn sequence(responses: &[(u16, &'static str)]) -> Self {
         let last = *responses.last().unwrap();
         let mut queue = Vec::from(responses).into_iter();
@@ -58,7 +57,6 @@ impl Server {
         .await
     }
 
-    /// `build` receives the server's base url and returns `(path, body)` pairs; other paths get a 404.
     pub async fn routes(build: impl FnOnce(&str) -> Vec<(String, Vec<u8>)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

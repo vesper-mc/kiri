@@ -1,6 +1,11 @@
+#[path = "theme/paint.rs"]
+mod paint;
+#[path = "theme/palettes.rs"]
+mod palettes;
+
 use std::{fs, path::PathBuf};
 
-use kiri_cli::theme::{self, Color, EXAMPLE_FILE_NAME, Theme, ThemeSource};
+use kiri_cli::theme::{self, Color, EXAMPLE_FILE_NAME, Theme, ThemeError, ThemeSource};
 use kiri_core::paths::Paths;
 
 fn fresh_dir(name: &str) -> PathBuf {
@@ -208,4 +213,13 @@ fn save_and_load_active_round_trip_and_fallback_gracefully() {
     let (fallback, warning) = theme::load_active(&paths);
     assert_eq!(fallback, Theme::default());
     assert!(warning.is_some());
+}
+
+#[test]
+fn load_reports_not_found_for_unknown_theme() {
+    let paths = Paths::new(fresh_dir("theme-load-not-found"));
+
+    let error = theme::load(&paths, "nonexistent").unwrap_err();
+
+    assert_eq!(error, ThemeError::NotFound("nonexistent".to_owned()));
 }

@@ -2,3 +2,10 @@
 name = "kiri-command"
 version.workspace = true
 edition.workspace = true
+description = "Lightweight command parser and completion engine"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

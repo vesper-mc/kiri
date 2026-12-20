@@ -1,7 +1,11 @@
 pub mod assets;
 pub mod fabric;
 pub mod forge;
+pub mod libraries;
+pub mod loader;
 pub mod manifest;
+pub mod maven;
 pub mod profile;
+pub mod rules;
 pub mod runtime;
 pub mod version;

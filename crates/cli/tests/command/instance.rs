@@ -1,0 +1,261 @@
+use crate::common::*;
+use kiri_cli::{
+    command::action::{InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice},
+    command::instance::{add, execute, settings, settings_styled},
+    context::Context,
+    theme::palettes,
+};
+use kiri_core::{paths::Paths, registry::instance::InstanceRegistry};
+use kiri_registry::PersistedRegistry;
+
+fn arguments(name: &str, version: Option<&str>) -> InstanceAdd {
+    InstanceAdd {
+        name: name.to_owned(),
+        version: version.map(str::to_owned),
+        loader: LoaderChoice::Vanilla,
+    }
+}
+
+fn setup(test: &str) -> (Context, Paths) {
+    let data_home = data_home_with_installable_version(test);
+    let paths = Paths::new(data_home.join("kiri"));
+    (Context::new(paths.clone()), paths)
+}
+
+#[tokio::test]
+async fn adding_installs_the_version_and_registers_the_instance() {
+    let (context, paths) = setup("cli-instance-command-add");
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+
+    add(&context, &mut registry, arguments("main", Some("1.0")))
+        .await
+        .unwrap();
+
+    let instance = registry.entries().get("main").unwrap();
+    assert_eq!(instance.version, "1.0");
+    assert!(paths.version_jar("1.0").is_file());
+}
+
+#[tokio::test]
+async fn an_unknown_version_leaves_no_instance_behind() {
+    let (context, paths) = setup("cli-instance-command-unknown-version");
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+
+    let error = add(&context, &mut registry, arguments("main", Some("9.9")))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().starts_with("version not found: 9.9"));
+    assert!(registry.entries().iter().next().is_none());
+    assert!(!paths.instances().exists());
+}
+
+#[tokio::test]
+async fn no_version_lists_the_latest_ones() {
+    let (context, paths) = setup("cli-instance-command-no-version");
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+
+    let error = add(&context, &mut registry, arguments("main", None))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().starts_with("no version given"));
+}
+
+fn edit(name: &str, setting: InstanceSetting) -> InstanceAction {
+    InstanceAction::Edit {
+        instance: name.to_owned(),
+        setting: Some(setting),
+    }
+}
+
+async fn setup_with_instance(test: &str) -> (Context, Paths) {
+    let (context, paths) = setup(test);
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+    add(&context, &mut registry, arguments("main", Some("1.0")))
+        .await
+        .unwrap();
+    (context, paths)
+}
+
+fn stored(paths: &Paths) -> kiri_core::instance::Instance {
+    InstanceRegistry::load(paths)
+        .unwrap()
+        .entries()
+        .get("main")
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn edit_replaces_memory_java_and_jvm_arguments() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-settings").await;
+
+    for setting in [
+        InstanceSetting::Memory(Some(4096)),
+        InstanceSetting::Java(Some("/opt/java".into())),
+        InstanceSetting::JvmArgs(vec!["-Da".to_owned(), "-Db".to_owned()]),
+    ] {
+        execute(&context, edit("main", setting)).await.unwrap();
+    }
+
+    let instance = stored(&paths);
+    assert_eq!(instance.max_memory_mib, Some(4096));
+    assert_eq!(instance.java_path, Some("/opt/java".into()));
+    assert_eq!(instance.jvm_args, ["-Da", "-Db"]);
+}
+
+#[tokio::test]
+async fn edit_to_the_defaults_clears_memory_java_and_jvm_arguments() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-defaults").await;
+    for setting in [
+        InstanceSetting::Memory(Some(4096)),
+        InstanceSetting::Java(Some("/opt/java".into())),
+        InstanceSetting::JvmArgs(vec!["-Da".to_owned()]),
+    ] {
+        execute(&context, edit("main", setting)).await.unwrap();
+    }
+
+    for setting in [
+        InstanceSetting::Memory(None),
+        InstanceSetting::Java(None),
+        InstanceSetting::JvmArgs(Vec::new()),
+    ] {
+        execute(&context, edit("main", setting)).await.unwrap();
+    }
+
+    let instance = stored(&paths);
+    assert_eq!(instance.max_memory_mib, None);
+    assert_eq!(instance.java_path, None);
+    assert!(instance.jvm_args.is_empty());
+}
+
+#[tokio::test]
+async fn edit_keeps_the_worlds() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-worlds").await;
+    let world = paths.instance_game_dir("main").join("saves").join("w.dat");
+    std::fs::create_dir_all(world.parent().unwrap()).unwrap();
+    std::fs::write(&world, "data").unwrap();
+
+    execute(&context, edit("main", InstanceSetting::Memory(Some(512))))
+        .await
+        .unwrap();
+
+    assert_eq!(std::fs::read_to_string(world).unwrap(), "data");
+}
+
+#[tokio::test]
+async fn edit_of_an_unknown_instance_suggests_similar_ones() {
+    let (context, _) = setup_with_instance("cli-instance-command-edit-unknown").await;
+
+    let error = execute(&context, edit("mai", InstanceSetting::Memory(Some(1))))
+        .await
+        .unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("similar instances:\n  main  1.0  vanilla")
+    );
+}
+
+#[tokio::test]
+async fn edit_to_vanilla_clears_existing_loader_offline_and_keeps_worlds() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-vanilla").await;
+    let world = paths.instance_game_dir("main").join("saves").join("w.dat");
+    std::fs::create_dir_all(world.parent().unwrap()).unwrap();
+    std::fs::write(&world, "world-data").unwrap();
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+    registry
+        .update("main", |instance| {
+            instance.loader = Some(kiri_meta::loader::Loader::fabric("0.16.9"));
+        })
+        .unwrap();
+
+    execute(
+        &context,
+        edit("main", InstanceSetting::Loader(LoaderChoice::Vanilla)),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(stored(&paths).loader, None);
+    assert_eq!(std::fs::read_to_string(world).unwrap(), "world-data");
+}
+
+#[tokio::test]
+async fn editing_without_a_setting_changes_nothing() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-show").await;
+    let before = stored(&paths);
+
+    execute(
+        &context,
+        InstanceAction::Edit {
+            instance: "main".to_owned(),
+            setting: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(stored(&paths), before);
+}
+
+#[test]
+fn settings_show_defaults_for_what_is_unset() {
+    let instance = kiri_core::instance::Instance {
+        name: "main".to_owned(),
+        version: "1.20.1".to_owned(),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        settings(&instance),
+        "name      main\nversion   1.20.1\nloader    vanilla\nmemory    default\njava      default\njvm-args  default"
+    );
+}
+
+#[test]
+fn settings_show_what_is_set_with_arguments_quoted() {
+    let instance = kiri_core::instance::Instance {
+        name: "main".to_owned(),
+        version: "1.20.1".to_owned(),
+        loader: Some(kiri_meta::loader::Loader::fabric("0.16.9")),
+        max_memory_mib: Some(2048),
+        java_path: Some("/opt/java".into()),
+        jvm_args: vec!["-Dgreeting=hello world".to_owned(), "-Xss1m".to_owned()],
+    };
+
+    assert_eq!(
+        settings(&instance),
+        "name      main\nversion   1.20.1\nloader    fabric 0.16.9\nmemory    2048 MiB\njava      /opt/java\njvm-args  '-Dgreeting=hello world' -Xss1m"
+    );
+}
+
+#[test]
+fn settings_styled_colors_keys_values_and_defaults() {
+    let mocha = palettes::find("catppuccin-mocha").unwrap();
+    let instance = kiri_core::instance::Instance {
+        name: "main".to_owned(),
+        version: "1.20.1".to_owned(),
+        loader: Some(kiri_meta::loader::Loader::fabric("0.16.9")),
+        ..Default::default()
+    };
+
+    let styled = settings_styled(&instance, &mocha, true);
+
+    assert_eq!(
+        settings_styled(&instance, &mocha, false),
+        settings(&instance)
+    );
+    assert!(
+        styled.contains(&mocha.prompt.wrap("name      ")),
+        "{styled:?}"
+    );
+    assert!(styled.contains(&mocha.accent.wrap("main")), "{styled:?}");
+    assert!(
+        styled.contains(&mocha.service.wrap("fabric 0.16.9")),
+        "{styled:?}"
+    );
+    assert!(styled.contains(&mocha.muted.wrap("default")), "{styled:?}");
+}

@@ -1,21 +1,21 @@
+pub mod java;
+pub mod profile;
+pub mod template;
+
 use std::{
     iter,
     path::{Path, PathBuf},
 };
 
+use kiri_auth::account::Session;
 use kiri_meta::{
     assets::AssetIndex,
+    libraries,
+    rules::{self, Environment},
     version::{Argument, Version},
 };
 
-use crate::{
-    account::Session,
-    instance::Instance,
-    libraries,
-    paths::Paths,
-    rules::{self, Environment},
-    template,
-};
+use crate::{instance::Instance, paths::Paths};
 
 const LAUNCHER_NAME: &str = "kiri";
 const CLASSPATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
@@ -85,7 +85,7 @@ impl Launch<'_> {
     }
 
     fn classpath(&self) -> String {
-        libraries::classpath(self.version, self.environment, self.paths)
+        libraries::classpath(self.version, self.environment, &self.paths.libraries())
             .into_iter()
             .chain(iter::once(self.paths.version_jar(&self.version.id)))
             .map(|jar| text(&jar))

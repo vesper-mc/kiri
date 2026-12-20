@@ -1,20 +1,19 @@
+pub mod assets;
+pub mod natives;
+pub mod runtime;
+pub mod versions;
+
 use std::path::PathBuf;
 
 use kiri_meta::{
-    assets::AssetIndex,
-    manifest::VersionEntry,
-    version::{Library, Version},
+    assets::AssetIndex, libraries, manifest::VersionEntry, rules::Environment, version::Version,
+};
+use kiri_net::{
+    download::{Download, download_all, read_or_download},
+    event::EventSender,
 };
 
-use crate::{
-    assets,
-    download::{Download, download_all, read_or_download},
-    error::Result,
-    event::EventSender,
-    libraries, natives,
-    paths::Paths,
-    rules::Environment,
-};
+use crate::{error::Result, paths::Paths};
 
 const RESOURCES_URL: &str = "https://resources.download.minecraft.net";
 
@@ -49,7 +48,6 @@ impl<'a> Installer<'a> {
         }
     }
 
-    /// Idempotent: files that are already present and valid are not downloaded again.
     pub async fn install(&self, entry: &VersionEntry) -> Result<Version> {
         let version: Version = serde_json::from_slice(
             &read_or_download(
@@ -107,11 +105,20 @@ impl<'a> Installer<'a> {
             sha1: Some(&client.sha1),
             size: Some(client.size),
         }];
-        downloads.extend(libraries::resolve_downloads(
-            &version.libraries,
-            &self.environment,
-            self.paths,
-        )?);
+        downloads.extend(
+            libraries::resolve_downloads(
+                &version.libraries,
+                &self.environment,
+                &self.paths.libraries(),
+            )?
+            .into_iter()
+            .map(|download| Download {
+                url: download.url,
+                path: download.path,
+                sha1: download.sha1,
+                size: download.size,
+            }),
+        );
         Ok(downloads)
     }
 
@@ -143,17 +150,4 @@ impl<'a> Installer<'a> {
         })
         .await?
     }
-}
-
-pub async fn install_libraries(
-    client: &reqwest::Client,
-    paths: &Paths,
-    events: &EventSender,
-    environment: &Environment,
-    libraries: &[Library],
-) -> Result<()> {
-    let mut downloads = libraries::resolve_downloads(libraries, environment, paths)?;
-    downloads.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-    downloads.dedup_by(|left, right| left.path == right.path);
-    download_all(client, &downloads, events).await
 }

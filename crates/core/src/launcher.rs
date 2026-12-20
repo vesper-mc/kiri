@@ -1,25 +1,25 @@
 use std::{env, ffi::OsString, fs, path::PathBuf};
 
-use kiri_meta::{assets::AssetIndex, version::Version};
-
-use crate::{
-    account::Session,
-    assets,
-    error::{Error, Result},
-    event::EventSender,
+use kiri_auth::account::Session;
+use kiri_loader::{
     fabric::FabricInstaller,
     forge::{self, ForgeInstaller},
-    install::Installer,
-    instance::Instance,
-    java,
-    launch::{Launch, LaunchCommand},
+};
+use kiri_meta::{
+    assets::AssetIndex,
     loader::{Loader, LoaderKind},
-    paths::Paths,
-    profile,
     rules::Environment,
-    runtime::RuntimeInstaller,
+    version::Version,
+};
+use kiri_net::event::EventSender;
+
+use crate::{
+    error::{Error, Result},
+    install::{Installer, assets, runtime::RuntimeInstaller, versions},
+    instance::Instance,
+    launch::{Launch, LaunchCommand, java, profile},
+    paths::Paths,
     time::{StopWatch, truncate_to_millis},
-    versions,
 };
 
 const LEGACY_RUNTIME_COMPONENT: &str = "jre-legacy";
@@ -79,8 +79,6 @@ impl<'a> Launcher<'a> {
         }
     }
 
-    /// Installs everything the instance needs that is missing, then returns the command that starts it.
-    /// Without a Java path on the instance, the Mojang runtime is used, or the system Java where Mojang has none.
     pub async fn prepare(&self, instance: &Instance, session: &Session) -> Result<LaunchCommand> {
         let mut stage = StopWatch::new();
         tracing::debug!(
@@ -99,13 +97,14 @@ impl<'a> Launcher<'a> {
         let mut java_executable = self.java_executable(instance, &base).await?;
         tracing::debug!(elapsed = ?truncate_to_millis(stage.elapsed()), "using Java at {}", java_executable.display());
         stage.reset();
+        let loader_paths = self.paths.loader();
         let version = match &instance.loader {
             None => base.clone(),
             Some(Loader {
                 kind: LoaderKind::Fabric,
                 version: loader_version,
             }) => {
-                let mut installer = FabricInstaller::new(self.client, self.paths, self.events);
+                let mut installer = FabricInstaller::new(self.client, &loader_paths, self.events);
                 if let Some(meta_url) = self.fabric_meta_url {
                     installer = installer.with_meta_url(meta_url);
                 }
@@ -117,7 +116,7 @@ impl<'a> Launcher<'a> {
                 kind: LoaderKind::Forge,
                 version: loader_version,
             }) => {
-                let mut installer = ForgeInstaller::new(self.client, self.paths, self.events);
+                let mut installer = ForgeInstaller::new(self.client, &loader_paths, self.events);
                 if let Some(endpoints) = self.forge_endpoints.clone() {
                     installer = installer.with_endpoints(endpoints);
                 }

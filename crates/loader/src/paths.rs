@@ -1,0 +1,83 @@
+use std::path::{Path, PathBuf};
+
+use kiri_fs::{FileManager, safe_join, safe_segment};
+use kiri_meta::loader::LoaderKind;
+
+use crate::error::Result;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoaderPaths {
+    root: FileManager,
+}
+
+impl LoaderPaths {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: FileManager::new(root),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        self.root.root()
+    }
+
+    pub fn cache(&self) -> PathBuf {
+        self.root.get(["cache"])
+    }
+
+    pub fn libraries(&self) -> PathBuf {
+        self.root.get(["libraries"])
+    }
+
+    pub fn safe_library(&self, maven_path: &str) -> Result<PathBuf> {
+        Ok(safe_join(&self.libraries(), maven_path)?)
+    }
+
+    pub fn version_jar(&self, id: &str) -> PathBuf {
+        self.root.get(["versions", id, &format!("{id}.jar")])
+    }
+
+    pub fn loader_profile(
+        &self,
+        kind: LoaderKind,
+        game_version: &str,
+        loader_version: &str,
+    ) -> Result<PathBuf> {
+        let game = safe_segment(game_version)?;
+        let loader = safe_segment(loader_version)?;
+        Ok(match kind {
+            LoaderKind::Fabric => {
+                self.root
+                    .get(["loaders", "fabric", game, &format!("{loader}.json")])
+            }
+            LoaderKind::Forge => self
+                .root
+                .get(["loaders", "forge", game, loader, "version.json"]),
+        })
+    }
+
+    pub fn forge_dir(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
+        Ok(self.root.get([
+            "loaders",
+            "forge",
+            safe_segment(game_version)?,
+            safe_segment(forge_version)?,
+        ]))
+    }
+
+    pub fn forge_installer(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
+        Ok(self
+            .forge_dir(game_version, forge_version)?
+            .join("installer.jar"))
+    }
+
+    pub fn forge_data_dir(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
+        Ok(self.forge_dir(game_version, forge_version)?.join("data"))
+    }
+
+    pub fn forge_marker(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
+        Ok(self
+            .forge_dir(game_version, forge_version)?
+            .join(".installed"))
+    }
+}

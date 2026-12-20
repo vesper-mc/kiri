@@ -1,20 +1,29 @@
+pub mod cells;
+pub mod editor;
+pub mod history;
+pub mod line_reader;
+pub mod menu;
+pub mod popup;
+pub mod suggestion;
+pub mod terminal;
+
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use anyhow::Result;
 
 use crate::{
-    action::Action,
-    ansi::CLEAR_SCREEN,
-    candidates::Candidates,
-    commands::{self, Commands},
+    command::action::Action,
+    command::candidates::Candidates,
+    command::execute::execute,
+    command::{self, Commands},
     context::Context,
-    error_message,
-    execute::execute,
-    format,
-    history::{self, History},
-    line_reader::{LineReader, Outcome},
-    terminal::{self, RawGuard},
+    shell::history::History,
+    shell::line_reader::{LineReader, Outcome},
+    shell::terminal::RawGuard,
+    theme::ansi::CLEAR_SCREEN,
     theme::{Color, Theme},
+    ui::error_message,
+    ui::format,
 };
 
 enum Flow {
@@ -22,9 +31,8 @@ enum Flow {
     Exit,
 }
 
-/// Runs until `exit` or end of input. A failing command is reported and the shell goes on.
 pub async fn run(context: &Context) -> Result<()> {
-    let commands = commands::build();
+    let commands = command::build();
     if io::stdin().is_terminal() && io::stdout().is_terminal() {
         run_interactive(context, &commands).await
     } else {
@@ -87,7 +95,6 @@ async fn run_interactive(context: &Context, commands: &Commands) -> Result<()> {
     }
 }
 
-/// Raw mode lasts only while the line is edited, so commands run on a normal terminal.
 fn read_line(
     commands: &Commands,
     candidates: &Candidates,
@@ -142,7 +149,7 @@ async fn run_line(
     input: &str,
     interactive: bool,
 ) -> Flow {
-    match commands::parse(commands, candidates, input) {
+    match command::parse(commands, candidates, input) {
         Ok(Action::Exit) => return Flow::Exit,
         Ok(Action::Clear) if interactive => print!("{CLEAR_SCREEN}"),
         Ok(action) => {

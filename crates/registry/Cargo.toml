@@ -1,0 +1,11 @@
+[package]
+name = "kiri-registry"
+version.workspace = true
+edition.workspace = true
+description = "Generic case-insensitive sorted registry for Kiri"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

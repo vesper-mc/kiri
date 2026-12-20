@@ -1,10 +1,20 @@
 mod common;
 
+#[path = "install/assets.rs"]
+mod assets;
+#[path = "install/natives.rs"]
+mod natives;
+#[path = "install/runtime.rs"]
+mod runtime;
+#[path = "install/versions.rs"]
+mod versions;
+
 use std::fs;
 
 use common::{Server, fresh_dir, zip_bytes};
-use kiri_core::{Error, http, install::Installer, paths::Paths};
+use kiri_core::{Error, install::Installer, paths::Paths};
 use kiri_meta::manifest::{VersionEntry, VersionKind};
+use kiri_net::http;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
@@ -276,5 +286,5 @@ async fn fails_when_a_file_cannot_be_downloaded() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, Error::Http { .. }));
+    assert!(matches!(error, Error::Net(kiri_net::Error::Http { .. })));
 }

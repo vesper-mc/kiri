@@ -5,16 +5,16 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use kiri_cli::{
-    candidates::Candidates,
-    commands,
+    command,
+    command::candidates::Candidates,
+    command::execute::execute,
     context::Context,
-    error_message,
-    execute::execute,
-    format,
     global_flags::GlobalFlags,
-    log_format::{LogFormat, SinceStart},
     shell,
     theme::{self, SharedTheme, Style, Theme},
+    ui::error_message,
+    ui::format,
+    ui::log_format::{LogFormat, SinceStart},
 };
 use kiri_command::quote_argv;
 use kiri_core::{config::Config, paths::Paths, time::StopWatch};
@@ -55,8 +55,8 @@ async fn run(
         return Ok(0);
     }
 
-    let action = commands::parse(
-        &commands::build(),
+    let action = command::parse(
+        &command::build(),
         &Candidates::load(paths),
         &quote_argv(arguments),
     )

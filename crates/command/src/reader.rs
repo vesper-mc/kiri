@@ -127,7 +127,6 @@ pub(crate) fn partial_token(typed: &str) -> PartialToken {
     }
 }
 
-/// The inverse of reading one token per argument, for re-parsing `std::env::args`.
 pub fn quote_argv(args: &[String]) -> String {
     let quoted: Vec<String> = args.iter().map(|arg| quote(arg)).collect();
     quoted.join(" ")

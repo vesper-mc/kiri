@@ -7,10 +7,11 @@ use std::{
 };
 
 use common::{Server, drain, fresh_dir};
-use kiri_core::{
-    Error, account::Account, event::Event, forge::Endpoints, http, instance::Instance,
-    launcher::Launcher, loader::Loader, paths::Paths,
-};
+use kiri_auth::account::Account;
+use kiri_core::{Error, instance::Instance, launcher::Launcher, paths::Paths};
+use kiri_loader::forge::Endpoints;
+use kiri_meta::loader::Loader;
+use kiri_net::{event::Event, http};
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};

@@ -1,0 +1,11 @@
+[package]
+name = "kiri-fs"
+version.workspace = true
+edition.workspace = true
+description = "Filesystem helpers and path safety checks for Kiri"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

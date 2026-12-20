@@ -2,6 +2,15 @@
 name = "kiri-cli"
 version.workspace = true
 edition.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 name = "kiri_cli"
@@ -12,6 +21,11 @@ name = "kiri"
 path = "src/main.rs"
 
 [dependencies]
+kiri-fs.workspace = true
+kiri-registry.workspace = true
+kiri-net.workspace = true
+kiri-auth.workspace = true
+kiri-loader.workspace = true
 kiri-core.workspace = true
 kiri-meta.workspace = true
 kiri-command.workspace = true

@@ -12,7 +12,7 @@ pub struct Command<S, O> {
     pub(crate) node_type: NodeType<S, O>,
     pub(crate) help: Option<String>,
     pub(crate) examples: Vec<String>,
-    pub(crate) children: Vec<Command<S, O>>,
+    pub(crate) children: Vec<Self>,
     pub(crate) handler: Option<Handler<S, O>>,
 }
 
@@ -56,7 +56,7 @@ impl<S, O> Command<S, O> {
         self
     }
 
-    pub fn then(mut self, child: Command<S, O>) -> Self {
+    pub fn then(mut self, child: Self) -> Self {
         self.children.push(child);
         self
     }

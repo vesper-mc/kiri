@@ -2,8 +2,16 @@
 name = "kiri-meta"
 version.workspace = true
 edition.workspace = true
+description = "Serde metadata types for Minecraft launchers"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
+kiri-fs.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

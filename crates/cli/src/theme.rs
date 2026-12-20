@@ -1,17 +1,36 @@
+pub mod ansi;
+pub mod paint;
+pub mod palettes;
+
 use std::{
-    fs,
+    fmt, fs,
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
 };
 
-use kiri_core::{file, paths::Paths};
+use kiri_core::paths::Paths;
+use kiri_fs as file;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    ansi::{RESET, REVERSED},
-    palettes,
-};
+use self::ansi::{RESET, REVERSED};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ThemeError {
+    NotFound(String),
+    Invalid(String),
+}
+
+impl fmt::Display for ThemeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(name) => write!(f, "theme not found: {name}"),
+            Self::Invalid(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ThemeError {}
 
 pub const DEFAULT_THEME_NAME: &str = "default";
 pub const EXAMPLE_FILE_NAME: &str = "_example.json";
@@ -362,11 +381,15 @@ fn custom_theme_files(paths: &Paths) -> Vec<(String, PathBuf)> {
     files
 }
 
-fn read_custom_theme(name: &str, path: &Path) -> Result<Theme, String> {
-    let bytes = fs::read(path)
-        .map_err(|error| format!("could not read theme file {}: {error}", path.display()))?;
+fn read_custom_theme(name: &str, path: &Path) -> Result<Theme, ThemeError> {
+    let bytes = fs::read(path).map_err(|error| {
+        ThemeError::Invalid(format!(
+            "could not read theme file {}: {error}",
+            path.display()
+        ))
+    })?;
     Theme::from_json(name, &bytes)
-        .map_err(|error| format!("theme {name} ({}): {error}", path.display()))
+        .map_err(|error| ThemeError::Invalid(format!("theme {name} ({}): {error}", path.display())))
 }
 
 pub fn list(paths: &Paths) -> Vec<ThemeEntry> {
@@ -407,7 +430,7 @@ pub fn list(paths: &Paths) -> Vec<ThemeEntry> {
     entries
 }
 
-pub fn load(paths: &Paths, name: &str) -> Result<(Theme, ThemeSource), String> {
+pub fn load(paths: &Paths, name: &str) -> Result<(Theme, ThemeSource), ThemeError> {
     if let Some((stem, path)) = custom_theme_files(paths)
         .into_iter()
         .find(|(stem, _)| stem.eq_ignore_ascii_case(name))
@@ -421,7 +444,7 @@ pub fn load(paths: &Paths, name: &str) -> Result<(Theme, ThemeSource), String> {
 
     palettes::find(name)
         .map(|theme| (theme, ThemeSource::Bundled))
-        .ok_or_else(|| format!("theme not found: {name}"))
+        .ok_or_else(|| ThemeError::NotFound(name.to_owned()))
 }
 
 pub fn load_active(paths: &Paths) -> (Theme, Option<String>) {

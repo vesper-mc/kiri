@@ -1,5 +1,22 @@
 mod common;
 
+#[path = "shell/cells.rs"]
+mod cells;
+#[path = "shell/editor.rs"]
+mod editor;
+#[path = "shell/history.rs"]
+mod history;
+#[path = "shell/line_reader.rs"]
+mod line_reader;
+#[path = "shell/menu.rs"]
+mod menu;
+#[path = "shell/popup.rs"]
+mod popup;
+#[path = "shell/suggestion.rs"]
+mod suggestion;
+#[path = "shell/terminal.rs"]
+mod terminal;
+
 use std::fs;
 
 use common::*;

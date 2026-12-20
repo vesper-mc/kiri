@@ -1,0 +1,27 @@
+[package]
+name = "kiri-loader"
+version.workspace = true
+edition.workspace = true
+description = "Fabric and Forge mod loader resolution and installation for Kiri"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kiri-fs.workspace = true
+kiri-meta.workspace = true
+kiri-net.workspace = true
+tokio.workspace = true
+zip.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "test-util"] }
+sha1.workspace = true
+hex.workspace = true

@@ -1,0 +1,233 @@
+pub mod account;
+pub mod action;
+pub mod candidates;
+pub mod confirm;
+pub mod execute;
+pub mod install;
+pub mod instance;
+pub mod listed;
+pub mod loader_tag;
+pub mod login;
+pub mod path_complete;
+pub mod registry;
+pub mod theme;
+pub mod version_row;
+
+use kiri_command::{
+    Argument, Command, CommandManager, Context, Reader, Suggestion, UnterminatedQuote, Word,
+    help_target,
+};
+
+use self::{
+    action::{Action, KindFilter, LoaderKindArg},
+    candidates::Candidates,
+    listed::loader_name,
+};
+
+pub type Commands = CommandManager<Candidates, Action>;
+
+pub(crate) type Node = Command<Candidates, Action>;
+pub(crate) type Ctx<'a, 'b> = &'a Context<'b, Candidates, Action>;
+pub(crate) type Words = Word<Candidates, Action>;
+
+pub fn build() -> Commands {
+    CommandManager::new(vec![
+        versions(),
+        loaders(),
+        run(),
+        launch(),
+        instance::command(),
+        account::command(),
+        login::command(),
+        theme::command(),
+        help(),
+        Command::literal("clear")
+            .help("Clear the screen")
+            .executes(|_| Ok(Action::Clear)),
+        Command::literal("exit")
+            .help("Leave the shell")
+            .executes(|_| Ok(Action::Exit)),
+    ])
+}
+
+pub fn parse(commands: &Commands, candidates: &Candidates, input: &str) -> Result<Action, String> {
+    match help_target(input) {
+        Some("") => Ok(Action::Help(commands.overview_page())),
+        Some(target) => commands.help_page(candidates, target).map(Action::Help),
+        None => commands.execute(candidates, input),
+    }
+}
+
+struct CommandInput;
+
+impl Argument<Candidates, Action> for CommandInput {
+    type Value = String;
+    type Error = std::convert::Infallible;
+
+    fn parse(&self, reader: &mut Reader, _: Ctx) -> Result<String, Self::Error> {
+        Ok(reader.read_rest().to_string())
+    }
+
+    fn suggest(&self, typed: &str, ctx: Ctx, out: &mut Vec<Suggestion>) {
+        out.extend(ctx.commands().suggest(ctx.source, typed, typed.len()).items);
+    }
+
+    fn is_greedy(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) struct FilePath;
+
+impl Argument<Candidates, Action> for FilePath {
+    type Value = String;
+    type Error = UnterminatedQuote;
+
+    fn parse(&self, reader: &mut Reader, _: Ctx) -> Result<String, Self::Error> {
+        reader.read_token()
+    }
+
+    fn suggest(&self, typed: &str, _: Ctx, out: &mut Vec<Suggestion>) {
+        out.extend(path_complete::suggest_paths(typed));
+    }
+
+    fn preserve_order(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) fn string(ctx: Ctx, name: &str) -> String {
+    ctx.get::<String>(name).clone()
+}
+
+pub(crate) fn game_versions() -> Words {
+    Words::new()
+        .suggests(|ctx| ctx.source.versions.iter().map(Suggestion::new).collect())
+        .preserve_order()
+}
+
+pub(crate) fn instance_names() -> Words {
+    Words::new().suggests(|ctx| {
+        ctx.source
+            .instances
+            .iter()
+            .map(|instance| {
+                Suggestion::described(
+                    &instance.name,
+                    format!("{} · {}", instance.version, loader_name(instance)),
+                )
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn account_names() -> Words {
+    Words::new().suggests(|ctx| {
+        ctx.source
+            .accounts
+            .iter()
+            .map(|account| Suggestion::described(&account.name, account.kind))
+            .collect()
+    })
+}
+
+pub(crate) fn theme_names() -> Words {
+    Words::new()
+        .suggests(|ctx| {
+            ctx.source
+                .themes
+                .iter()
+                .map(|entry| Suggestion::described(&entry.name, entry.source.as_str()))
+                .collect()
+        })
+        .preserve_order()
+}
+
+fn versions() -> Node {
+    let filter = |name: &str, help: &str, kind: KindFilter| {
+        Command::literal(name)
+            .help(help)
+            .executes(move |_| Ok(Action::Versions(kind)))
+    };
+    Command::literal("versions")
+        .help("List available Minecraft versions")
+        .executes(|_| Ok(Action::Versions(KindFilter::Release)))
+        .then(filter("release", "Only releases", KindFilter::Release))
+        .then(filter("snapshot", "Only snapshots", KindFilter::Snapshot))
+        .then(filter("all", "Every version", KindFilter::All))
+}
+
+fn loaders() -> Node {
+    let kind = |name: &str, kind: LoaderKindArg| {
+        Command::literal(name)
+            .executes(move |_| {
+                Ok(Action::Loaders {
+                    kind,
+                    version: None,
+                })
+            })
+            .then(
+                Command::arg("version", game_versions())
+                    .help("Minecraft version")
+                    .executes(move |ctx| {
+                        Ok(Action::Loaders {
+                            kind,
+                            version: Some(string(ctx, "version")),
+                        })
+                    }),
+            )
+    };
+    Command::literal("loaders")
+        .help("List available mod loader versions for a Minecraft version")
+        .then(kind("fabric", LoaderKindArg::Fabric))
+        .then(kind("forge", LoaderKindArg::Forge))
+}
+
+fn run() -> Node {
+    Command::literal("run")
+        .help("Launch a version, creating an instance named after it if there is none")
+        .executes(|_| Ok(Action::Run { version: None }))
+        .then(
+            Command::arg("version", game_versions())
+                .help("Minecraft version")
+                .executes(|ctx| {
+                    Ok(Action::Run {
+                        version: Some(string(ctx, "version")),
+                    })
+                }),
+        )
+}
+
+fn launch() -> Node {
+    let launching = |ctx: Ctx, dry_run| {
+        Ok(Action::Launch {
+            instance: string(ctx, "instance"),
+            dry_run,
+        })
+    };
+    Command::literal("launch").help("Launch an instance").then(
+        Command::arg("instance", instance_names())
+            .help("Instance to launch")
+            .executes(move |ctx| launching(ctx, false))
+            .then(
+                Command::literal("dry-run")
+                    .help("Print the full command instead of running it")
+                    .executes(move |ctx| launching(ctx, true)),
+            ),
+    )
+}
+
+fn help() -> Node {
+    Command::literal("help")
+        .help("Show the help of a command")
+        .executes(|ctx| Ok(Action::Help(ctx.commands().overview_page())))
+        .then(
+            Command::arg("command", CommandInput)
+                .help("Command to explain")
+                .executes(|ctx| {
+                    ctx.commands()
+                        .help_page(ctx.source, ctx.get::<String>("command"))
+                        .map(Action::Help)
+                }),
+        )
+}

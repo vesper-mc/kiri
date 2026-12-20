@@ -64,7 +64,7 @@ mod lifecycle {
             }
         })
         .to_string();
-        let server_url = url.clone();
+        let server_url = url;
         let routes = [
             ("/1.20.1.json", version.into_bytes()),
             ("/index.json", ASSET_INDEX.as_bytes().to_vec()),

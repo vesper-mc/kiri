@@ -3,7 +3,8 @@ mod common;
 use std::{fs, path::PathBuf};
 
 use common::fresh_dir;
-use kiri_core::{Error, account::DEFAULT_PLAYER_NAME, config::Config, paths::Paths};
+use kiri_auth::account::DEFAULT_PLAYER_NAME;
+use kiri_core::{Error, config::Config, paths::Paths};
 
 #[test]
 fn missing_config_file_returns_defaults() {
@@ -42,7 +43,10 @@ fn rejects_an_invalid_default_username() {
 
     let error = Config::load(&paths).unwrap_err();
 
-    assert!(matches!(error, Error::InvalidAccountName { .. }));
+    assert!(matches!(
+        error,
+        Error::Auth(kiri_auth::Error::InvalidAccountName { .. })
+    ));
 }
 
 #[test]
