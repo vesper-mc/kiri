@@ -26,15 +26,15 @@ semicolon_if_nothing_returned = "warn"
 use_self = "warn"
 
 [workspace.dependencies]
-kiri-fs = { version = "0.1.1", path = "crates/fs" }
-kiri-registry = { version = "0.1.1", path = "crates/registry" }
-kiri-net = { version = "0.1.1", path = "crates/net" }
-kiri-auth = { version = "0.1.1", path = "crates/auth" }
-kiri-loader = { version = "0.1.1", path = "crates/loader" }
-kiri-mods = { version = "0.1.1", path = "crates/mods" }
-kiri-core = { version = "0.1.1", path = "crates/core" }
-kiri-meta = { version = "0.1.1", path = "crates/meta" }
-kiri-command = { version = "0.1.1", path = "crates/command" }
+kiri-fs = { path = "crates/fs" }
+kiri-registry = { path = "crates/registry" }
+kiri-net = { path = "crates/net" }
+kiri-auth = { path = "crates/auth" }
+kiri-loader = { path = "crates/loader" }
+kiri-mods = { path = "crates/mods" }
+kiri-core = { path = "crates/core" }
+kiri-meta = { path = "crates/meta" }
+kiri-command = { path = "crates/command" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "sync", "time", "signal"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
