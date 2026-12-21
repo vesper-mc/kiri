@@ -21,7 +21,7 @@ use crate::{
         string,
     },
     context::Context,
-    theme::Style,
+    theme::{Style, Theme},
     ui::format,
 };
 
@@ -94,17 +94,12 @@ fn list(context: &Context, instance_name: &str) -> Result<()> {
         .map(|item| {
             let entry = item.entry;
             let mut row = vec![entry.slug, entry.version_number, entry.filename];
-            let mut tags = Vec::new();
             if entry.dependency {
-                tags.push("dependency");
+                row.push("dependency".to_owned());
             }
 
             if !item.enabled {
-                tags.push("disabled");
-            }
-
-            if !tags.is_empty() {
-                row.push(tags.join(", "));
+                row.push("disabled".to_owned());
             }
 
             row
@@ -225,6 +220,30 @@ async fn update(context: &Context, instance_name: &str, project: Option<&str>) -
     Ok(())
 }
 
+pub fn toggle_message(
+    name: &str,
+    enabled: bool,
+    changed: bool,
+    theme: &Theme,
+    colored: bool,
+) -> String {
+    let style = theme.style(colored);
+    if !changed {
+        let status = if enabled {
+            "is already enabled"
+        } else {
+            "is already disabled"
+        };
+        return format!("{} {}", style.accent(name), style.muted(status));
+    }
+
+    if enabled {
+        format!("{} {}", style.accent(name), style.info("enabled"))
+    } else {
+        format!("{} {}", style.accent(name), style.error("disabled"))
+    }
+}
+
 fn toggle(context: &Context, instance_name: &str, target: &str, enabled: bool) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
@@ -241,28 +260,16 @@ fn toggle(context: &Context, instance_name: &str, target: &str, enabled: bool) -
         manager.disable(target)?
     };
     let theme = context.theme().current();
-    let style = Style::stdout(&theme);
-    if !outcome.changed {
-        let status = if enabled {
-            "is already enabled"
-        } else {
-            "is already disabled"
-        };
-        println!("{} {}", style.accent(&outcome.name), style.muted(status));
-    } else if enabled {
-        println!(
-            "{} {}",
-            style.info("enabled mod"),
-            style.accent(&outcome.name),
-        );
-    } else {
-        println!(
-            "{} {}",
-            style.warning("disabled mod"),
-            style.accent(&outcome.name),
-        );
-    }
-
+    println!(
+        "{}",
+        toggle_message(
+            &outcome.name,
+            enabled,
+            outcome.changed,
+            &theme,
+            io::stdout().is_terminal(),
+        )
+    );
     Ok(())
 }
 
@@ -282,7 +289,7 @@ fn remove(context: &Context, instance_name: &str, project: &str) -> Result<()> {
     println!(
         "{} {}",
         style.warning("removed mod"),
-        style.accent(&removed.slug),
+        style.accent(&removed.name),
     );
     Ok(())
 }
@@ -298,6 +305,35 @@ fn installed_mods() -> Words {
                     .iter()
                     .map(|entry| Suggestion::described(&entry.slug, &entry.version_number))
                     .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn removable_mods() -> Words {
+    Words::new().suggests(|ctx: Ctx| {
+        let instance = ctx.get::<String>("instance");
+        let mods_dir = ctx.source.paths.instance_mods_dir(instance);
+        let mods_json = ctx.source.paths.instance_mods_json(instance);
+        list_mods(&mods_dir, &mods_json)
+            .map(|listed| {
+                let managed = listed.managed.into_iter().map(|item| {
+                    let description = if item.enabled {
+                        item.entry.version_number
+                    } else {
+                        format!("{} · disabled", item.entry.version_number)
+                    };
+                    Suggestion::described(item.entry.slug, description)
+                });
+                let unmanaged = listed.unmanaged.into_iter().map(|item| {
+                    let description = if item.enabled {
+                        "unmanaged"
+                    } else {
+                        "unmanaged · disabled"
+                    };
+                    Suggestion::described(item.filename, description)
+                });
+                managed.chain(unmanaged).collect()
             })
             .unwrap_or_default()
     })
@@ -341,9 +377,13 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 pub(crate) fn command() -> Node {
     Command::literal("mod")
+        .alias("mods")
+        .alias("m")
         .help("Search, install, update, enable, disable, and remove mods")
         .then(
             Command::literal("search")
+                .alias("s")
+                .alias("find")
                 .help("Search mods on Modrinth")
                 .then(
                     Command::arg("query", Many::new(Word::new()))
@@ -356,6 +396,7 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("list")
+                .alias("ls")
                 .help("List mods installed in an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -369,6 +410,8 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("install")
+                .alias("i")
+                .alias("add")
                 .help("Install a mod from Modrinth into an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -399,6 +442,8 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("update")
+                .alias("up")
+                .alias("upgrade")
                 .help("Update installed mods in an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -423,6 +468,8 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("enable")
+                .alias("en")
+                .alias("on")
                 .help("Enable a disabled mod in an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -441,6 +488,8 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("disable")
+                .alias("dis")
+                .alias("off")
                 .help("Disable an enabled mod in an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -459,13 +508,16 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("remove")
+                .alias("rm")
+                .alias("del")
+                .alias("uninstall")
                 .help("Remove an installed mod from an instance")
                 .then(
                     Command::arg("instance", instance_names())
                         .help("Instance name")
                         .then(
-                            Command::arg("mod", installed_mods())
-                                .help("Installed mod slug or id")
+                            Command::arg("mod", removable_mods())
+                                .help("Mod slug, project id, or jar filename")
                                 .executes(|ctx| {
                                     Ok(Action::Mod(ModAction::Remove {
                                         instance: string(ctx, "instance"),

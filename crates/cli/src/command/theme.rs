@@ -135,6 +135,7 @@ pub(crate) fn command() -> Node {
         .executes(|_| Ok(Action::Theme(ThemeAction::Show)))
         .then(
             Command::literal("list")
+                .alias("ls")
                 .help("List available bundled and custom themes")
                 .executes(|_| Ok(Action::Theme(ThemeAction::List))),
         )

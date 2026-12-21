@@ -112,12 +112,14 @@ pub(crate) type Wrap<Add> = fn(RegistryAction<Add>) -> Action;
 
 pub(crate) fn yes_flag(executes: impl Fn(Ctx) -> Action + 'static) -> Node {
     Command::literal("--yes")
+        .alias("-y")
         .help("Do not ask for confirmation")
         .executes(move |ctx| Ok(executes(ctx)))
 }
 
 pub(crate) fn list<Add: 'static>(help: &str, wrap: Wrap<Add>) -> Node {
     Command::literal("list")
+        .alias("ls")
         .help(help)
         .executes(move |_| Ok(wrap(RegistryAction::List)))
 }
@@ -129,11 +131,15 @@ pub(crate) fn remove<Add: 'static>(argument: &'static str, names: Words, wrap: W
             yes,
         })
     };
-    Command::literal("remove").help("Remove one").then(
-        Command::arg(argument, names)
-            .executes(move |ctx| Ok(removing(ctx, false)))
-            .then(yes_flag(move |ctx| removing(ctx, true))),
-    )
+    Command::literal("remove")
+        .alias("rm")
+        .alias("del")
+        .help("Remove one")
+        .then(
+            Command::arg(argument, names)
+                .executes(move |ctx| Ok(removing(ctx, false)))
+                .then(yes_flag(move |ctx| removing(ctx, true))),
+        )
 }
 
 pub(crate) fn clear<Add: 'static>(help: &str, wrap: Wrap<Add>) -> Node {

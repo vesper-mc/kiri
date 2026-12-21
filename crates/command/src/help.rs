@@ -9,12 +9,14 @@ const GAP: &str = "  ";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HelpEntry {
     pub name: String,
+    pub aliases: Vec<String>,
     pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HelpPage {
     pub path: String,
+    pub aliases: Vec<String>,
     pub description: Option<String>,
     pub unknown: Option<String>,
     pub usages: Vec<String>,
@@ -40,6 +42,11 @@ impl fmt::Display for HelpPage {
             if let Some(description) = &self.description {
                 let _ = write!(help, " - {description}");
             }
+        }
+
+        if !self.aliases.is_empty() {
+            let joined = self.aliases.join(", ");
+            list(&mut help, "Aliases:", std::iter::once(joined.as_str()));
         }
 
         list(&mut help, "Usage:", self.usages.iter().map(String::as_str));
@@ -69,16 +76,18 @@ pub(crate) fn page_of<S, O>(node: &Command<S, O>, path: &str, unknown: &str) -> 
             .filter(|child| predicate(child))
             .map(|child| HelpEntry {
                 name: child.usage_text(),
+                aliases: child.aliases().to_vec(),
                 description: child.help.clone(),
             })
             .collect()
     };
-    let commands = entries(|child| matches!(child.node_type, NodeType::Literal(_)));
+    let commands = entries(|child| matches!(child.node_type, NodeType::Literal { .. }));
     let arguments = entries(|child| matches!(child.node_type, NodeType::Argument { .. }));
     let footer = (!commands.is_empty())
         .then(|| format!("Run \"{path} <command> --help\" for more about a command."));
     HelpPage {
         path: path.to_owned(),
+        aliases: node.aliases().to_vec(),
         description: node.help.clone(),
         unknown: (!unknown.is_empty()).then(|| unknown.to_owned()),
         usages: usages(node, path),
@@ -94,11 +103,13 @@ pub(crate) fn overview_page<S, O>(commands: &[Command<S, O>]) -> HelpPage {
         .iter()
         .map(|command| HelpEntry {
             name: command.usage_text(),
+            aliases: command.aliases().to_vec(),
             description: command.help.clone(),
         })
         .collect();
     HelpPage {
         path: String::new(),
+        aliases: Vec::new(),
         description: None,
         unknown: None,
         usages: Vec::new(),
@@ -121,25 +132,30 @@ fn list<'a>(help: &mut String, title: &str, lines: impl Iterator<Item = &'a str>
     }
 }
 
+fn entry_label(entry: &HelpEntry) -> String {
+    if entry.aliases.is_empty() {
+        entry.name.clone()
+    } else {
+        format!("{}, {}", entry.name, entry.aliases.join(", "))
+    }
+}
+
 fn list_entries(help: &mut String, title: &str, entries: &[HelpEntry]) {
     if entries.is_empty() {
         return;
     }
 
-    let width = entries
-        .iter()
-        .map(|entry| entry.name.len())
-        .max()
-        .unwrap_or(0);
+    let labels: Vec<String> = entries.iter().map(entry_label).collect();
+    let width = labels.iter().map(String::len).max().unwrap_or(0);
     let _ = write!(help, "\n{title}");
-    for entry in entries {
+    for (entry, label) in entries.iter().zip(&labels) {
         match &entry.description {
             Some(description) => {
                 let description = description.replace('\n', " ");
-                let _ = write!(help, "\n{INDENT}{:<width$}{GAP}{description}", entry.name);
+                let _ = write!(help, "\n{INDENT}{label:<width$}{GAP}{description}");
             }
             None => {
-                let _ = write!(help, "\n{INDENT}{}", entry.name);
+                let _ = write!(help, "\n{INDENT}{label}");
             }
         }
     }

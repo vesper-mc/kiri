@@ -34,6 +34,16 @@ pub fn help(page: &HelpPage, theme: &Theme, colored: bool) -> String {
         }
     }
 
+    if !page.aliases.is_empty() {
+        write_section(
+            &mut output,
+            "Aliases:",
+            &[page.aliases.join(", ")],
+            &style,
+            |line, style| style.accent(line),
+        );
+    }
+
     write_section(
         &mut output,
         "Usage:",
@@ -83,27 +93,29 @@ fn write_entries(output: &mut String, title: &str, entries: &[HelpEntry], style:
         return;
     }
 
+    let suffixes: Vec<Option<String>> = entries
+        .iter()
+        .map(|entry| (!entry.aliases.is_empty()).then(|| format!(", {}", entry.aliases.join(", "))))
+        .collect();
     let width = entries
         .iter()
-        .map(|entry| entry.name.len())
+        .zip(&suffixes)
+        .map(|(entry, suffix)| entry.name.len() + suffix.as_deref().map_or(0, str::len))
         .max()
         .unwrap_or(0);
     let _ = write!(output, "\n{}", style.prompt(title));
-    for entry in entries {
-        match &entry.description {
-            Some(description) => {
-                let padded = format!("{:<width$}", entry.name);
-                let description = description.replace('\n', " ");
-                let _ = write!(
-                    output,
-                    "\n{INDENT}{}{GAP}{}",
-                    style.accent(&padded),
-                    style.muted(&description)
-                );
-            }
-            None => {
-                let _ = write!(output, "\n{INDENT}{}", style.accent(&entry.name));
-            }
+    for (entry, suffix) in entries.iter().zip(&suffixes) {
+        let _ = write!(output, "\n{INDENT}{}", style.accent(&entry.name));
+        let mut label_len = entry.name.len();
+        if let Some(suffix) = suffix {
+            output.push_str(&style.muted(suffix));
+            label_len += suffix.len();
+        }
+
+        if let Some(description) = &entry.description {
+            let padding = " ".repeat(width - label_len);
+            let description = description.replace('\n', " ");
+            let _ = write!(output, "{padding}{GAP}{}", style.muted(&description));
         }
     }
 }
@@ -224,6 +236,8 @@ fn style_table_cell(column: usize, raw: &str, padded: &str, style: &Style<'_>) -
             "offline" => style.muted(padded),
             _ => style.text(padded),
         },
+        _ if raw == "enabled" => style.info(padded),
+        _ if raw == "disabled" => style.error(padded),
         _ if raw == "vanilla" || is_hex_uuid(raw) => style.muted(padded),
         _ if raw.starts_with("fabric") || raw.starts_with("forge") => style.service(padded),
         _ => style.muted(padded),

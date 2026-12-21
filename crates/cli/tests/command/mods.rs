@@ -1,10 +1,14 @@
 use std::fs;
 
-use kiri_cli::command::{
-    action::{Action, ModAction},
-    build,
-    candidates::Candidates,
-    parse,
+use kiri_cli::{
+    command::{
+        action::{Action, ModAction},
+        build,
+        candidates::Candidates,
+        mods::toggle_message,
+        parse,
+    },
+    theme::palettes,
 };
 use kiri_core::paths::Paths;
 use kiri_mods::manifest::{InstalledMod, ModManifest};
@@ -179,4 +183,78 @@ fn mod_enable_and_disable_suggest_matching_state_mods() {
         .map(|item| item.text)
         .collect();
     assert_eq!(enable_texts, vec!["lithium", "manual-off.jar"]);
+
+    let remove_items: Vec<_> = commands
+        .suggest(&candidates, "mod remove main ", 16)
+        .items
+        .into_iter()
+        .map(|item| (item.text, item.description))
+        .collect();
+    assert_eq!(
+        remove_items,
+        vec![
+            ("lithium".to_owned(), Some("0.11.2 · disabled".to_owned())),
+            (
+                "manual-off.jar".to_owned(),
+                Some("unmanaged · disabled".to_owned()),
+            ),
+            ("manual-on.jar".to_owned(), Some("unmanaged".to_owned())),
+            ("sodium".to_owned(), Some("0.5.8".to_owned())),
+        ]
+    );
+}
+
+#[test]
+fn toggle_message_styles_enabled_disabled_and_unchanged() {
+    let mocha = palettes::find("catppuccin-mocha").unwrap();
+
+    assert_eq!(
+        toggle_message("sodium", true, true, &mocha, false),
+        "sodium enabled"
+    );
+    assert_eq!(
+        toggle_message("sodium", false, true, &mocha, false),
+        "sodium disabled"
+    );
+    assert_eq!(
+        toggle_message("sodium", true, false, &mocha, false),
+        "sodium is already enabled"
+    );
+    assert_eq!(
+        toggle_message("sodium", false, false, &mocha, false),
+        "sodium is already disabled"
+    );
+
+    assert_eq!(
+        toggle_message("sodium", true, true, &mocha, true),
+        format!(
+            "{} {}",
+            mocha.accent.wrap("sodium"),
+            mocha.info.wrap("enabled")
+        )
+    );
+    assert_eq!(
+        toggle_message("sodium", false, true, &mocha, true),
+        format!(
+            "{} {}",
+            mocha.accent.wrap("sodium"),
+            mocha.error.wrap("disabled")
+        )
+    );
+    assert_eq!(
+        toggle_message("sodium", true, false, &mocha, true),
+        format!(
+            "{} {}",
+            mocha.accent.wrap("sodium"),
+            mocha.muted.wrap("is already enabled")
+        )
+    );
+    assert_eq!(
+        toggle_message("sodium", false, false, &mocha, true),
+        format!(
+            "{} {}",
+            mocha.accent.wrap("sodium"),
+            mocha.muted.wrap("is already disabled")
+        )
+    );
 }

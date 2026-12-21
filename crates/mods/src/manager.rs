@@ -50,6 +50,13 @@ pub struct ModToggle {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModRemoval {
+    pub name: String,
+    pub filename: String,
+    pub managed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallOutcome {
     pub installed: Vec<InstalledMod>,
 }
@@ -168,34 +175,8 @@ impl<'a> ModManager<'a> {
 
     fn set_enabled(&self, target: &str, enabled: bool) -> Result<ModToggle> {
         let manifest = ModManifest::load(&self.manifest_path)?;
-        let stripped = target.strip_suffix(DISABLED_SUFFIX).unwrap_or(target);
-        let managed_match = manifest
-            .get(target)
-            .or_else(|| manifest.get_by_project_id(target))
-            .or_else(|| {
-                manifest
-                    .entries()
-                    .iter()
-                    .find(|entry| entry.filename.eq_ignore_ascii_case(stripped))
-            });
-        let (name, filename, is_managed) = match managed_match {
-            Some(entry) => (
-                entry.slug.clone(),
-                kiri_fs::safe_segment(&entry.filename)?.to_owned(),
-                true,
-            ),
-            None => {
-                kiri_fs::safe_segment(stripped)?;
-                if !stripped.ends_with(".jar") {
-                    return Err(Error::NotFound {
-                        what: "mod",
-                        name: target.to_owned(),
-                    });
-                }
-
-                (stripped.to_owned(), stripped.to_owned(), false)
-            }
-        };
+        let resolved = resolve_target(&manifest, target)?;
+        let (name, filename, is_managed) = (resolved.name, resolved.filename, resolved.managed);
 
         let enabled_path = self.mods_dir.join(&filename);
         let disabled_path = self.mods_dir.join(disabled_filename(&filename));
@@ -445,18 +426,49 @@ impl<'a> ModManager<'a> {
         })
     }
 
-    pub fn remove(&self, slug_or_id: &str) -> Result<InstalledMod> {
+    pub fn remove(&self, target: &str) -> Result<ModRemoval> {
         let mut manifest = ModManifest::load(&self.manifest_path)?;
-        let removed = manifest.remove(slug_or_id).ok_or_else(|| Error::NotFound {
-            what: "mod",
-            name: slug_or_id.to_owned(),
-        })?;
-        let filename = kiri_fs::safe_segment(&removed.filename)?;
-        remove_if_present(&self.mods_dir.join(filename))?;
-        remove_if_present(&self.mods_dir.join(disabled_filename(filename)))?;
+        let resolved = resolve_target(&manifest, target)?;
+        let enabled_path = self.mods_dir.join(&resolved.filename);
+        let disabled_path = self.mods_dir.join(disabled_filename(&resolved.filename));
+        if resolved.managed {
+            remove_if_present(&enabled_path)?;
+            remove_if_present(&disabled_path)?;
+            manifest.remove(&resolved.name);
+            manifest.save(&self.manifest_path)?;
+            return Ok(ModRemoval {
+                name: resolved.name,
+                filename: resolved.filename,
+                managed: true,
+            });
+        }
 
-        manifest.save(&self.manifest_path)?;
-        Ok(removed)
+        if target.ends_with(DISABLED_SUFFIX) {
+            if !disabled_path.is_file() {
+                return Err(Error::NotFound {
+                    what: "mod",
+                    name: target.to_owned(),
+                });
+            }
+
+            remove_if_present(&disabled_path)?;
+        } else {
+            if !enabled_path.is_file() && !disabled_path.is_file() {
+                return Err(Error::NotFound {
+                    what: "mod",
+                    name: target.to_owned(),
+                });
+            }
+
+            remove_if_present(&enabled_path)?;
+            remove_if_present(&disabled_path)?;
+        }
+
+        Ok(ModRemoval {
+            name: resolved.name,
+            filename: resolved.filename,
+            managed: false,
+        })
     }
 
     async fn resolve_dependencies(
@@ -583,6 +595,47 @@ impl<'a> ModManager<'a> {
 
         manifest.save(&self.manifest_path)?;
         Ok(installed)
+    }
+}
+
+struct ResolvedTarget {
+    name: String,
+    filename: String,
+    managed: bool,
+}
+
+fn resolve_target(manifest: &ModManifest, target: &str) -> Result<ResolvedTarget> {
+    let stripped = target.strip_suffix(DISABLED_SUFFIX).unwrap_or(target);
+    let managed_match = manifest
+        .get(target)
+        .or_else(|| manifest.get_by_project_id(target))
+        .or_else(|| {
+            manifest
+                .entries()
+                .iter()
+                .find(|entry| entry.filename.eq_ignore_ascii_case(stripped))
+        });
+    match managed_match {
+        Some(entry) => Ok(ResolvedTarget {
+            name: entry.slug.clone(),
+            filename: kiri_fs::safe_segment(&entry.filename)?.to_owned(),
+            managed: true,
+        }),
+        None => {
+            kiri_fs::safe_segment(stripped)?;
+            if !stripped.ends_with(".jar") {
+                return Err(Error::NotFound {
+                    what: "mod",
+                    name: target.to_owned(),
+                });
+            }
+
+            Ok(ResolvedTarget {
+                name: stripped.to_owned(),
+                filename: stripped.to_owned(),
+                managed: false,
+            })
+        }
     }
 }
 

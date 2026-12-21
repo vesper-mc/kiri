@@ -1,7 +1,7 @@
 mod common;
 
 use common::{manager, source};
-use kiri_command::{Suggestion, help_target};
+use kiri_command::{Command, CommandManager, Suggestion, help_target};
 
 fn run(input: &str) -> Result<String, String> {
     manager().execute(&source(), input)
@@ -253,4 +253,67 @@ fn help_target_ignores_other_input() {
     assert_eq!(help_target("instance add"), None);
     assert_eq!(help_target("add--help"), None);
     assert_eq!(help_target("a -hx"), None);
+}
+
+fn aliased_manager() -> CommandManager<(), String> {
+    CommandManager::new(vec![
+        Command::literal("instance")
+            .alias("inst")
+            .alias("i")
+            .help("Manage instances")
+            .then(
+                Command::literal("remove")
+                    .alias("rm")
+                    .help("Remove one")
+                    .executes(|_| Ok("removed".to_owned())),
+            )
+            .then(
+                Command::literal("list")
+                    .alias("ls")
+                    .help("List all")
+                    .executes(|_| Ok("listed".to_owned())),
+            ),
+    ])
+}
+
+#[test]
+fn executes_commands_through_aliases_ignoring_case() {
+    let manager = aliased_manager();
+    assert_eq!(manager.execute(&(), "inst rm").unwrap(), "removed");
+    assert_eq!(manager.execute(&(), "I LS").unwrap(), "listed");
+}
+
+#[test]
+fn matched_counts_typed_aliases() {
+    let manager = aliased_manager();
+    assert_eq!(manager.matched(&(), "i rm"), 4);
+    assert_eq!(manager.matched(&(), "inst "), 4);
+}
+
+#[test]
+fn suggests_aliases_only_when_typed_prefix_does_not_match_canonical() {
+    let manager = aliased_manager();
+    let texts = |input: &str| -> Vec<String> {
+        manager
+            .suggest(&(), input, input.len())
+            .items
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
+    };
+
+    assert_eq!(texts(""), ["instance"]);
+    assert_eq!(texts("in"), ["instance"]);
+    assert_eq!(texts("i"), ["instance"]);
+    assert_eq!(texts("i "), ["list", "remove"]);
+    assert_eq!(texts("i r"), ["remove"]);
+    assert_eq!(texts("i rm"), ["rm"]);
+    assert_eq!(texts("i l"), ["list"]);
+    assert_eq!(texts("i ls"), ["ls"]);
+
+    let completion = manager.suggest(&(), "i rm", 4);
+    assert_eq!(
+        completion.items,
+        [Suggestion::described("rm", "Remove one")]
+    );
 }

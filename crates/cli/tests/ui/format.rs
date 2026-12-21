@@ -4,21 +4,25 @@ use kiri_command::{HelpEntry, HelpPage};
 fn sample_page() -> HelpPage {
     HelpPage {
         path: "instance".to_owned(),
+        aliases: vec!["inst".to_owned(), "i".to_owned()],
         description: Some("Manage instances".to_owned()),
         unknown: Some("nope".to_owned()),
         usages: vec!["instance add <name> [<version>]".to_owned()],
         commands: vec![
             HelpEntry {
                 name: "list".to_owned(),
+                aliases: vec!["ls".to_owned()],
                 description: Some("List the instances".to_owned()),
             },
             HelpEntry {
                 name: "add".to_owned(),
+                aliases: Vec::new(),
                 description: Some("Create an instance".to_owned()),
             },
         ],
         arguments: vec![HelpEntry {
             name: "<name>".to_owned(),
+            aliases: Vec::new(),
             description: None,
         }],
         examples: vec!["instance add main 1.20.1".to_owned()],
@@ -53,6 +57,14 @@ fn colored_help_styles_sections_tokens_and_footer() {
         "{rendered:?}"
     );
     assert!(
+        rendered.contains(&mocha.prompt.wrap("Aliases:")),
+        "{rendered:?}"
+    );
+    assert!(
+        rendered.contains(&mocha.accent.wrap("inst, i")),
+        "{rendered:?}"
+    );
+    assert!(
         rendered.contains(&mocha.prompt.wrap("Usage:")),
         "{rendered:?}"
     );
@@ -65,8 +77,18 @@ fn colored_help_styles_sections_tokens_and_footer() {
         rendered.contains(&mocha.accent.wrap("list")),
         "{rendered:?}"
     );
+    assert!(rendered.contains(&mocha.muted.wrap(", ls")), "{rendered:?}");
     assert!(
         rendered.contains(&mocha.muted.wrap("List the instances")),
+        "{rendered:?}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "{}{}{}",
+            mocha.accent.wrap("add"),
+            "       ",
+            mocha.muted.wrap("Create an instance")
+        )),
         "{rendered:?}"
     );
     assert!(
@@ -179,6 +201,47 @@ fn table_pads_before_coloring_and_styles_columns() {
     );
     assert!(
         colored.contains(&mocha.muted.wrap("0123456789abcdef0123456789abcdef")),
+        "{colored:?}"
+    );
+}
+
+#[test]
+fn table_styles_enabled_and_disabled_cells() {
+    let mocha = palettes::find("catppuccin-mocha").unwrap();
+    let rows = vec![
+        vec![
+            "sodium".to_owned(),
+            "0.5.8".to_owned(),
+            "sodium.jar".to_owned(),
+            "enabled".to_owned(),
+        ],
+        vec![
+            "fabric-api".to_owned(),
+            "0.100.0".to_owned(),
+            "fabric-api.jar".to_owned(),
+            "dependency".to_owned(),
+            "disabled".to_owned(),
+        ],
+        vec![
+            "manual.jar".to_owned(),
+            "unmanaged".to_owned(),
+            "disabled".to_owned(),
+        ],
+    ];
+
+    let plain = format::table(&rows, &mocha, false);
+    assert!(plain.contains("enabled"));
+    assert!(plain.contains("dependency  disabled"));
+    assert!(!plain.contains('\x1b'));
+
+    let colored = format::table(&rows, &mocha, true);
+    assert!(colored.contains(&mocha.info.wrap("enabled")), "{colored:?}");
+    assert!(
+        colored.contains(&mocha.muted.wrap("dependency")),
+        "{colored:?}"
+    );
+    assert!(
+        colored.contains(&mocha.error.wrap("disabled")),
         "{colored:?}"
     );
 }

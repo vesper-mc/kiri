@@ -546,7 +546,7 @@ fn mod_disable_list_and_enable_toggle_jars_in_place() {
         "{}",
         stderr(&disable_managed)
     );
-    assert!(stdout(&disable_managed).contains("disabled mod sodium"));
+    assert!(stdout(&disable_managed).contains("sodium disabled"));
     assert!(mods_dir.join("sodium-0.5.8.jar.disabled").is_file());
 
     let disable_unmanaged = kiri_in(&data_home, &["mod", "disable", "main", "manual.jar"]);
@@ -575,11 +575,23 @@ fn mod_disable_list_and_enable_toggle_jars_in_place() {
         "{}",
         stderr(&enable_managed)
     );
-    assert!(stdout(&enable_managed).contains("enabled mod sodium"));
+    assert!(stdout(&enable_managed).contains("sodium enabled"));
     assert!(mods_dir.join("sodium-0.5.8.jar").is_file());
     assert!(!mods_dir.join("sodium-0.5.8.jar.disabled").exists());
 
     let enable_again = kiri_in(&data_home, &["mod", "enable", "main", "sodium"]);
     assert!(enable_again.status.success(), "{}", stderr(&enable_again));
     assert!(stdout(&enable_again).contains("already enabled"));
+
+    let remove_unmanaged = kiri_in(
+        &data_home,
+        &["mod", "remove", "main", "manual.jar.disabled"],
+    );
+    assert!(
+        remove_unmanaged.status.success(),
+        "{}",
+        stderr(&remove_unmanaged)
+    );
+    assert!(stdout(&remove_unmanaged).contains("manual.jar"));
+    assert!(!mods_dir.join("manual.jar.disabled").exists());
 }

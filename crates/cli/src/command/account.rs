@@ -187,11 +187,13 @@ fn registry_action(action: RegistryAction<()>) -> Action {
 
 pub(crate) fn command() -> Node {
     Command::literal("account")
+        .alias("acc")
         .help("Manage accounts")
         .executes(|_| Ok(registry_action(RegistryAction::List)))
         .then(registry::list("List the accounts", registry_action))
         .then(
             Command::literal("add")
+                .alias("new")
                 .help("Sign in with a Microsoft account; KIRI_MICROSOFT_CLIENT_ID overrides the client id")
                 .executes(|_| Ok(registry_action(RegistryAction::Add(())))),
         )

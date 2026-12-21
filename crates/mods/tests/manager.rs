@@ -325,9 +325,11 @@ async fn list_update_and_remove_manage_jars_and_manifest() {
 
     fs::remove_file(mods_dir.join("legacy-0.1.0.jar")).unwrap();
     let removed = manager.remove("legacy").unwrap();
-    assert_eq!(removed.slug, "legacy");
+    assert_eq!(removed.name, "legacy");
+    assert!(removed.managed);
     let removed_sodium = manager.remove("sodium").unwrap();
     assert_eq!(removed_sodium.filename, "sodium-2.0.0.jar");
+    assert!(removed_sodium.managed);
     assert!(!mods_dir.join("sodium-2.0.0.jar").exists());
 }
 
@@ -423,7 +425,8 @@ fn remove_deletes_disabled_managed_jar() {
     let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events);
 
     let removed = manager.remove("sodium").unwrap();
-    assert_eq!(removed.slug, "sodium");
+    assert_eq!(removed.name, "sodium");
+    assert!(removed.managed);
     assert!(!mods_dir.join("sodium-1.0.0.jar.disabled").exists());
 }
 
@@ -510,4 +513,78 @@ fn enable_and_disable_report_not_found_unsafe_and_conflict() {
         conflict,
         Error::Io { source, .. } if source.kind() == io::ErrorKind::AlreadyExists
     ));
+}
+
+#[test]
+fn remove_handles_managed_by_filename_and_unmanaged_enabled_or_disabled() {
+    let dir = common::fresh_dir("mods_remove_variants");
+    let mods_dir = dir.join("mods");
+    let manifest_path = dir.join("mods.json");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("sodium-1.0.0.jar.disabled"), b"sod").unwrap();
+    fs::write(mods_dir.join("lithium-1.0.0.jar.disabled"), b"lit").unwrap();
+    fs::write(mods_dir.join("manual-on.jar"), b"on").unwrap();
+    fs::write(mods_dir.join("manual-off-a.jar.disabled"), b"a").unwrap();
+    fs::write(mods_dir.join("manual-off-b.jar.disabled"), b"b").unwrap();
+    fs::write(mods_dir.join("dup.jar"), b"enabled").unwrap();
+    fs::write(mods_dir.join("dup.jar.disabled"), b"disabled").unwrap();
+
+    let mut manifest = ModManifest::default();
+    manifest.upsert(sample_installed_mod("p-sod", "sodium", "sodium-1.0.0.jar"));
+    manifest.upsert(sample_installed_mod(
+        "p-lit",
+        "lithium",
+        "lithium-1.0.0.jar",
+    ));
+    manifest.save(&manifest_path).unwrap();
+
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path.clone(), &events);
+
+    let removed_sod = manager.remove("sodium-1.0.0.jar").unwrap();
+    assert_eq!(removed_sod.name, "sodium");
+    assert!(removed_sod.managed);
+    assert!(!mods_dir.join("sodium-1.0.0.jar.disabled").exists());
+
+    let removed_lit = manager.remove("lithium-1.0.0.jar.disabled").unwrap();
+    assert_eq!(removed_lit.name, "lithium");
+    assert!(removed_lit.managed);
+    assert!(!mods_dir.join("lithium-1.0.0.jar.disabled").exists());
+    assert_eq!(
+        ModManifest::load(&manifest_path)
+            .unwrap()
+            .entries()
+            .iter()
+            .count(),
+        0
+    );
+
+    let removed_on = manager.remove("manual-on.jar").unwrap();
+    assert_eq!(removed_on.name, "manual-on.jar");
+    assert!(!removed_on.managed);
+    assert!(!mods_dir.join("manual-on.jar").exists());
+
+    let removed_off_a = manager.remove("manual-off-a.jar").unwrap();
+    assert_eq!(removed_off_a.name, "manual-off-a.jar");
+    assert!(!removed_off_a.managed);
+    assert!(!mods_dir.join("manual-off-a.jar.disabled").exists());
+
+    let removed_off_b = manager.remove("manual-off-b.jar.disabled").unwrap();
+    assert_eq!(removed_off_b.name, "manual-off-b.jar");
+    assert!(!removed_off_b.managed);
+    assert!(!mods_dir.join("manual-off-b.jar.disabled").exists());
+
+    let removed_dup = manager.remove("dup.jar.disabled").unwrap();
+    assert_eq!(removed_dup.name, "dup.jar");
+    assert!(!removed_dup.managed);
+    assert!(!mods_dir.join("dup.jar.disabled").exists());
+    assert!(mods_dir.join("dup.jar").is_file());
+
+    let missing = manager.remove("missing.jar").unwrap_err();
+    assert!(matches!(missing, Error::NotFound { .. }));
+    let missing_disabled = manager.remove("dup.jar.disabled").unwrap_err();
+    assert!(matches!(missing_disabled, Error::NotFound { .. }));
+    let unsafe_path = manager.remove("../evil.jar").unwrap_err();
+    assert!(matches!(unsafe_path, Error::UnsafePath(_)));
 }

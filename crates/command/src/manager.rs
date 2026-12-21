@@ -161,7 +161,7 @@ impl<S, O> CommandManager<S, O> {
                 source,
             };
             let value = match &child.node_type {
-                NodeType::Literal(_) => {
+                NodeType::Literal { .. } => {
                     reader.read_word();
                     Ok(None)
                 }
@@ -226,12 +226,25 @@ impl<S, O> CommandManager<S, O> {
         };
         for child in children {
             match &child.node_type {
-                NodeType::Literal(name) if is_last => collected.items.push(Suggestion {
-                    text: name.clone(),
-                    description: child.help.clone(),
-                }),
-                NodeType::Literal(name) => {
-                    if word.eq_ignore_ascii_case(name) {
+                NodeType::Literal { name, aliases } if is_last => {
+                    let canonical = Suggestion {
+                        text: name.clone(),
+                        description: child.help.clone(),
+                    };
+                    let matches_canonical =
+                        canonical.starts_with_ignore_case(&collected.typed_word);
+                    collected.items.push(canonical);
+                    if !collected.typed_word.is_empty() && !matches_canonical {
+                        collected
+                            .items
+                            .extend(aliases.iter().map(|alias| Suggestion {
+                                text: alias.clone(),
+                                description: child.help.clone(),
+                            }));
+                    }
+                }
+                NodeType::Literal { .. } => {
+                    if child.matches_literal(&word) {
                         let args = ctx.args.clone();
                         self.suggest_children(
                             source,
@@ -314,10 +327,7 @@ impl Collected {
 }
 
 fn relevant<'n, S, O>(children: &'n [Command<S, O>], word: &str) -> Vec<&'n Command<S, O>> {
-    let literal = children.iter().find(|child| match &child.node_type {
-        NodeType::Literal(name) => name.eq_ignore_ascii_case(word),
-        NodeType::Argument { .. } => false,
-    });
+    let literal = children.iter().find(|child| child.matches_literal(word));
     match literal {
         Some(literal) => vec![literal],
         None => children

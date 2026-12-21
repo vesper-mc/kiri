@@ -254,9 +254,12 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 pub(crate) fn command() -> Node {
     Command::literal("modpack")
+        .alias("pack")
+        .alias("mp")
         .help("Import, export, search, and install .mrpack modpacks")
         .then(
             Command::literal("import")
+                .alias("imp")
                 .help("Import a local .mrpack archive into a new instance")
                 .then(
                     Command::arg("file", FilePath)
@@ -281,6 +284,7 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("export")
+                .alias("exp")
                 .help("Export an instance as a .mrpack archive")
                 .then(
                     Command::arg("instance", instance_names())
@@ -305,6 +309,8 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("search")
+                .alias("s")
+                .alias("find")
                 .help("Search modpacks on Modrinth")
                 .then(
                     Command::arg("query", Many::new(Word::new()))
@@ -317,6 +323,8 @@ pub(crate) fn command() -> Node {
         )
         .then(
             Command::literal("install")
+                .alias("i")
+                .alias("add")
                 .help("Install a modpack from Modrinth into a new instance")
                 .then(
                     Command::arg("modpack", Word::new())

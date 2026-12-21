@@ -51,9 +51,12 @@ pub fn build() -> Commands {
         theme::command(),
         help(),
         Command::literal("clear")
+            .alias("cls")
             .help("Clear the screen")
             .executes(|_| Ok(Action::Clear)),
         Command::literal("exit")
+            .alias("quit")
+            .alias("q")
             .help("Leave the shell")
             .executes(|_| Ok(Action::Exit)),
     ])
@@ -153,17 +156,33 @@ pub(crate) fn theme_names() -> Words {
 }
 
 fn versions() -> Node {
-    let filter = |name: &str, help: &str, kind: KindFilter| {
+    let filter = |name: &str, alias: &str, help: &str, kind: KindFilter| {
         Command::literal(name)
+            .alias(alias)
             .help(help)
             .executes(move |_| Ok(Action::Versions(kind)))
     };
     Command::literal("versions")
+        .alias("ver")
         .help("List available Minecraft versions")
         .executes(|_| Ok(Action::Versions(KindFilter::Release)))
-        .then(filter("release", "Only releases", KindFilter::Release))
-        .then(filter("snapshot", "Only snapshots", KindFilter::Snapshot))
-        .then(filter("all", "Every version", KindFilter::All))
+        .then(filter(
+            "release",
+            "rel",
+            "Only releases",
+            KindFilter::Release,
+        ))
+        .then(filter(
+            "snapshot",
+            "snap",
+            "Only snapshots",
+            KindFilter::Snapshot,
+        ))
+        .then(
+            Command::literal("all")
+                .help("Every version")
+                .executes(|_| Ok(Action::Versions(KindFilter::All))),
+        )
 }
 
 fn loaders() -> Node {
@@ -191,7 +210,7 @@ fn loaders() -> Node {
         .then(kind("fabric", LoaderKindArg::Fabric))
         .then(kind("forge", LoaderKindArg::Forge))
         .then(kind("quilt", LoaderKindArg::Quilt))
-        .then(kind("neoforge", LoaderKindArg::NeoForge))
+        .then(kind("neoforge", LoaderKindArg::NeoForge).alias("neo"))
 }
 
 fn run() -> Node {
@@ -204,6 +223,7 @@ fn run() -> Node {
         })
     };
     Command::literal("run")
+        .alias("r")
         .help("Launch a version, creating an instance named after it if there is none")
         .executes(|_| {
             Ok(Action::Run {
@@ -236,22 +256,26 @@ fn launch() -> Node {
             options: flags.options,
         })
     };
-    Command::literal("launch").help("Launch an instance").then(
-        Command::arg("instance", instance_names())
-            .help("Instance to launch")
-            .executes(move |ctx| launching(ctx, ParsedLaunchFlags::default()))
-            .then(
-                Command::arg("flags", LaunchFlagsArg)
-                    .help("Launch flags (--dry-run, --offline, --demo, --resolution, ...)")
-                    .executes(move |ctx| {
-                        launching(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
-                    }),
-            ),
-    )
+    Command::literal("launch")
+        .alias("play")
+        .help("Launch an instance")
+        .then(
+            Command::arg("instance", instance_names())
+                .help("Instance to launch")
+                .executes(move |ctx| launching(ctx, ParsedLaunchFlags::default()))
+                .then(
+                    Command::arg("flags", LaunchFlagsArg)
+                        .help("Launch flags (--dry-run, --offline, --demo, --resolution, ...)")
+                        .executes(move |ctx| {
+                            launching(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
+                        }),
+                ),
+        )
 }
 
 fn help() -> Node {
     Command::literal("help")
+        .alias("?")
         .help("Show the help of a command")
         .executes(|ctx| Ok(Action::Help(ctx.commands().overview_page())))
         .then(

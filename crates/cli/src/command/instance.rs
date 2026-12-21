@@ -733,6 +733,8 @@ fn registry_action(action: RegistryAction<InstanceAdd>) -> Action {
 
 pub(crate) fn command() -> Node {
     Command::literal("instance")
+        .alias("inst")
+        .alias("i")
         .help("Manage instances")
         .executes(|_| Ok(registry_action(RegistryAction::List)))
         .then(registry::list("List the instances", registry_action))
@@ -893,6 +895,7 @@ fn migrate_loader_node(name: &str, help: &str, kind: LoaderKind) -> Node {
 
 fn migrate_command() -> Node {
     Command::literal("migrate")
+        .alias("mv")
         .help("Migrate an instance to another Minecraft version or loader")
         .then(
             Command::arg("instance", instance_names())
@@ -931,17 +934,23 @@ fn migrate_command() -> Node {
                             "Migrate to Quilt",
                             LoaderKind::Quilt,
                         ))
-                        .then(migrate_loader_node(
-                            "neoforge",
-                            "Migrate to NeoForge",
-                            LoaderKind::NeoForge,
-                        )),
+                        .then(
+                            migrate_loader_node(
+                                "neoforge",
+                                "Migrate to NeoForge",
+                                LoaderKind::NeoForge,
+                            )
+                            .alias("neo"),
+                        ),
                 ),
         )
 }
 
 fn duplicate_command() -> Node {
     Command::literal("duplicate")
+        .alias("cp")
+        .alias("copy")
+        .alias("dup")
         .help("Copy an instance, including its settings, mods, and worlds")
         .then(
             Command::arg("source", instance_names())
@@ -961,6 +970,7 @@ fn duplicate_command() -> Node {
 
 fn export_command() -> Node {
     Command::literal("export")
+        .alias("exp")
         .help("Export an instance to a zip archive")
         .then(
             Command::arg("instance", instance_names())
@@ -986,6 +996,7 @@ fn export_command() -> Node {
 
 fn import_command() -> Node {
     Command::literal("import")
+        .alias("imp")
         .help("Import an instance from a zip archive")
         .then(
             Command::arg("file", FilePath)
@@ -1021,20 +1032,24 @@ fn add_command() -> Node {
     let minecraft_version: MinecraftVersion = |ctx| Some(string(ctx, "version"));
     let finish: Finish =
         |ctx, loader| adding(string(ctx, "name"), Some(string(ctx, "version")), loader);
-    Command::literal("add").help("Create an instance").then(
-        Command::arg("name", Word::new())
-            .help("Name for the new instance")
-            .executes(|ctx| Ok(adding(string(ctx, "name"), None, LoaderChoice::Vanilla)))
-            .then(
-                Command::arg("version", game_versions())
-                    .help("Minecraft version; omit it to see the latest ones")
-                    .executes(move |ctx| Ok(finish(ctx, LoaderChoice::Vanilla)))
-                    .then(fabric_node(minecraft_version, finish))
-                    .then(forge_node(minecraft_version, finish))
-                    .then(quilt_node(minecraft_version, finish))
-                    .then(neoforge_node(minecraft_version, finish)),
-            ),
-    )
+    Command::literal("add")
+        .alias("new")
+        .alias("create")
+        .help("Create an instance")
+        .then(
+            Command::arg("name", Word::new())
+                .help("Name for the new instance")
+                .executes(|ctx| Ok(adding(string(ctx, "name"), None, LoaderChoice::Vanilla)))
+                .then(
+                    Command::arg("version", game_versions())
+                        .help("Minecraft version; omit it to see the latest ones")
+                        .executes(move |ctx| Ok(finish(ctx, LoaderChoice::Vanilla)))
+                        .then(fabric_node(minecraft_version, finish))
+                        .then(forge_node(minecraft_version, finish))
+                        .then(quilt_node(minecraft_version, finish))
+                        .then(neoforge_node(minecraft_version, finish)),
+                ),
+        )
 }
 
 fn fabric_node(minecraft_version: MinecraftVersion, finish: Finish) -> Node {
@@ -1139,6 +1154,7 @@ fn neoforge_node(minecraft_version: MinecraftVersion, finish: Finish) -> Node {
         })
         .preserve_order();
     Command::literal("neoforge")
+        .alias("neo")
         .help("NeoForge mod loader")
         .executes(move |ctx| Ok(finish(ctx, LoaderChoice::NeoForge(None))))
         .then(
@@ -1178,6 +1194,7 @@ fn edit_command() -> Node {
     };
     let finish: Finish = |ctx, loader| set(ctx, InstanceSetting::Loader(loader));
     Command::literal("edit")
+        .alias("set")
         .help("Change settings of an instance, keeping its worlds; without a setting, show them")
         .then(
             Command::arg("instance", instance_names())
@@ -1185,6 +1202,7 @@ fn edit_command() -> Node {
                 .executes(|ctx| Ok(editing(ctx, None)))
                 .then(
                     Command::literal("version")
+                        .alias("ver")
                         .help("Change the Minecraft version")
                         .then(
                             Command::arg("version", game_versions())
@@ -1211,6 +1229,8 @@ fn edit_command() -> Node {
                 )
                 .then(
                     Command::literal("memory")
+                        .alias("mem")
+                        .alias("ram")
                         .help("Maximum heap size")
                         .then(default_value(InstanceSetting::Memory(None)))
                         .then(
@@ -1243,6 +1263,7 @@ fn edit_command() -> Node {
                 )
                 .then(
                     Command::literal("jvm-args")
+                        .alias("jvm")
                         .help("Extra JVM arguments")
                         .then(default_value(InstanceSetting::JvmArgs(Vec::new())))
                         .then(
@@ -1260,6 +1281,7 @@ fn edit_command() -> Node {
                 )
                 .then(
                     Command::literal("resolution")
+                        .alias("res")
                         .help("Window size (width height, auto, or default)")
                         .then(default_value(InstanceSetting::Resolution(None)))
                         .then(
@@ -1308,6 +1330,7 @@ fn edit_command() -> Node {
                 )
                 .then(
                     Command::literal("quick-play")
+                        .alias("qp")
                         .help("Load straight into a world, server, or Realm")
                         .then(default_value(InstanceSetting::QuickPlay(None)))
                         .then(
@@ -1406,6 +1429,7 @@ fn env_node() -> Node {
         .then(default_value(InstanceSetting::Env(EnvEdit::Clear)))
         .then(
             Command::literal("unset")
+                .alias("rm")
                 .help("Remove an environment variable")
                 .then(
                     Command::arg("key", env_keys)

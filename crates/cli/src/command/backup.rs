@@ -301,6 +301,7 @@ fn config_backup_names() -> Words {
 
 pub(crate) fn command() -> Node {
     Command::literal("backup")
+        .alias("bak")
         .help("Create, list, restore, and remove world and config backups")
         .then(world_command())
         .then(config_command())
@@ -308,9 +309,12 @@ pub(crate) fn command() -> Node {
 
 fn world_command() -> Node {
     Command::literal("world")
+        .alias("w")
         .help("Manage world backups")
         .then(
             Command::literal("create")
+                .alias("new")
+                .alias("add")
                 .help("Back up a world save from an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -345,6 +349,7 @@ fn world_command() -> Node {
         )
         .then(
             Command::literal("list")
+                .alias("ls")
                 .help("List world backups for an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -409,6 +414,8 @@ fn world_command() -> Node {
         )
         .then(
             Command::literal("remove")
+                .alias("rm")
+                .alias("del")
                 .help("Remove a world backup")
                 .then(
                     Command::arg("instance", instance_names())
@@ -447,6 +454,8 @@ fn world_command() -> Node {
 
 fn config_command() -> Node {
     Command::literal("config")
+        .alias("cfg")
+        .alias("c")
         .help("Manage shared Minecraft config backups")
         .executes(|_| {
             Ok(Action::Backup(BackupAction::Config(
@@ -455,6 +464,7 @@ fn config_command() -> Node {
         })
         .then(
             Command::literal("list")
+                .alias("ls")
                 .help("List config backups")
                 .executes(|_| {
                     Ok(Action::Backup(BackupAction::Config(
@@ -464,6 +474,8 @@ fn config_command() -> Node {
         )
         .then(
             Command::literal("create")
+                .alias("new")
+                .alias("add")
                 .help("Back up options and mod configs from an instance")
                 .then(
                     Command::arg("instance", instance_names())
@@ -522,6 +534,8 @@ fn config_command() -> Node {
         )
         .then(
             Command::literal("remove")
+                .alias("rm")
+                .alias("del")
                 .help("Remove a config backup")
                 .then(
                     Command::arg("backup", config_backup_names())

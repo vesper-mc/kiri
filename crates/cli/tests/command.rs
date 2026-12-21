@@ -848,3 +848,73 @@ fn instance_migrate_suggests_loaders_versions_and_remaining_flags() {
     assert!(after_dry_run_names.contains(&"--backup".to_owned()));
     assert!(after_dry_run_names.contains(&"--remove-incompatible".to_owned()));
 }
+
+#[test]
+fn command_shortcuts_parse_to_the_same_actions() {
+    assert_eq!(action("ver"), action("versions"));
+    assert_eq!(action("ver rel"), action("versions release"));
+    assert_eq!(action("ver snap"), action("versions snapshot"));
+    assert_eq!(
+        action("loaders neo 1.21.1"),
+        action("loaders neoforge 1.21.1")
+    );
+    assert_eq!(action("r 1.20.1"), action("run 1.20.1"));
+    assert_eq!(action("play main"), action("launch main"));
+    assert_eq!(action("i ls"), action("instance list"));
+    assert_eq!(
+        action("inst cp main copy"),
+        action("instance duplicate main copy")
+    );
+    assert_eq!(action("i rm main -y"), action("instance remove main --yes"));
+    assert_eq!(
+        action("i mv surv 1.21.1 neo"),
+        action("instance migrate surv 1.21.1 neoforge")
+    );
+    assert_eq!(
+        action("i set main mem 2048"),
+        action("instance edit main memory 2048")
+    );
+    assert_eq!(
+        action("i set main env rm DRI_PRIME"),
+        action("instance edit main env unset DRI_PRIME")
+    );
+    assert_eq!(action("acc ls"), action("account list"));
+    assert_eq!(action("acc new"), action("account add"));
+    assert_eq!(
+        action("acc rm Alex -y"),
+        action("account remove Alex --yes")
+    );
+    assert_eq!(action("mods ls main"), action("mod list main"));
+    assert_eq!(action("m i main sodium"), action("mod install main sodium"));
+    assert_eq!(action("m up main"), action("mod update main"));
+    assert_eq!(action("m on main sodium"), action("mod enable main sodium"));
+    assert_eq!(
+        action("m off main sodium"),
+        action("mod disable main sodium")
+    );
+    assert_eq!(action("m rm main sodium"), action("mod remove main sodium"));
+    assert_eq!(action("mp s cobblemon"), action("modpack search cobblemon"));
+    assert_eq!(
+        action("pack i cobblemon"),
+        action("modpack install cobblemon")
+    );
+    assert_eq!(action("bak w ls main"), action("backup world list main"));
+    assert_eq!(
+        action("bak cfg new main"),
+        action("backup config create main")
+    );
+    assert_eq!(action("theme ls"), action("theme list"));
+    assert_eq!(action("?"), action("help"));
+    assert_eq!(action("? i ls"), action("help instance list"));
+    assert_eq!(action("cls"), action("clear"));
+    assert_eq!(action("q"), action("exit"));
+    assert_eq!(action("quit"), action("exit"));
+}
+
+#[test]
+fn tab_completion_works_through_aliases_without_clutter() {
+    assert_eq!(suggested("i rm "), ["main", "play"]);
+    assert!(!suggested("i ").contains(&"ls".to_owned()));
+    assert!(!suggested("i ").contains(&"rm".to_owned()));
+    assert!(suggested("i rm").contains(&"rm".to_owned()));
+}

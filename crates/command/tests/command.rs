@@ -57,3 +57,9 @@ fn examples_and_help_are_kept_on_the_node() {
     ]);
     assert!(manager.help(&(), "run").unwrap().contains("run now"));
 }
+
+#[test]
+#[should_panic(expected = "only literal commands can have aliases")]
+fn alias_panics_on_an_argument_node() {
+    let _ = Command::<(), String>::arg("value", Word::new()).alias("v");
+}

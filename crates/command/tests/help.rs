@@ -99,3 +99,40 @@ fn help_page_exposes_structured_fields_and_formats_identically() {
     );
     assert_eq!(page.to_string(), help("mode nope"));
 }
+
+#[test]
+fn help_and_overview_display_aliases_and_resolve_alias_targets() {
+    let manager: kiri_command::CommandManager<(), String> =
+        kiri_command::CommandManager::new(vec![
+            kiri_command::Command::literal("instance")
+                .alias("inst")
+                .alias("i")
+                .help("Manage instances")
+                .then(
+                    kiri_command::Command::literal("remove")
+                        .alias("rm")
+                        .alias("del")
+                        .help("Remove one")
+                        .executes(|_| Ok(String::new())),
+                )
+                .then(
+                    kiri_command::Command::literal("list")
+                        .alias("ls")
+                        .help("List all")
+                        .executes(|_| Ok(String::new())),
+                ),
+        ]);
+
+    let overview = manager.overview();
+    assert!(overview.contains("  instance, inst, i  Manage instances"));
+
+    let page = manager.help_page(&(), "i").unwrap();
+    assert_eq!(page.path, "instance");
+    assert_eq!(page.aliases, ["inst", "i"]);
+    assert_eq!(page.commands[0].aliases, ["rm", "del"]);
+    let rendered = page.to_string();
+    assert_eq!(
+        rendered,
+        "instance - Manage instances\nAliases:\n  inst, i\nUsage:\n  instance remove\n  instance list\nCommands:\n  remove, rm, del  Remove one\n  list, ls         List all\n\nRun \"instance <command> --help\" for more about a command."
+    );
+}
