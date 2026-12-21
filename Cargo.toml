@@ -11,6 +11,7 @@ repository = "https://github.com/vesper-mc/kiri"
 keywords = ["minecraft", "launcher", "cli"]
 categories = ["command-line-utilities", "games"]
 rust-version = "1.100"
+publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
