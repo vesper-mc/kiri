@@ -11,7 +11,6 @@ use kiri_mods::{
     content::{ContentFiles, ContentKind},
     manager::{ModManager, UnmanagedMod},
     manifest::{InstalledMod, ModManifest, ModrinthSource},
-    store::Store,
 };
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -753,6 +752,8 @@ async fn add_files_changes_nothing_when_one_file_is_refused() {
 #[tokio::test]
 async fn instances_with_the_same_mod_share_one_file() {
     use std::os::unix::fs::MetadataExt;
+
+    use kiri_mods::store::Store;
 
     let dir = common::fresh_dir("mods_shared_store");
     let jar = dir.join("shared.jar");
