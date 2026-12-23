@@ -123,7 +123,7 @@ fn run_reports_an_unknown_version_and_creates_no_instance() {
 
     assert!(!output.status.success());
     assert!(stderr(&output).contains("version not found: 9.9"));
-    assert!(!data_home.join("kiri/instances/9.9").exists());
+    assert!(!is_instance(&data_home, "9.9"));
 }
 
 #[test]
@@ -136,7 +136,8 @@ fn run_launches_the_instance_named_after_the_version() {
     let output = kiri_in(&data_home, &["run", "1.0"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(forward_slashes(&stdout(&output)).ends_with("kiri/instances/1.0/.minecraft\n"));
+    let directory = instance_dir(&data_home, "1.0").join(".minecraft");
+    assert!(stdout(&output).ends_with(&format!("{}\n", directory.display())));
 }
 
 #[test]
@@ -144,10 +145,12 @@ fn run_refuses_an_instance_of_that_name_with_another_version() {
     let data_home = data_home_with_installable_version("cli-run-other-version");
     let java = write_pwd_java(&data_home, "java");
     create_named_instance_with_java(&data_home, "1.0", java.to_str().unwrap(), &[]);
-    let file = data_home.join("kiri/instances/1.0/instance.json");
+    let file = instance_dir(&data_home, "1.0").join("instance.json");
     fs::write(
         &file,
-        fs::read_to_string(&file).unwrap().replace("1.0", "2.0"),
+        fs::read_to_string(&file)
+            .unwrap()
+            .replace(r#""version": "1.0""#, r#""version": "2.0""#),
     )
     .unwrap();
 
@@ -167,10 +170,10 @@ fn instance_add_installs_the_version_and_writes_the_instance() {
     assert!(stdout(&output).contains("installed 1.0 in "));
     assert!(stdout(&output).ends_with("created instance main (1.0)\n"));
     assert!(data_home.join("kiri/versions/1.0/1.0.jar").is_file());
-    assert!(data_home.join("kiri/instances/main/.minecraft").is_dir());
+    assert!(instance_dir(&data_home, "main").join(".minecraft").is_dir());
     assert!(
-        data_home
-            .join("kiri/instances/main/instance.json")
+        instance_dir(&data_home, "main")
+            .join("instance.json")
             .is_file()
     );
 }
@@ -198,14 +201,77 @@ fn instance_add_rejects_an_unknown_version_before_creating_anything() {
 }
 
 #[test]
-fn instance_add_rejects_a_path_like_name() {
-    let data_home = data_home_with_installable_version("cli-instance-create-bad-name");
+fn an_instance_with_an_unusual_name_can_be_added_renamed_and_launched() {
+    let data_home = data_home_with_installable_version("cli-instance-any-name");
+    let java = write_pwd_java(&data_home, "java");
+    create_named_instance_with_java(&data_home, "../escape 🌲", java.to_str().unwrap(), &[]);
+    let directory = instance_dir(&data_home, "../escape 🌲");
 
-    let output = kiri_in(&data_home, &["instance", "add", "../escape", "1.0"]);
+    let renamed = kiri_in(
+        &data_home,
+        &["instance", "edit", "../ESCAPE 🌲", "name", "Mein Wald"],
+    );
+    let launched = kiri_in(&data_home, &["launch", "mein wald"]);
 
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("invalid instance name"));
-    assert!(!data_home.join("kiri/escape").exists());
+    assert_eq!(
+        stdout(&renamed),
+        "renamed instance ../escape 🌲 to Mein Wald\n"
+    );
+    assert_eq!(instance_dir(&data_home, "Mein Wald"), directory);
+    assert!(launched.status.success(), "{}", stderr(&launched));
+    let id = directory.file_name().unwrap().to_str().unwrap();
+    assert!(
+        forward_slashes(&stdout(&launched)).ends_with(&format!("kiri/instances/{id}/.minecraft\n"))
+    );
+}
+
+#[test]
+fn a_broken_instance_is_reported_and_the_others_still_work() {
+    let data_home = data_home_with_installable_version("cli-instance-broken");
+    kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
+    let broken = data_home.join("kiri/instances/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("instance.json"), "{ nope").unwrap();
+
+    let output = kiri_in(&data_home, &["instance", "list"]);
+
+    assert!(output.status.success());
+    assert_eq!(stdout(&output), "main  1.0  vanilla\n");
+    assert!(stderr(&output).contains("cannot read instance broken"));
+}
+
+#[test]
+fn world_backups_survive_their_instance_and_can_be_adopted() {
+    let data_home = data_home_with_installable_version("cli-backup-adopt");
+    kiri_in(&data_home, &["instance", "add", "old", "1.0"]);
+    kiri_in(&data_home, &["instance", "add", "new", "1.0"]);
+    let world = instance_dir(&data_home, "old").join(".minecraft/saves/survival");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), "level").unwrap();
+    kiri_in(
+        &data_home,
+        &["backup", "world", "create", "old", "survival", "snap"],
+    );
+    kiri_in(&data_home, &["instance", "remove", "old", "--yes"]);
+
+    let removed = kiri_in(&data_home, &["backup", "world", "removed"]);
+    let adopted = kiri_in(&data_home, &["backup", "world", "adopt", "old", "new"]);
+    let restored = kiri_in(
+        &data_home,
+        &["backup", "world", "restore", "new", "survival", "snap"],
+    );
+
+    assert!(stdout(&removed).starts_with("old  survival  snap  "));
+    assert_eq!(
+        stdout(&adopted),
+        "moved 1 world backup(s) to new (from removed instance old)\n"
+    );
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert!(
+        instance_dir(&data_home, "new")
+            .join(".minecraft/saves/survival/level.dat")
+            .is_file()
+    );
 }
 
 #[test]
@@ -243,7 +309,7 @@ fn instance_clear_removes_every_instance_but_keeps_the_versions() {
 
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "removed 2 instance(s)\n");
-    assert!(!data_home.join("kiri/instances/a").exists());
+    assert!(!is_instance(&data_home, "a"));
     assert!(data_home.join("kiri/versions/1.0/1.0.jar").is_file());
 }
 
@@ -258,7 +324,7 @@ fn removing_without_yes_and_without_a_terminal_changes_nothing() {
     assert!(!removed.status.success());
     assert!(stderr(&removed).contains("Pass --yes"));
     assert!(!cleared.status.success());
-    assert!(data_home.join("kiri/instances/main").is_dir());
+    assert!(instance_dir(&data_home, "main").is_dir());
 }
 
 #[test]
@@ -270,7 +336,7 @@ fn instance_remove_deletes_the_instance() {
 
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "removed instance main\n");
-    assert!(!data_home.join("kiri/instances/main").exists());
+    assert!(!is_instance(&data_home, "main"));
     assert!(data_home.join("kiri/versions/1.0/1.0.jar").is_file());
 }
 
@@ -298,12 +364,13 @@ fn instance_add_stores_the_launch_settings() {
     );
 
     let stored: serde_json::Value = serde_json::from_slice(
-        &fs::read(data_home.join("kiri/instances/main/instance.json")).unwrap(),
+        &fs::read(instance_dir(&data_home, "main").join("instance.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
         stored,
         serde_json::json!({
+            "name": "main",
             "version": "1.0",
             "jvmArgs": ["-Dfoo=bar", "-XX:+UseZGC"],
             "maxMemoryMib": 2048,
@@ -385,9 +452,12 @@ fn launch_runs_java_in_the_game_directory_and_passes_its_output_through() {
 
     assert!(output.status.success(), "{}", stderr(&output));
     let lines: Vec<_> = stdout(&output).lines().map(str::to_owned).collect();
-    assert!(
-        forward_slashes(&lines[0]).ends_with("kiri/instances/main/.minecraft"),
-        "{lines:?}"
+    assert_eq!(
+        lines[0],
+        instance_dir(&data_home, "main")
+            .join(".minecraft")
+            .display()
+            .to_string()
     );
     assert!(lines[1].contains(" Main --username Player "), "{lines:?}");
 }
@@ -529,13 +599,13 @@ fn mod_disable_list_and_enable_toggle_jars_in_place() {
     let add = kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
     assert!(add.status.success(), "{}", stderr(&add));
 
-    let instance_dir = data_home.join("kiri/instances/main");
-    let mods_dir = instance_dir.join(".minecraft/mods");
+    let instance = instance_dir(&data_home, "main");
+    let mods_dir = instance.join(".minecraft/mods");
     fs::create_dir_all(&mods_dir).unwrap();
     fs::write(mods_dir.join("sodium-0.5.8.jar"), b"sodium").unwrap();
     fs::write(mods_dir.join("manual.jar"), b"manual").unwrap();
     fs::write(
-        instance_dir.join("mods.json"),
+        instance.join("mods.json"),
         r#"[{"projectId":"p1","slug":"sodium","title":"Sodium","versionId":"v1","versionNumber":"0.5.8","filename":"sodium-0.5.8.jar","sha1":"0000000000000000000000000000000000000001","size":6,"dependency":false}]"#,
     )
     .unwrap();
@@ -594,4 +664,206 @@ fn mod_disable_list_and_enable_toggle_jars_in_place() {
     );
     assert!(stdout(&remove_unmanaged).contains("manual.jar"));
     assert!(!mods_dir.join("manual.jar.disabled").exists());
+}
+
+#[test]
+fn clean_deletes_stored_files_once_no_instance_lists_them() {
+    let data_home = data_home_with_installable_version("cli-clean");
+    kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
+    let pack = data_home.join("My Pack.zip");
+    fs::write(&pack, "pack").unwrap();
+
+    let added = kiri_in(
+        &data_home,
+        &["resourcepack", "add", "main", pack.to_str().unwrap()],
+    );
+    let listed = kiri_in(&data_home, &["resourcepack", "list", "main"]);
+    let kept = kiri_in(&data_home, &["clean"]);
+    let installed = instance_dir(&data_home, "main").join(".minecraft/resourcepacks/My Pack.zip");
+    assert_eq!(stdout(&added), "installed resource pack My Pack local\n");
+    assert_eq!(stdout(&listed), "My Pack  local  My Pack.zip\n");
+    assert_eq!(stdout(&kept), "removed 0 unused file(s) (0 B)\n");
+    assert!(installed.is_file());
+
+    kiri_in(&data_home, &["resourcepack", "remove", "main", "My Pack"]);
+    let cleaned = kiri_in(&data_home, &["clean"]);
+
+    assert_eq!(stdout(&cleaned), "removed 1 unused file(s) (4 B)\n");
+    assert!(!installed.exists());
+    assert!(pack.is_file());
+}
+
+#[test]
+fn worlds_can_be_exported_imported_copied_and_removed() {
+    let data_home = data_home_with_installable_version("cli-world");
+    kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
+    let world = instance_dir(&data_home, "main").join(".minecraft/saves/w");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), "unreadable, but still a world").unwrap();
+    let archive = data_home.join("w.zip");
+    let archive = archive.to_str().unwrap();
+
+    let exported = kiri_in(&data_home, &["world", "export", "main", "w", archive]);
+    let again = kiri_in(&data_home, &["world", "export", "main", "w", archive]);
+    let asked = kiri_in(&data_home, &["world", "remove", "main", "w"]);
+    let removed = kiri_in(&data_home, &["world", "remove", "main", "w", "--yes"]);
+    let none = kiri_in(&data_home, &["world", "list", "main"]);
+    let imported = kiri_in(&data_home, &["world", "import", "main", archive]);
+    let listed = kiri_in(&data_home, &["world", "list", "main"]);
+
+    assert!(stdout(&exported).starts_with("exported world w to "));
+    assert!(stderr(&again).contains("already exists"));
+    assert!(stderr(&asked).contains("Pass --yes"));
+    assert_eq!(stdout(&removed), "removed world w\n");
+    assert_eq!(stdout(&none), "no worlds\n");
+    assert_eq!(stdout(&imported), "imported world w to main\n");
+    assert_eq!(stdout(&listed), "w  w\n");
+}
+
+#[test]
+fn servers_and_options_can_be_changed() {
+    let data_home = data_home_with_installable_version("cli-server-options");
+    kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
+
+    kiri_in(
+        &data_home,
+        &["server", "add", "main", "My Server", "example.org"],
+    );
+    let servers = kiri_in(&data_home, &["server", "list", "main"]);
+    kiri_in(&data_home, &["options", "set", "main", "fov", "1.0"]);
+    kiri_in(&data_home, &["options", "save-default", "main"]);
+    kiri_in(&data_home, &["instance", "add", "next", "1.0"]);
+    let inherited = kiri_in(&data_home, &["options", "get", "next", "fov"]);
+    kiri_in(&data_home, &["options", "clear-default"]);
+    kiri_in(&data_home, &["instance", "add", "plain", "1.0"]);
+    let plain = kiri_in(&data_home, &["options", "list", "plain"]);
+
+    assert_eq!(stdout(&servers), "My Server  example.org\n");
+    assert_eq!(stdout(&inherited), "fov  1.0\n");
+    assert_eq!(stdout(&plain), "not set\n");
+}
+
+#[test]
+fn logs_can_be_listed_viewed_and_exported() {
+    let data_home = data_home_with_installable_version("cli-logs");
+    kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
+    let logs = instance_dir(&data_home, "main").join(".minecraft/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("latest.log"), "started\n").unwrap();
+
+    let listed = kiri_in(&data_home, &["log", "list", "main"]);
+    let viewed = kiri_in(&data_home, &["log", "view", "main"]);
+    let exported = kiri_in(
+        &data_home,
+        &[
+            "log",
+            "export",
+            "main",
+            "latest.log",
+            data_home.to_str().unwrap(),
+        ],
+    );
+    let crash = kiri_in(&data_home, &["crash", "view", "main"]);
+
+    assert!(stdout(&listed).starts_with("latest.log  "));
+    assert_eq!(stdout(&viewed), "started\n");
+    assert!(exported.status.success(), "{}", stderr(&exported));
+    assert!(data_home.join("latest.log").is_file());
+    assert!(stderr(&crash).contains("crash report not found"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn configs_open_in_the_editor_and_instances_in_the_file_manager() {
+    use std::process::Command;
+
+    let data_home = data_home_with_installable_version("cli-open");
+    kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
+    let game_dir = instance_dir(&data_home, "main").join(".minecraft");
+    fs::create_dir_all(game_dir.join("config")).unwrap();
+    fs::write(game_dir.join("config/a.toml"), "").unwrap();
+    let editor = write_script(&data_home, "editor", "echo \"$1\" > \"$2\"");
+    let opened = data_home.join("opened");
+    write_script(
+        &data_home,
+        "xdg-open",
+        &format!(
+            "echo \"$1\" > '{0}.tmp'; mv '{0}.tmp' '{0}'",
+            opened.display()
+        ),
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kiri"))
+            .args(args)
+            .env("KIRI_DATA_DIR", data_home.join("kiri"))
+            .env("VISUAL", format!("{} edited", editor.display()))
+            .env("PATH", format!("{}:/usr/bin:/bin", data_home.display()))
+            .output()
+            .unwrap()
+    };
+
+    let edited = run(&["config", "edit", "main", "a.toml"]);
+    let escaping = run(&["config", "edit", "main", "../options.txt"]);
+    let shown = run(&["instance", "open", "main"]);
+
+    assert!(edited.status.success(), "{}", stderr(&edited));
+    assert_eq!(
+        fs::read_to_string(game_dir.join("config/a.toml")).unwrap(),
+        "edited\n"
+    );
+    assert!(!escaping.status.success());
+    assert_eq!(stdout(&shown), format!("{}\n", game_dir.display()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !opened.is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert_eq!(
+        fs::read_to_string(&opened).unwrap(),
+        format!("{}\n", game_dir.display())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn instances_can_be_copied_from_prism() {
+    use std::process::Command;
+
+    let data_home = data_home_with_installable_version("cli-import-prism");
+    let foreign = data_home.join("share/PrismLauncher/instances/abc");
+    fs::create_dir_all(foreign.join(".minecraft/saves/w")).unwrap();
+    fs::write(
+        foreign.join("mmc-pack.json"),
+        r#"{"components":[{"uid":"net.minecraft","version":"1.0"}]}"#,
+    )
+    .unwrap();
+    fs::write(foreign.join("instance.cfg"), "name=Old Pack\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kiri"))
+            .args(args)
+            .env("KIRI_DATA_DIR", data_home.join("kiri"))
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("HOME", &data_home)
+            .env("XDG_DATA_HOME", data_home.join("share"))
+            .output()
+            .unwrap()
+    };
+
+    let listed = run(&["instance", "import-from", "prism"]);
+    let imported = run(&["instance", "import-from", "prism", "old pack"]);
+    let missing = run(&["instance", "import-from", "official", "x"]);
+
+    assert_eq!(stdout(&listed), "Old Pack  1.0  vanilla\n");
+    assert_eq!(
+        stdout(&imported),
+        "imported instance Old Pack (1.0, vanilla)\n",
+        "{}",
+        stderr(&imported)
+    );
+    assert!(
+        instance_dir(&data_home, "Old Pack")
+            .join(".minecraft/saves/w")
+            .is_dir()
+    );
+    assert!(stderr(&missing).contains("instance not found in the other launcher"));
 }

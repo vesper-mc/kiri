@@ -160,10 +160,8 @@ async fn an_unknown_version_is_not_found() {
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "9.9".to_owned(),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "9.9")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -192,10 +190,8 @@ async fn installs_the_version_and_builds_the_command_with_the_instances_java() {
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         java_path: Some("/opt/java/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -224,10 +220,8 @@ async fn creates_the_natives_directory_even_when_the_version_has_no_native_jars(
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -250,10 +244,8 @@ async fn preparing_twice_downloads_nothing_new() {
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
     let client = http::client().unwrap();
     let session = Account::offline("Steve").unwrap().session();
@@ -285,10 +277,8 @@ async fn other_indexes_leave_the_instance_resources_alone() {
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -301,7 +291,7 @@ async fn other_indexes_leave_the_instance_resources_alone() {
         .await
         .unwrap();
 
-    assert!(!paths.instance_resources("main").exists());
+    assert!(!paths.instance_resources(&instance.id).exists());
 }
 
 #[tokio::test]
@@ -322,10 +312,8 @@ async fn map_to_resources_indexes_are_laid_out_in_the_instance_resources() {
     fs::create_dir_all(object.parent().unwrap()).unwrap();
     fs::write(&object, ASSET).unwrap();
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.5.2".to_owned(),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "1.5.2")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -339,13 +327,18 @@ async fn map_to_resources_indexes_are_laid_out_in_the_instance_resources() {
         .unwrap();
 
     assert_eq!(
-        fs::read_to_string(paths.instance_resources("main").join("sound/click.ogg")).unwrap(),
+        fs::read_to_string(
+            paths
+                .instance_resources(&instance.id)
+                .join("sound/click.ogg")
+        )
+        .unwrap(),
         ASSET
     );
     assert!(
         command.arguments.contains(
             &paths
-                .instance_resources("main")
+                .instance_resources(&instance.id)
                 .to_string_lossy()
                 .into_owned()
         )
@@ -359,11 +352,7 @@ async fn reports_missing_java_when_neither_a_runtime_nor_a_system_java_exists() 
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     let runtime = Server::start(200, "{}").await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
-    let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Instance::default()
-    };
+    let instance = Instance::new("main", "1.20.1");
     let (events, _receiver) = unbounded_channel();
 
     let error = Launcher::new(&http::client().unwrap(), &paths, &events)
@@ -395,11 +384,7 @@ async fn uses_the_system_java_where_mojang_has_no_runtime() {
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     let runtime = Server::start(200, "{}").await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
-    let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Instance::default()
-    };
+    let instance = Instance::new("main", "1.20.1");
     let (events, _receiver) = unbounded_channel();
 
     let command = Launcher::new(&http::client().unwrap(), &paths, &events)
@@ -458,11 +443,9 @@ async fn prepares_fabric_launch_command_with_merged_profile() {
     );
 
     let instance = Instance {
-        name: "modded".to_owned(),
-        version: "1.20.1".to_owned(),
         loader: Some(Loader::fabric("0.16.9")),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("modded", "1.20.1")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -544,11 +527,9 @@ async fn prepares_forge_launch_command_with_merged_profile() {
     );
 
     let instance = Instance {
-        name: "forge-modded".to_owned(),
-        version: "1.12.2".to_owned(),
         loader: Some(Loader::forge("14.23.5.2847")),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("forge-modded", "1.12.2")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -662,11 +643,9 @@ async fn prepares_quilt_instance_with_merged_profile_and_classpath() {
     write_manifest(&paths, &server.url, "1.21.1", &version_body);
 
     let instance = Instance {
-        name: "quilt-modded".to_owned(),
-        version: "1.21.1".to_owned(),
         loader: Some(Loader::quilt("0.27.1")),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("quilt-modded", "1.21.1")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -783,11 +762,9 @@ async fn prepares_neoforge_instance_with_merged_profile_and_processor() {
     );
 
     let instance = Instance {
-        name: "neoforge-modded".to_owned(),
-        version: "1.21.1".to_owned(),
         loader: Some(Loader::neoforge("21.1.72")),
         java_path: Some(fake_java),
-        ..Instance::default()
+        ..Instance::new("neoforge-modded", "1.21.1")
     };
     let (events, _receiver) = unbounded_channel();
 
@@ -827,10 +804,8 @@ async fn offline_launch_uses_local_files_without_manifest_cache_or_server() {
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         java_path: Some("/opt/java/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
     let client = http::client().unwrap();
     let session = Account::offline("Steve").unwrap().session();
@@ -872,11 +847,7 @@ async fn automatic_offline_fallback_launches_when_manifest_and_runtime_are_unrea
 
     let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
     seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
-    let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Instance::default()
-    };
+    let instance = Instance::new("main", "1.20.1");
     let client = http::client().unwrap();
     let session = Account::offline("Steve").unwrap().session();
     let (events, _receiver) = unbounded_channel();
@@ -952,11 +923,9 @@ async fn offline_launch_loads_installed_fabric_instance_without_network() {
     );
 
     let instance = Instance {
-        name: "modded".to_owned(),
-        version: "1.20.1".to_owned(),
         loader: Some(Loader::fabric("0.16.9")),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("modded", "1.20.1")
     };
     let client = http::client().unwrap();
     let session = Account::offline("Steve").unwrap().session();
@@ -988,10 +957,8 @@ async fn offline_launch_reports_not_installed_when_version_is_missing() {
     let dir = fresh_dir("launcher-offline-missing");
     let paths = Paths::new(dir.join("kiri"));
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         java_path: Some("/usr/bin/java".into()),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
     let (events, _receiver) = unbounded_channel();
 

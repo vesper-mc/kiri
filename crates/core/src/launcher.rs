@@ -184,7 +184,7 @@ impl<'a> Launcher<'a> {
         }
 
         let paths = self.paths.clone();
-        let directory = paths.instance_resources(&instance.name);
+        let directory = paths.instance_resources(&instance.id);
         tokio::task::spawn_blocking(move || {
             assets::lay_out_by_name(&index, &paths, &directory)?;
             Ok(index)

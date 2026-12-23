@@ -8,11 +8,14 @@ use kiri_command::{Argument, Command, Many, Reader, Suggestion, U32, Word, quote
 use kiri_core::{
     Error as CoreError, backup,
     instance::{Instance, QuickPlay, Resolution},
+    paths::Paths,
     registry::instance::{self, InstanceRegistry},
+    world,
 };
 use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_meta::loader::LoaderKind;
 use kiri_mods::{
+    content::{ContentFiles, ContentKind},
     manager::ModManager,
     migrate::{IncompatibleAction, MigrationPlan},
 };
@@ -23,16 +26,18 @@ use crate::{
     command::{
         Ctx, FilePath, Node,
         action::{
-            Action, EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice,
-            RegistryAction,
+            Action, ContentPlace, EnvEdit, InstanceAction, InstanceAdd, InstanceSetting,
+            LoaderChoice, RegistryAction,
         },
         candidates::Candidates,
+        content::content_files,
         game_versions,
         install::{install, install_loader, require_version, spawn_summary, verify_version},
         instance_names,
         listed::loader_name,
         loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
         migrate_flags::{MigrateFlagsArg, ParsedMigrateFlags},
+        open, other_launcher,
         registry::{self, find},
         string,
     },
@@ -43,6 +48,7 @@ use crate::{
 pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
     let mut registry = InstanceRegistry::load(context.paths())?;
     let theme = context.theme().current();
+    warn_about_unreadable(&registry, &theme);
     match action {
         InstanceAction::Registry(action) => {
             registry::execute(
@@ -77,6 +83,18 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
             export(context, registry, &instance, output).await
         }
         InstanceAction::Import { file, name } => import(context, registry, &file, name).await,
+        InstanceAction::ImportFrom {
+            launcher,
+            instance,
+            name,
+        } => other_launcher::import(context, registry, launcher, instance.as_deref(), name).await,
+        InstanceAction::Open { instance } => {
+            let directory = context
+                .paths()
+                .instance_game_dir(&find(&registry, &instance)?.id);
+            println!("{}", directory.display());
+            open::open(&directory)
+        }
         InstanceAction::Migrate {
             instance,
             version,
@@ -104,13 +122,29 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
     }
 }
 
+fn warn_about_unreadable(registry: &InstanceRegistry, theme: &Theme) {
+    let style = Style::stderr(theme);
+    for broken in registry.unreadable() {
+        eprintln!(
+            "{} {} {}",
+            style.warning("cannot read instance"),
+            style.accent(broken.id.as_str()),
+            style.muted(&format!("({})", broken.error)),
+        );
+    }
+}
+
 pub fn settings(instance: &Instance) -> String {
     settings_styled(instance, &Theme::default(), false)
 }
 
 pub fn settings_styled(instance: &Instance, theme: &Theme, colored: bool) -> String {
     let style = theme.style(colored);
-    let loader = loader_name(instance);
+    let description = match &instance.description {
+        Some(description) => style.text(description),
+        None => style.muted("none"),
+    };
+    let loader = loader_name(instance.loader.as_ref());
     let loader_styled = if instance.loader.is_some() {
         style.service(&loader)
     } else {
@@ -165,9 +199,10 @@ pub fn settings_styled(instance: &Instance, theme: &Theme, colored: bool) -> Str
         style.text(&formatted)
     };
     format!(
-        "{}{}\n{}{}\n{}{loader_styled}\n{}{memory}\n{}{java}\n{}{jvm_args}\n{}{resolution}\n{}{demo}\n{}{quick_play}\n{}{quick_play_path}\n{}{wrapper}\n{}{env}",
+        "{}{}\n{}{description}\n{}{}\n{}{loader_styled}\n{}{memory}\n{}{java}\n{}{jvm_args}\n{}{resolution}\n{}{demo}\n{}{quick_play}\n{}{quick_play_path}\n{}{wrapper}\n{}{env}",
         style.prompt("name             "),
         style.accent(&instance.name),
+        style.prompt("description      "),
         style.prompt("version          "),
         style.accent(&instance.version),
         style.prompt("loader           "),
@@ -196,10 +231,8 @@ pub async fn add(
         .as_ref()
         .map_or_else(String::new, |loader| format!(", {loader}"));
     registry.add(Instance {
-        name: arguments.name.clone(),
-        version: version.clone(),
         loader,
-        ..Instance::default()
+        ..Instance::new(&arguments.name, &version)
     })?;
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
@@ -222,6 +255,14 @@ async fn edit(
     let existing = find(registry, name)?.clone();
     let java = existing.java_path.as_deref();
     match setting {
+        InstanceSetting::Name(new_name) => {
+            return rename(context, registry, &existing.name, &new_name);
+        }
+        InstanceSetting::Description(description) => {
+            registry.update(&existing.name, |instance| {
+                instance.description = description;
+            })?;
+        }
         InstanceSetting::Version(version) => {
             let vanilla = install(context, &version).await?;
             let loader = match &existing.loader {
@@ -302,6 +343,25 @@ async fn edit(
     Ok(())
 }
 
+fn rename(
+    context: &Context,
+    registry: &mut InstanceRegistry,
+    name: &str,
+    new_name: &str,
+) -> Result<()> {
+    registry.rename(name, new_name)?;
+    let theme = context.theme().current();
+    let style = Style::stdout(&theme);
+    println!(
+        "{} {} {} {}",
+        style.info("renamed instance"),
+        style.accent(name),
+        style.muted("to"),
+        style.accent(new_name),
+    );
+    Ok(())
+}
+
 async fn duplicate(
     context: &Context,
     mut registry: InstanceRegistry,
@@ -333,7 +393,8 @@ async fn export(
     output: Option<PathBuf>,
 ) -> Result<()> {
     let stored_name = find(&registry, instance)?.name.clone();
-    let output = output.unwrap_or_else(|| PathBuf::from(format!("{stored_name}.zip")));
+    let output = output
+        .unwrap_or_else(|| PathBuf::from(format!("{}.zip", kiri_fs::to_file_name(&stored_name))));
     let source_name = stored_name.clone();
     let output_path = output.clone();
     let files =
@@ -379,28 +440,10 @@ async fn import(
 }
 
 fn default_instance_name(path: &Path) -> String {
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("instance");
-    let mut result = String::with_capacity(stem.len());
-    let mut previous_dash = false;
-    for ch in stem.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
-            result.push(ch);
-            previous_dash = false;
-        } else if !previous_dash {
-            result.push('-');
-            previous_dash = true;
-        }
-    }
-
-    let trimmed = result.trim_start_matches(['.', '-']).trim_end_matches('-');
-    if trimmed.is_empty() {
-        "instance".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().trim().to_owned())
+        .filter(|name| instance::validate_name(name).is_ok())
+        .unwrap_or_else(|| "instance".to_owned())
 }
 
 struct MigrateArgs {
@@ -421,8 +464,7 @@ async fn migrate(
     let existing = find(&registry, &args.instance)?.clone();
     if let Some(target) = &args.to {
         instance::validate_name(target)?;
-        if registry.entries().get(target).is_some() || context.paths().instance_dir(target).exists()
-        {
+        if registry.entries().get(target).is_some() {
             return Err(CoreError::AlreadyExists {
                 what: "instance",
                 name: target.clone(),
@@ -450,8 +492,7 @@ async fn migrate(
     let (plan_events, _plan_receiver) = unbounded_channel();
     let plan = ModManager::new(
         context.client()?,
-        context.paths().instance_mods_dir(&existing.name),
-        context.paths().instance_mods_json(&existing.name),
+        mod_files(context.paths(), &existing)?,
         &plan_events,
     )
     .plan_migration(&args.version, target_loader_kind)
@@ -475,15 +516,15 @@ async fn migrate(
 
     if args.backup {
         let paths = context.paths().clone();
-        let source_name = existing.name.clone();
+        let source = existing.clone();
         let (world_backups, config_backup) = tokio::task::spawn_blocking(move || {
             let mut worlds = Vec::new();
-            for world in backup::list_worlds(&paths, &source_name)? {
-                let result = backup::backup_world(&paths, &source_name, &world, None)?;
-                worlds.push((world, result.name));
+            for world in world::list(&paths, &source.id)? {
+                let result = backup::backup_world(&paths, &source, &world.directory, None)?;
+                worlds.push((world.name, result.name));
             }
 
-            let config = match backup::backup_config(&paths, &source_name, None) {
+            let config = match backup::backup_config(&paths, &source, None) {
                 Ok(result) => Some(result.name),
                 Err(CoreError::NotFound {
                     what: "config files",
@@ -523,7 +564,7 @@ async fn migrate(
     )
     .await?;
 
-    let (mut registry, target_name) = if let Some(new_name) = args.to {
+    let (mut registry, target) = if let Some(new_name) = args.to {
         let source_name = existing.name.clone();
         let (registry, duplicated) = tokio::task::spawn_blocking(move || {
             let duplicated = registry.duplicate(&source_name, &new_name)?;
@@ -537,15 +578,15 @@ async fn migrate(
             style.muted("to"),
             style.accent(&duplicated.name),
         );
-        (registry, duplicated.name)
+        (registry, duplicated)
     } else {
-        (registry, existing.name.clone())
+        (registry, existing.clone())
     };
     if !plan.is_empty() {
-        apply_mod_migration(context, &target_name, &plan, incompatible_action, &theme).await?;
+        apply_mod_migration(context, &target, &plan, incompatible_action, &theme).await?;
     }
 
-    registry.update(&target_name, |instance| {
+    registry.update(&target.name, |instance| {
         instance.version = args.version.clone();
         instance.loader = installed_loader.clone();
     })?;
@@ -556,15 +597,23 @@ async fn migrate(
     println!(
         "{} {} {}",
         style.info("migrated instance"),
-        style.accent(&target_name),
+        style.accent(&target.name),
         style.muted(&format!("({}{loader_summary})", args.version)),
     );
     Ok(())
 }
 
+fn mod_files(paths: &Paths, instance: &Instance) -> kiri_core::Result<ContentFiles> {
+    let place = ContentPlace {
+        kind: ContentKind::Mod,
+        world: None,
+    };
+    content_files(paths, &instance.id, &place)
+}
+
 async fn apply_mod_migration(
     context: &Context,
-    instance_name: &str,
+    instance: &Instance,
     plan: &MigrationPlan,
     incompatible_action: IncompatibleAction,
     theme: &Theme,
@@ -573,8 +622,7 @@ async fn apply_mod_migration(
     let summary = spawn_summary(receiver, theme.clone());
     let result = ModManager::new(
         context.client()?,
-        context.paths().instance_mods_dir(instance_name),
-        context.paths().instance_mods_json(instance_name),
+        mod_files(context.paths(), instance)?,
         &events,
     )
     .apply_migration(plan, incompatible_action)
@@ -605,7 +653,7 @@ fn print_migration_report(
     incompatible_action: IncompatibleAction,
     style: &Style,
 ) {
-    let from_loader = loader_name(existing);
+    let from_loader = loader_name(existing.loader.as_ref());
     let to_loader = target_loader.map_or_else(|| "vanilla".to_owned(), |kind| kind.to_string());
     let destination = match &args.to {
         Some(target) => format!(" -> {target}"),
@@ -637,8 +685,8 @@ fn print_migration_report(
             println!(
                 "  {} {} -> {}{disabled}",
                 style.accent(&upgrade.current.slug),
-                style.muted(&upgrade.current.version_number),
-                style.text(&upgrade.target.version_number),
+                style.muted(upgrade.current.version()),
+                style.text(upgrade.target.version()),
             );
         }
     }
@@ -649,7 +697,7 @@ fn print_migration_report(
             println!(
                 "  {} {}",
                 style.text(&entry.slug),
-                style.muted(&entry.version_number)
+                style.muted(entry.version())
             );
         }
     }
@@ -659,8 +707,8 @@ fn print_migration_report(
         for dependency in &plan.new_dependencies {
             println!(
                 "  {} {}",
-                style.accent(&dependency.entry.slug),
-                style.muted(&dependency.entry.version_number),
+                style.accent(&dependency.slug),
+                style.muted(dependency.version()),
             );
         }
     }
@@ -691,7 +739,7 @@ fn print_migration_report(
             println!(
                 "  {} {}",
                 style.accent(&orphan.entry.slug),
-                style.muted(&orphan.entry.version_number),
+                style.muted(orphan.entry.version()),
             );
         }
     }
@@ -744,6 +792,20 @@ pub(crate) fn command() -> Node {
         .then(duplicate_command())
         .then(export_command())
         .then(import_command())
+        .then(other_launcher::command())
+        .then(
+            Command::literal("open")
+                .help("Open the game directory in the file manager")
+                .then(
+                    Command::arg("instance", instance_names())
+                        .help("Instance name")
+                        .executes(|ctx| {
+                            Ok(Action::Instance(InstanceAction::Open {
+                                instance: string(ctx, "instance"),
+                            }))
+                        }),
+                ),
+        )
         .then(registry::remove(
             "instance",
             instance_names(),
@@ -1200,6 +1262,36 @@ fn edit_command() -> Node {
             Command::arg("instance", instance_names())
                 .help("Instance to edit")
                 .executes(|ctx| Ok(editing(ctx, None)))
+                .then(
+                    Command::literal("name")
+                        .alias("rename")
+                        .help("Rename the instance, keeping its worlds and backups")
+                        .then(
+                            Command::arg("name", Word::new())
+                                .help("New name for the instance")
+                                .executes(|ctx| {
+                                    Ok(set(ctx, InstanceSetting::Name(string(ctx, "name"))))
+                                }),
+                        ),
+                )
+                .then(
+                    Command::literal("description")
+                        .alias("desc")
+                        .help("Describe the instance")
+                        .then(
+                            Command::literal("default")
+                                .help("Remove the description")
+                                .executes(|ctx| Ok(set(ctx, InstanceSetting::Description(None)))),
+                        )
+                        .then(
+                            Command::arg("text", Many::new(Word::new()))
+                                .help("What the instance is for")
+                                .executes(|ctx| {
+                                    let text = ctx.get::<Vec<String>>("text").join(" ");
+                                    Ok(set(ctx, InstanceSetting::Description(Some(text))))
+                                }),
+                        ),
+                )
                 .then(
                     Command::literal("version")
                         .alias("ver")

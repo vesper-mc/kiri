@@ -1,5 +1,6 @@
 use kiri_auth::account::{Account, Credentials};
 use kiri_core::instance::Instance;
+use kiri_meta::loader::Loader;
 use kiri_registry::nameable::Nameable;
 
 pub trait Listed: Nameable {
@@ -8,11 +9,8 @@ pub trait Listed: Nameable {
     fn columns(&self) -> Vec<String>;
 }
 
-pub fn loader_name(instance: &Instance) -> String {
-    instance
-        .loader
-        .as_ref()
-        .map_or_else(|| "vanilla".to_owned(), ToString::to_string)
+pub fn loader_name(loader: Option<&Loader>) -> String {
+    loader.map_or_else(|| "vanilla".to_owned(), ToString::to_string)
 }
 
 pub fn kind_of(account: &Account) -> &'static str {
@@ -26,7 +24,11 @@ impl Listed for Instance {
     const WHAT: &'static str = "instance";
 
     fn columns(&self) -> Vec<String> {
-        vec![self.name.clone(), self.version.clone(), loader_name(self)]
+        vec![
+            self.name.clone(),
+            self.version.clone(),
+            loader_name(self.loader.as_ref()),
+        ]
     }
 }
 

@@ -1,17 +1,16 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use kiri_core::instance::{Instance, QuickPlay, Resolution};
+use kiri_core::instance::{Instance, InstanceId, QuickPlay, Resolution};
 
 #[test]
 fn defaults_are_omitted_from_json() {
-    let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Instance::default()
-    };
+    let instance = Instance::new("main", "1.20.1");
 
     let json = serde_json::to_value(&instance).unwrap();
-    assert_eq!(json, serde_json::json!({ "version": "1.20.1" }));
+    assert_eq!(
+        json,
+        serde_json::json!({ "name": "main", "version": "1.20.1" })
+    );
 }
 
 #[test]
@@ -34,11 +33,9 @@ fn wrapper_command_and_env_round_trip_through_json() {
         ("MANGOHUD_CONFIG".to_owned(), "fps_limit=60".to_owned()),
     ]);
     let instance = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         wrapper_command: vec!["gamemoderun".to_owned(), "mangohud".to_owned()],
         env: env.clone(),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
 
     let value = serde_json::to_value(&instance).unwrap();
@@ -67,8 +64,6 @@ fn launch_settings_round_trip_through_json() {
         QuickPlay::Realms("realm-42".to_owned()),
     ] {
         let instance = Instance {
-            name: "main".to_owned(),
-            version: "1.20.1".to_owned(),
             resolution: Some(Resolution {
                 width: 1280,
                 height: 720,
@@ -76,7 +71,7 @@ fn launch_settings_round_trip_through_json() {
             demo: true,
             quick_play: Some(quick_play.clone()),
             quick_play_path: Some(PathBuf::from("/tmp/quickplay.json")),
-            ..Instance::default()
+            ..Instance::new("main", "1.20.1")
         };
 
         let json = serde_json::to_string(&instance).unwrap();
@@ -86,4 +81,24 @@ fn launch_settings_round_trip_through_json() {
         assert_eq!(parsed.quick_play, Some(quick_play));
         assert_eq!(parsed.quick_play_path, instance.quick_play_path);
     }
+}
+
+#[test]
+fn generated_ids_differ_and_parse_again() {
+    let first = InstanceId::generate();
+    let second = InstanceId::generate();
+
+    assert_ne!(first, second);
+    assert_eq!(first.as_str().len(), 16);
+    assert_eq!(InstanceId::parse(first.as_str()), Some(first));
+}
+
+#[test]
+fn ids_are_plain_directory_names() {
+    ["main", "1.20.1", "Skyblock_2-final"]
+        .iter()
+        .for_each(|text| assert_eq!(InstanceId::parse(text).unwrap().to_string(), *text));
+    ["", ".", "..", "../x", "a/b", ".hidden", "a b", "a\\b", "ü"]
+        .iter()
+        .for_each(|text| assert_eq!(InstanceId::parse(text), None, "{text:?}"));
 }

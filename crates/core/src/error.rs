@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf};
 
 use kiri_fs::UnsafePath;
-use kiri_meta::{libraries::LibraryError, maven::InvalidMavenCoordinate};
+use kiri_meta::{libraries::LibraryError, maven::InvalidMavenCoordinate, nbt::NbtError};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -37,6 +37,21 @@ pub enum Error {
     #[error("invalid instance archive {}: {reason}", path.display())]
     InvalidArchive { path: PathBuf, reason: String },
 
+    #[error("no Minecraft world (level.dat) in {}", path.display())]
+    NotAWorld { path: PathBuf },
+
+    #[error("{} contains more than one world", path.display())]
+    SeveralWorlds { path: PathBuf },
+
+    #[error("several worlds are called {name}; use the directory name instead")]
+    AmbiguousWorld { name: String },
+
+    #[error("cannot read {}: {source}", path.display())]
+    Nbt { path: PathBuf, source: NbtError },
+
+    #[error("options must be single lines, and their names cannot contain a colon: {key}")]
+    InvalidOption { key: String },
+
     #[error("background task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 
@@ -50,13 +65,11 @@ pub enum Error {
     NotInstalled { what: &'static str, name: String },
 
     #[error(
-        "invalid instance name: {name:?} (use letters, digits, `-`, `_` and `.`, not starting with `.`)"
+        "invalid instance name: {name:?} (it must not be empty, start or end with a space, or contain control characters)"
     )]
     InvalidInstanceName { name: String },
 
-    #[error(
-        "invalid backup name: {name:?} (use letters, digits, `-`, `_` and `.`, not starting with `.`)"
-    )]
+    #[error("invalid backup name: {name:?} (it must work as a file name on every system)")]
     InvalidBackupName { name: String },
 
     #[error("{what} already exists: {name}")]

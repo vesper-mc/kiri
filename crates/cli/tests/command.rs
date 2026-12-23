@@ -8,8 +8,14 @@ mod action;
 mod backup;
 #[path = "command/candidates.rs"]
 mod candidates;
+#[path = "command/config_file.rs"]
+mod config_file;
 #[path = "command/confirm.rs"]
 mod confirm;
+#[path = "command/content.rs"]
+mod content;
+#[path = "command/game_file.rs"]
+mod game_file;
 #[path = "command/install.rs"]
 mod install;
 #[path = "command/instance.rs"]
@@ -24,16 +30,24 @@ mod loader_tag;
 mod login;
 #[path = "command/modpack.rs"]
 mod modpack;
-#[path = "command/mods.rs"]
-mod mods;
+#[path = "command/open.rs"]
+mod open;
+#[path = "command/options.rs"]
+mod options;
+#[path = "command/other_launcher.rs"]
+mod other_launcher;
 #[path = "command/path_complete.rs"]
 mod path_complete;
 #[path = "command/registry.rs"]
 mod registry;
+#[path = "command/server.rs"]
+mod server;
 #[path = "command/theme.rs"]
 mod theme;
 #[path = "command/version_row.rs"]
 mod version_row;
+#[path = "command/world.rs"]
+mod world;
 
 use std::fs;
 
@@ -55,16 +69,10 @@ fn candidates() -> Candidates {
         .to_vec();
     candidates.instances = vec![
         Instance {
-            name: "main".to_owned(),
-            version: "1.20.1".to_owned(),
             loader: Some(Loader::fabric("0.16.9")),
-            ..Instance::default()
+            ..Instance::new("main", "1.20.1")
         },
-        Instance {
-            name: "play".to_owned(),
-            version: "1.19.4".to_owned(),
-            ..Instance::default()
-        },
+        Instance::new("play", "1.19.4"),
     ];
     candidates.accounts = vec![
         AccountCandidate {
@@ -337,6 +345,33 @@ fn instance_duplicate_parses_and_suggests_source_instances() {
     );
     assert_eq!(suggested("instance duplicate "), ["main", "play"]);
     assert_eq!(expected("instance duplicate main "), ["<name>"]);
+}
+
+#[test]
+fn instance_edit_renames() {
+    assert_eq!(
+        action("instance edit main name survival"),
+        editing(InstanceSetting::Name("survival".to_owned()))
+    );
+    assert_eq!(
+        action("instance edit main rename survival"),
+        editing(InstanceSetting::Name("survival".to_owned()))
+    );
+    assert_eq!(expected("instance edit main name "), ["<name>"]);
+}
+
+#[test]
+fn instance_edit_describes() {
+    assert_eq!(
+        action("instance edit main description for the \"rainy days\""),
+        editing(InstanceSetting::Description(Some(
+            "for the rainy days".to_owned()
+        )))
+    );
+    assert_eq!(
+        action("instance edit main description default"),
+        editing(InstanceSetting::Description(None))
+    );
 }
 
 #[test]

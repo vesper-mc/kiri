@@ -1,0 +1,62 @@
+use std::path::PathBuf;
+
+use kiri_meta::{loader::LoaderKind, modrinth::loader_filters};
+
+use crate::store::Store;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentKind {
+    Mod,
+    ResourcePack,
+    ShaderPack,
+    DataPack,
+}
+
+impl ContentKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mod => "mod",
+            Self::ResourcePack => "resource pack",
+            Self::ShaderPack => "shader pack",
+            Self::DataPack => "datapack",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mod => ".jar",
+            Self::ResourcePack | Self::ShaderPack | Self::DataPack => ".zip",
+        }
+    }
+
+    pub(crate) fn search_type(self) -> &'static str {
+        match self {
+            Self::Mod => "mod",
+            Self::ResourcePack => "resourcepack",
+            Self::ShaderPack => "shader",
+            Self::DataPack => "datapack",
+        }
+    }
+
+    /// Modrinth reports datapack projects as mods.
+    pub(crate) fn accepts_project_type(self, project_type: &str) -> bool {
+        project_type == self.search_type() || (self == Self::DataPack && project_type == "mod")
+    }
+
+    pub(crate) fn loader_filters(self, loader: Option<LoaderKind>) -> &'static [&'static str] {
+        match self {
+            Self::Mod => loader.map_or(&[], loader_filters),
+            Self::ResourcePack => &["minecraft"],
+            Self::ShaderPack => &[],
+            Self::DataPack => &["datapack"],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ContentFiles {
+    pub kind: ContentKind,
+    pub directory: PathBuf,
+    pub manifest: PathBuf,
+    pub store: Store,
+}

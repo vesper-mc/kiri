@@ -14,7 +14,7 @@ mod unix {
 
     use kiri_auth::account::{self, Account, Session};
     use kiri_core::{
-        instance::{Instance, QuickPlay, Resolution},
+        instance::{Instance, InstanceId, QuickPlay, Resolution},
         launch::{Launch, LaunchCommand, LaunchOptions, ResolutionOverride},
         paths::Paths,
     };
@@ -56,9 +56,8 @@ mod unix {
 
     fn steve() -> Instance {
         Instance {
-            name: "main".to_owned(),
-            version: "1.20.1".to_owned(),
-            ..Instance::default()
+            id: InstanceId::parse("main").unwrap(),
+            ..Instance::new("Steve's world", "1.20.1")
         }
     }
 

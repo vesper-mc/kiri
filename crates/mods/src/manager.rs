@@ -17,8 +17,10 @@ use reqwest::Client;
 
 use crate::{
     client::ModrinthClient,
+    content::{ContentFiles, ContentKind},
     error::{Error, Result},
-    manifest::{InstalledMod, ModManifest},
+    manifest::{InstalledMod, ModManifest, ModrinthSource},
+    store::hash_file,
 };
 
 const DISABLED_SUFFIX: &str = ".disabled";
@@ -77,12 +79,13 @@ pub struct UpdateOutcome {
 
 pub(crate) struct PlannedInstall {
     pub(crate) entry: InstalledMod,
-    pub(crate) url: String,
     pub(crate) preserve_disabled: bool,
 }
 
-pub fn list_mods(mods_dir: &Path, manifest_path: &Path) -> Result<ModList> {
-    let manifest = ModManifest::load(manifest_path)?;
+pub fn list_mods(files: &ContentFiles) -> Result<ModList> {
+    let mods_dir = files.directory.as_path();
+    let extension = files.kind.extension();
+    let manifest = ModManifest::load(&files.manifest)?;
     let mut managed = Vec::new();
     let mut managed_files = HashSet::new();
     for entry in manifest.entries().iter().cloned() {
@@ -105,13 +108,13 @@ pub fn list_mods(mods_dir: &Path, manifest_path: &Path) -> Result<ModList> {
                     continue;
                 }
 
-                if filename.ends_with(".jar") {
+                if filename.ends_with(extension) {
                     unmanaged.push(UnmanagedMod {
                         filename: filename.to_owned(),
                         enabled: true,
                     });
                 } else if let Some(base) = filename.strip_suffix(DISABLED_SUFFIX)
-                    && base.ends_with(".jar")
+                    && base.ends_with(extension)
                 {
                     unmanaged.push(UnmanagedMod {
                         filename: base.to_owned(),
@@ -135,23 +138,16 @@ pub fn list_mods(mods_dir: &Path, manifest_path: &Path) -> Result<ModList> {
 pub struct ModManager<'a> {
     pub(crate) http: &'a Client,
     pub(crate) api: ModrinthClient<'a>,
-    pub(crate) mods_dir: PathBuf,
-    pub(crate) manifest_path: PathBuf,
+    pub(crate) files: ContentFiles,
     pub(crate) events: &'a EventSender,
 }
 
 impl<'a> ModManager<'a> {
-    pub fn new(
-        http: &'a Client,
-        mods_dir: PathBuf,
-        manifest_path: PathBuf,
-        events: &'a EventSender,
-    ) -> Self {
+    pub fn new(http: &'a Client, files: ContentFiles, events: &'a EventSender) -> Self {
         Self {
             http,
             api: ModrinthClient::new(http),
-            mods_dir,
-            manifest_path,
+            files,
             events,
         }
     }
@@ -162,7 +158,7 @@ impl<'a> ModManager<'a> {
     }
 
     pub fn list(&self) -> Result<ModList> {
-        list_mods(&self.mods_dir, &self.manifest_path)
+        list_mods(&self.files)
     }
 
     pub fn enable(&self, target: &str) -> Result<ModToggle> {
@@ -174,12 +170,12 @@ impl<'a> ModManager<'a> {
     }
 
     fn set_enabled(&self, target: &str, enabled: bool) -> Result<ModToggle> {
-        let manifest = ModManifest::load(&self.manifest_path)?;
-        let resolved = resolve_target(&manifest, target)?;
+        let manifest = ModManifest::load(&self.files.manifest)?;
+        let resolved = resolve_target(self.files.kind, &manifest, target)?;
         let (name, filename, is_managed) = (resolved.name, resolved.filename, resolved.managed);
 
-        let enabled_path = self.mods_dir.join(&filename);
-        let disabled_path = self.mods_dir.join(disabled_filename(&filename));
+        let enabled_path = self.files.directory.join(&filename);
+        let disabled_path = self.files.directory.join(disabled_filename(&filename));
         let enabled_exists = enabled_path.is_file();
         let disabled_exists = disabled_path.is_file();
         if enabled_exists && disabled_exists {
@@ -201,7 +197,7 @@ impl<'a> ModManager<'a> {
             let (what, missing_name) = if is_managed {
                 ("mod file", filename)
             } else {
-                ("mod", target.to_owned())
+                (self.files.kind.name(), target.to_owned())
             };
             return Err(Error::NotFound {
                 what,
@@ -253,20 +249,25 @@ impl<'a> ModManager<'a> {
         slug_or_id: &str,
         version_filter: Option<&str>,
         game_version: &str,
-        loader: LoaderKind,
+        loader: Option<LoaderKind>,
     ) -> Result<InstallOutcome> {
-        let mut manifest = ModManifest::load(&self.manifest_path)?;
+        let mut manifest = ModManifest::load(&self.files.manifest)?;
         let project = self.api.project(slug_or_id).await?;
-        if project.project_type != "mod" {
-            return Err(Error::NotAMod {
+        if !self.files.kind.accepts_project_type(&project.project_type) {
+            return Err(Error::WrongProjectType {
                 slug: project.slug,
                 kind: project.project_type,
+                expected: self.files.kind.name(),
             });
         }
 
         let versions = self
             .api
-            .project_versions(&project.id, game_version, loader)
+            .project_versions(
+                &project.id,
+                game_version,
+                self.files.kind.loader_filters(loader),
+            )
             .await?;
         let selected = select_version(&versions, version_filter).ok_or_else(|| {
             Error::NoCompatibleVersion {
@@ -281,15 +282,10 @@ impl<'a> ModManager<'a> {
         visited.insert(project.id.clone());
         let root_file = require_file(&project.slug, selected)?;
         let root_entry = installed_entry(&project, selected, root_file, false)?;
-        let mut queue: VecDeque<Dependency> = selected
-            .dependencies
-            .iter()
-            .filter(|dependency| dependency.dependency_type == DependencyType::Required)
-            .cloned()
-            .collect();
+        let mut queue: VecDeque<Dependency> =
+            self.required_dependencies(selected).cloned().collect();
         planned.push(PlannedInstall {
             entry: root_entry,
-            url: root_file.url.clone(),
             preserve_disabled: false,
         });
 
@@ -313,9 +309,9 @@ impl<'a> ModManager<'a> {
         &self,
         target: Option<&str>,
         game_version: &str,
-        loader: LoaderKind,
+        loader: Option<LoaderKind>,
     ) -> Result<UpdateOutcome> {
-        let mut manifest = ModManifest::load(&self.manifest_path)?;
+        let mut manifest = ModManifest::load(&self.files.manifest)?;
         let candidates: Vec<InstalledMod> = match target {
             Some(slug) => vec![
                 manifest
@@ -323,7 +319,7 @@ impl<'a> ModManager<'a> {
                     .or_else(|| manifest.get_by_project_id(slug))
                     .cloned()
                     .ok_or_else(|| Error::NotFound {
-                        what: "mod",
+                        what: self.files.kind.name(),
                         name: slug.to_owned(),
                     })?,
             ],
@@ -338,9 +334,21 @@ impl<'a> ModManager<'a> {
         let mut queue: VecDeque<Dependency> = VecDeque::new();
 
         for current in candidates {
+            let Some(source) = &current.modrinth else {
+                if target.is_some() {
+                    return Err(Error::LocalFile { name: current.slug });
+                }
+
+                skipped.push((current.slug, "added from a local file".to_owned()));
+                continue;
+            };
             let versions = self
                 .api
-                .project_versions(&current.project_id, game_version, loader)
+                .project_versions(
+                    &source.project_id,
+                    game_version,
+                    self.files.kind.loader_filters(loader),
+                )
                 .await?;
             let Some(latest) = select_version(&versions, None) else {
                 if target.is_some() {
@@ -353,47 +361,33 @@ impl<'a> ModManager<'a> {
 
                 skipped.push((
                     current.slug,
-                    format!("no version for Minecraft {game_version} ({loader})"),
+                    match loader {
+                        Some(loader) => {
+                            format!("no version for Minecraft {game_version} ({loader})")
+                        }
+                        None => format!("no version for Minecraft {game_version}"),
+                    },
                 ));
                 continue;
             };
 
-            if latest.id == current.version_id {
+            if latest.id == source.version_id {
                 up_to_date += 1;
                 continue;
             }
 
             let file = require_file(&current.slug, latest)?;
             kiri_fs::safe_segment(&file.filename)?;
-            visited.insert(current.project_id.clone());
+            visited.insert(source.project_id.clone());
             updated.push(ModUpdate {
                 slug: current.slug.clone(),
-                from_version: current.version_number.clone(),
+                from_version: source.version_number.clone(),
                 to_version: latest.version_number.clone(),
             });
-            queue.extend(
-                latest
-                    .dependencies
-                    .iter()
-                    .filter(|dependency| dependency.dependency_type == DependencyType::Required)
-                    .cloned(),
-            );
-            let preserve_disabled = is_disabled(&self.mods_dir, &current.filename);
+            queue.extend(self.required_dependencies(latest).cloned());
+            let preserve_disabled = is_disabled(&self.files.directory, &current.filename);
             planned.push(PlannedInstall {
-                entry: InstalledMod {
-                    project_id: current.project_id,
-                    slug: current.slug,
-                    title: current.title,
-                    version_id: latest.id.clone(),
-                    version_number: latest.version_number.clone(),
-                    filename: file.filename.clone(),
-                    sha1: file.hashes.sha1.clone(),
-                    size: file.size,
-                    url: Some(file.url.clone()),
-                    sha512: file.hashes.sha512.clone(),
-                    dependency: current.dependency,
-                },
-                url: file.url.clone(),
+                entry: current.with_version(latest, file),
                 preserve_disabled,
             });
         }
@@ -427,15 +421,18 @@ impl<'a> ModManager<'a> {
     }
 
     pub fn remove(&self, target: &str) -> Result<ModRemoval> {
-        let mut manifest = ModManifest::load(&self.manifest_path)?;
-        let resolved = resolve_target(&manifest, target)?;
-        let enabled_path = self.mods_dir.join(&resolved.filename);
-        let disabled_path = self.mods_dir.join(disabled_filename(&resolved.filename));
+        let mut manifest = ModManifest::load(&self.files.manifest)?;
+        let resolved = resolve_target(self.files.kind, &manifest, target)?;
+        let enabled_path = self.files.directory.join(&resolved.filename);
+        let disabled_path = self
+            .files
+            .directory
+            .join(disabled_filename(&resolved.filename));
         if resolved.managed {
             remove_if_present(&enabled_path)?;
             remove_if_present(&disabled_path)?;
             manifest.remove(&resolved.name);
-            manifest.save(&self.manifest_path)?;
+            manifest.save(&self.files.manifest)?;
             return Ok(ModRemoval {
                 name: resolved.name,
                 filename: resolved.filename,
@@ -446,7 +443,7 @@ impl<'a> ModManager<'a> {
         if target.ends_with(DISABLED_SUFFIX) {
             if !disabled_path.is_file() {
                 return Err(Error::NotFound {
-                    what: "mod",
+                    what: self.files.kind.name(),
                     name: target.to_owned(),
                 });
             }
@@ -455,7 +452,7 @@ impl<'a> ModManager<'a> {
         } else {
             if !enabled_path.is_file() && !disabled_path.is_file() {
                 return Err(Error::NotFound {
-                    what: "mod",
+                    what: self.files.kind.name(),
                     name: target.to_owned(),
                 });
             }
@@ -478,7 +475,7 @@ impl<'a> ModManager<'a> {
         queue: &mut VecDeque<Dependency>,
         planned: &mut Vec<PlannedInstall>,
         game_version: &str,
-        loader: LoaderKind,
+        loader: Option<LoaderKind>,
     ) -> Result<()> {
         while let Some(dependency) = queue.pop_front() {
             let (project, version) = match (dependency.version_id, dependency.project_id) {
@@ -510,7 +507,11 @@ impl<'a> ModManager<'a> {
                     let project = self.api.project(&project_id).await?;
                     let versions = self
                         .api
-                        .project_versions(&project.id, game_version, loader)
+                        .project_versions(
+                            &project.id,
+                            game_version,
+                            self.files.kind.loader_filters(loader),
+                        )
                         .await?;
                     let version = select_version(&versions, None).cloned().ok_or_else(|| {
                         Error::NoCompatibleVersion {
@@ -527,16 +528,9 @@ impl<'a> ModManager<'a> {
             visited.insert(project.id.clone());
             let file = require_file(&project.slug, &version)?;
             let entry = installed_entry(&project, &version, file, true)?;
-            queue.extend(
-                version
-                    .dependencies
-                    .iter()
-                    .filter(|next| next.dependency_type == DependencyType::Required)
-                    .cloned(),
-            );
+            queue.extend(self.required_dependencies(&version).cloned());
             planned.push(PlannedInstall {
                 entry,
-                url: file.url.clone(),
                 preserve_disabled: false,
             });
         }
@@ -544,18 +538,133 @@ impl<'a> ModManager<'a> {
         Ok(())
     }
 
-    pub(crate) async fn download_planned(&self, planned: &[PlannedInstall]) -> Result<()> {
-        let downloads: Vec<Download<'_>> = planned
-            .iter()
-            .map(|item| Download {
-                url: Cow::Borrowed(&item.url),
-                path: self.mods_dir.join(&item.entry.filename),
-                sha1: Some(&item.entry.sha1),
-                size: Some(item.entry.size),
+    fn required_dependencies<'v>(
+        &self,
+        version: &'v ProjectVersion,
+    ) -> impl Iterator<Item = &'v Dependency> + use<'v> {
+        let is_mod = self.files.kind == ContentKind::Mod;
+        version.dependencies.iter().filter(move |dependency| {
+            is_mod && dependency.dependency_type == DependencyType::Required
+        })
+    }
+
+    pub async fn add_files(&self, files: &[PathBuf]) -> Result<InstallOutcome> {
+        let mut manifest = ModManifest::load(&self.files.manifest)?;
+        let mut planned = Vec::with_capacity(files.len());
+        for file in files {
+            let entry = self.identify(file).await?;
+            let target = self.files.directory.join(&entry.filename);
+            let is_known = manifest
+                .entries()
+                .iter()
+                .any(|existing| existing.filename == entry.filename);
+            if !is_known && target.exists() && hash_file(&target)?.sha1 != entry.sha1 {
+                return Err(Error::FileExists { path: target });
+            }
+
+            planned.push((file, entry));
+        }
+
+        let _held = self.files.store.hold()?;
+        for (file, entry) in &planned {
+            self.files.store.insert(file, &entry.sha1)?;
+            self.link(entry)?;
+        }
+
+        let planned = planned
+            .into_iter()
+            .map(|(_, entry)| PlannedInstall {
+                entry,
+                preserve_disabled: false,
             })
             .collect();
+        let installed = self.commit_planned(&mut manifest, planned)?;
+        Ok(InstallOutcome { installed })
+    }
+
+    async fn identify(&self, path: &Path) -> Result<InstalledMod> {
+        let kind = self.files.kind;
+        let (filename, stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| Some((name, name.strip_suffix(kind.extension())?)))
+            .filter(|(_, stem)| !stem.is_empty())
+            .ok_or_else(|| Error::WrongFileType {
+                path: path.to_path_buf(),
+                expected: kind.name(),
+                extension: kind.extension(),
+            })?;
+        let filename = kiri_fs::safe_segment(filename)?;
+        let hash = hash_file(path)?;
+        let known = match self.find_by_hash(&hash.sha1).await {
+            Ok(known) => known,
+            Err(error) => {
+                tracing::warn!(%error, "could not ask Modrinth about {filename}, adding it as a local file");
+                None
+            }
+        };
+        let (slug, title, modrinth) = known.map_or_else(
+            || (stem.to_owned(), stem.to_owned(), None),
+            |(project, source)| (project.slug, project.title, Some(source)),
+        );
+        Ok(InstalledMod {
+            slug,
+            title,
+            filename: filename.to_owned(),
+            sha1: hash.sha1,
+            size: hash.size,
+            dependency: false,
+            modrinth,
+        })
+    }
+
+    async fn find_by_hash(&self, sha1: &str) -> Result<Option<(Project, ModrinthSource)>> {
+        let Some(version) = self.api.version_by_hash(sha1).await? else {
+            return Ok(None);
+        };
+        let Some(file) = version
+            .files
+            .iter()
+            .find(|file| file.hashes.sha1.eq_ignore_ascii_case(sha1))
+        else {
+            return Ok(None);
+        };
+
+        let project = self.api.project(&version.project_id).await?;
+        Ok(Some((project, ModrinthSource::new(&version, file))))
+    }
+
+    pub(crate) async fn download_planned(&self, planned: &[PlannedInstall]) -> Result<()> {
+        let downloads = planned
+            .iter()
+            .map(|item| {
+                let url = item
+                    .entry
+                    .modrinth
+                    .as_ref()
+                    .and_then(|source| source.url.as_deref())
+                    .ok_or_else(|| Error::LocalFile {
+                        name: item.entry.slug.clone(),
+                    })?;
+                Ok(Download {
+                    url: Cow::Borrowed(url),
+                    path: self.files.store.path(&item.entry.sha1)?,
+                    sha1: Some(&item.entry.sha1),
+                    size: Some(item.entry.size),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let _held = self.files.store.hold()?;
         download_all(self.http, &downloads, self.events).await?;
-        Ok(())
+        planned.iter().try_for_each(|item| self.link(&item.entry))
+    }
+
+    fn link(&self, entry: &InstalledMod) -> Result<()> {
+        let directory = &self.files.directory;
+        fs::create_dir_all(directory).map_err(|source| Error::io(directory, source))?;
+        let target = directory.join(&entry.filename);
+        kiri_fs::link_or_copy(self.files.store.path(&entry.sha1)?, &target)
+            .map_err(|source| Error::io(target, source))
     }
 
     pub(crate) fn commit_planned(
@@ -567,8 +676,8 @@ impl<'a> ModManager<'a> {
         for item in planned {
             let new_filename = kiri_fs::safe_segment(&item.entry.filename)?.to_owned();
             if item.preserve_disabled {
-                let enabled_path = self.mods_dir.join(&new_filename);
-                let disabled_path = self.mods_dir.join(disabled_filename(&new_filename));
+                let enabled_path = self.files.directory.join(&new_filename);
+                let disabled_path = self.files.directory.join(disabled_filename(&new_filename));
                 fs::rename(&enabled_path, &disabled_path)
                     .map_err(|source| Error::io(&enabled_path, source))?;
             }
@@ -576,14 +685,14 @@ impl<'a> ModManager<'a> {
             if let Some(previous) = manifest.upsert(item.entry.clone()) {
                 let prev_filename = kiri_fs::safe_segment(&previous.filename)?;
                 if prev_filename != new_filename {
-                    let old_file = self.mods_dir.join(prev_filename);
+                    let old_file = self.files.directory.join(prev_filename);
                     if let Err(error) = remove_if_present(&old_file) {
                         tracing::warn!(path = %old_file.display(), %error, "could not remove replaced mod jar");
                     }
                 }
 
                 if prev_filename != new_filename || !item.preserve_disabled {
-                    let old_disabled = self.mods_dir.join(disabled_filename(prev_filename));
+                    let old_disabled = self.files.directory.join(disabled_filename(prev_filename));
                     if let Err(error) = remove_if_present(&old_disabled) {
                         tracing::warn!(path = %old_disabled.display(), %error, "could not remove replaced disabled mod jar");
                     }
@@ -593,7 +702,7 @@ impl<'a> ModManager<'a> {
             installed.push(item.entry);
         }
 
-        manifest.save(&self.manifest_path)?;
+        manifest.save(&self.files.manifest)?;
         Ok(installed)
     }
 }
@@ -604,7 +713,11 @@ struct ResolvedTarget {
     managed: bool,
 }
 
-fn resolve_target(manifest: &ModManifest, target: &str) -> Result<ResolvedTarget> {
+fn resolve_target(
+    kind: ContentKind,
+    manifest: &ModManifest,
+    target: &str,
+) -> Result<ResolvedTarget> {
     let stripped = target.strip_suffix(DISABLED_SUFFIX).unwrap_or(target);
     let managed_match = manifest
         .get(target)
@@ -623,9 +736,9 @@ fn resolve_target(manifest: &ModManifest, target: &str) -> Result<ResolvedTarget
         }),
         None => {
             kiri_fs::safe_segment(stripped)?;
-            if !stripped.ends_with(".jar") {
+            if !stripped.ends_with(kind.extension()) {
                 return Err(Error::NotFound {
-                    what: "mod",
+                    what: kind.name(),
                     name: target.to_owned(),
                 });
             }
@@ -670,16 +783,12 @@ pub(crate) fn installed_entry(
 ) -> Result<InstalledMod> {
     kiri_fs::safe_segment(&file.filename)?;
     Ok(InstalledMod {
-        project_id: project.id.clone(),
         slug: project.slug.clone(),
         title: project.title.clone(),
-        version_id: version.id.clone(),
-        version_number: version.version_number.clone(),
         filename: file.filename.clone(),
         sha1: file.hashes.sha1.clone(),
         size: file.size,
-        url: Some(file.url.clone()),
-        sha512: file.hashes.sha512.clone(),
         dependency,
+        modrinth: Some(ModrinthSource::new(version, file)),
     })
 }

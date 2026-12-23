@@ -8,17 +8,20 @@ use std::{
 use anyhow::Result;
 use kiri_command::{Command, Many, Word};
 use kiri_core::{
-    Error as CoreError, instance::Instance, registry::instance::InstanceRegistry, time::StopWatch,
+    Error as CoreError,
+    instance::Instance,
+    registry::instance::{InstanceRegistry, validate_name},
+    time::StopWatch,
 };
 use kiri_meta::{
     loader::{Loader, LoaderKind},
     modrinth::select_version,
-    mrpack::sanitize_instance_name,
 };
 use kiri_mods::{
     Error as ModError,
     client::ModrinthClient,
     modpack::{self, ExportOptions},
+    store::Store,
 };
 use kiri_net::download::{Download, download_file};
 use kiri_registry::PersistedRegistry;
@@ -61,7 +64,8 @@ async fn import_archive(
     let stopwatch = StopWatch::new();
     let archive_path = file.to_path_buf();
     let info = tokio::task::spawn_blocking(move || modpack::inspect(&archive_path)).await??;
-    let instance_name = requested_name.unwrap_or_else(|| sanitize_instance_name(&info.index.name));
+    let instance_name = requested_name.unwrap_or_else(|| info.index.name.trim().to_owned());
+    validate_name(&instance_name)?;
     let mut registry = InstanceRegistry::load(context.paths())?;
     if registry.entries().get(&instance_name).is_some() {
         return Err(CoreError::AlreadyExists {
@@ -81,18 +85,24 @@ async fn import_archive(
         None,
     )
     .await?;
-    registry.add(Instance {
-        name: instance_name.clone(),
-        version: info.mc_version,
+    let instance = Instance {
         loader,
-        ..Instance::default()
-    })?;
+        ..Instance::new(&instance_name, info.mc_version)
+    };
+    let game_dir = context.paths().instance_game_dir(&instance.id);
+    registry.add(instance)?;
 
     let theme = context.theme().current();
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
-    let game_dir = context.paths().instance_game_dir(&instance_name);
-    let result = modpack::import(context.client()?, file, &game_dir, &events).await;
+    let result = modpack::import(
+        context.client()?,
+        file,
+        &game_dir,
+        &Store::new(context.paths().store()),
+        &events,
+    )
+    .await;
     drop(events);
     let outcome = match result {
         Ok(outcome) => outcome,
@@ -123,9 +133,11 @@ async fn export_instance(
 ) -> Result<()> {
     let registry = InstanceRegistry::load(context.paths())?;
     let instance = find(&registry, instance_name)?.clone();
-    let output = output.unwrap_or_else(|| PathBuf::from(format!("{}.mrpack", instance.name)));
-    let game_dir = context.paths().instance_game_dir(&instance.name);
-    let manifest_path = context.paths().instance_mods_json(&instance.name);
+    let output = output.unwrap_or_else(|| {
+        PathBuf::from(format!("{}.mrpack", kiri_fs::to_file_name(&instance.name)))
+    });
+    let game_dir = context.paths().instance_game_dir(&instance.id);
+    let manifest_path = context.paths().instance_mods_json(&instance.id);
     let output_path = output.clone();
     let name = instance.name.clone();
     let outcome = tokio::task::spawn_blocking(move || {

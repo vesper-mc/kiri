@@ -245,3 +245,11 @@ fn table_styles_enabled_and_disabled_cells() {
         "{colored:?}"
     );
 }
+
+#[test]
+fn file_sizes_use_the_largest_fitting_unit() {
+    assert_eq!(kiri_cli::ui::format::file_size(0), "0 B");
+    assert_eq!(kiri_cli::ui::format::file_size(1023), "1023 B");
+    assert_eq!(kiri_cli::ui::format::file_size(1536), "1.5 KiB");
+    assert_eq!(kiri_cli::ui::format::file_size(5 << 20), "5.0 MiB");
+}

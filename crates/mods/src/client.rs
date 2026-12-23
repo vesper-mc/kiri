@@ -7,7 +7,10 @@ use kiri_meta::{
 use reqwest::{Client, StatusCode};
 use serde::de::DeserializeOwned;
 
-use crate::error::{Error, Result};
+use crate::{
+    content::ContentKind,
+    error::{Error, Result},
+};
 
 const DEFAULT_BASE_URL: &str = "https://api.modrinth.com/v2";
 
@@ -32,11 +35,12 @@ impl<'a> ModrinthClient<'a> {
     pub async fn search(
         &self,
         query: &str,
+        kind: ContentKind,
         game_version: Option<&str>,
         loader: Option<LoaderKind>,
         limit: u32,
     ) -> Result<SearchResponse> {
-        self.search_projects(query, "mod", game_version, loader, limit)
+        self.search_projects(query, kind.search_type(), game_version, loader, limit)
             .await
     }
 
@@ -100,10 +104,13 @@ impl<'a> ModrinthClient<'a> {
         &self,
         id_or_slug: &str,
         game_version: &str,
-        loader: LoaderKind,
+        loaders: &[&str],
     ) -> Result<Vec<ProjectVersion>> {
-        let loaders = serde_json::to_string(loader_filters(loader))?;
-        let game_versions = serde_json::to_string(&[game_version])?;
+        let mut filters = vec![("game_versions", serde_json::to_string(&[game_version])?)];
+        if !loaders.is_empty() {
+            filters.push(("loaders", serde_json::to_string(loaders)?));
+        }
+
         let url = format!(
             "{}/project/{id_or_slug}/version",
             self.base_url.trim_end_matches('/')
@@ -111,7 +118,7 @@ impl<'a> ModrinthClient<'a> {
         let response = self
             .http
             .get(&url)
-            .query(&[("loaders", &loaders), ("game_versions", &game_versions)])
+            .query(&filters)
             .send()
             .await
             .map_err(|source| Error::http(&url, source))?;
@@ -144,6 +151,18 @@ impl<'a> ModrinthClient<'a> {
             self.base_url.trim_end_matches('/')
         );
         self.get_json(&url, "mod version", version_id).await
+    }
+
+    pub async fn version_by_hash(&self, sha1: &str) -> Result<Option<ProjectVersion>> {
+        let url = format!(
+            "{}/version_file/{sha1}?algorithm=sha1",
+            self.base_url.trim_end_matches('/')
+        );
+        match self.get_json(&url, "file", sha1).await {
+            Ok(version) => Ok(Some(version)),
+            Err(Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     async fn get_json<T: DeserializeOwned>(

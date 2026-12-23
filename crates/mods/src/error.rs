@@ -31,8 +31,28 @@ pub enum Error {
     #[error("{what} not found: {name}")]
     NotFound { what: &'static str, name: String },
 
-    #[error("{slug} is a {kind}, not a mod")]
-    NotAMod { slug: String, kind: String },
+    #[error("{slug} is a {kind}, not a {expected}")]
+    WrongProjectType {
+        slug: String,
+        kind: String,
+        expected: &'static str,
+    },
+
+    #[error("{} is not a {expected} file (*{extension})", path.display())]
+    WrongFileType {
+        path: PathBuf,
+        expected: &'static str,
+        extension: &'static str,
+    },
+
+    #[error("{name} was added from a local file, so there is nothing to update it from")]
+    LocalFile { name: String },
+
+    #[error("{} already exists with different contents", path.display())]
+    FileExists { path: PathBuf },
+
+    #[error("invalid sha1 hash: {hash:?}")]
+    InvalidHash { hash: String },
 
     #[error("{slug} is a {kind}, not a modpack")]
     NotAModpack { slug: String, kind: String },
@@ -46,11 +66,11 @@ pub enum Error {
     #[error("instance {instance} is vanilla and has no mod loader")]
     VanillaInstance { instance: String },
 
-    #[error("no version of {slug} matches Minecraft {game_version} ({loader})")]
+    #[error("no version of {slug} matches Minecraft {game_version}{}", loader_suffix(*loader))]
     NoCompatibleVersion {
         slug: String,
         game_version: String,
-        loader: LoaderKind,
+        loader: Option<LoaderKind>,
     },
 
     #[error("version {version} of {slug} has no downloadable file")]
@@ -77,4 +97,8 @@ impl Error {
             reason: reason.into(),
         }
     }
+}
+
+fn loader_suffix(loader: Option<LoaderKind>) -> String {
+    loader.map_or_else(String::new, |loader| format!(" ({loader})"))
 }

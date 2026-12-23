@@ -115,7 +115,7 @@ impl Launch<'_> {
         LaunchCommand {
             executable,
             arguments,
-            working_directory: self.paths.instance_game_dir(&self.instance.name),
+            working_directory: self.paths.instance_game_dir(&self.instance.id),
             env: self.instance.env.clone(),
         }
     }
@@ -222,7 +222,7 @@ impl Launch<'_> {
 
     fn game_assets(&self) -> PathBuf {
         if self.asset_index.map_to_resources {
-            self.paths.instance_resources(&self.instance.name)
+            self.paths.instance_resources(&self.instance.id)
         } else if self.asset_index.is_virtual {
             self.paths.legacy_assets(&self.version.asset_index.id)
         } else {
@@ -252,7 +252,7 @@ impl Launch<'_> {
             ("version_type", self.version.kind.to_string()),
             (
                 "game_directory",
-                text(&self.paths.instance_game_dir(&self.instance.name)),
+                text(&self.paths.instance_game_dir(&self.instance.id)),
             ),
             ("assets_root", text(&self.paths.assets())),
             ("assets_index_name", self.version.asset_index.id.clone()),

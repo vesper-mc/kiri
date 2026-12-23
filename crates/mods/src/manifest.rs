@@ -1,5 +1,6 @@
 use std::{fs, io, path::Path};
 
+use kiri_meta::modrinth::{ProjectVersion, VersionFile};
 use kiri_registry::{Registry, nameable::Nameable};
 use serde::{Deserialize, Serialize};
 
@@ -7,21 +8,67 @@ use crate::error::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InstalledMod {
+pub struct ModrinthSource {
     pub project_id: String,
-    pub slug: String,
-    pub title: String,
     pub version_id: String,
     pub version_number: String,
-    pub filename: String,
-    pub sha1: String,
-    pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha512: Option<String>,
+}
+
+impl ModrinthSource {
+    pub(crate) fn new(version: &ProjectVersion, file: &VersionFile) -> Self {
+        Self {
+            project_id: version.project_id.clone(),
+            version_id: version.id.clone(),
+            version_number: version.version_number.clone(),
+            url: Some(file.url.clone()),
+            sha512: file.hashes.sha512.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledMod {
+    pub slug: String,
+    pub title: String,
+    pub filename: String,
+    pub sha1: String,
+    pub size: u64,
     #[serde(default)]
     pub dependency: bool,
+    /// Absent for files added from disk that Modrinth does not know.
+    #[serde(flatten)]
+    pub modrinth: Option<ModrinthSource>,
+}
+
+impl InstalledMod {
+    pub fn version(&self) -> &str {
+        self.modrinth
+            .as_ref()
+            .map_or("local", |source| &source.version_number)
+    }
+
+    pub(crate) fn project_id(&self) -> Option<&str> {
+        self.modrinth
+            .as_ref()
+            .map(|source| source.project_id.as_str())
+    }
+
+    pub(crate) fn with_version(&self, version: &ProjectVersion, file: &VersionFile) -> Self {
+        Self {
+            slug: self.slug.clone(),
+            title: self.title.clone(),
+            filename: file.filename.clone(),
+            sha1: file.hashes.sha1.clone(),
+            size: file.size,
+            dependency: self.dependency,
+            modrinth: Some(ModrinthSource::new(version, file)),
+        }
+    }
 }
 
 impl Nameable for InstalledMod {
@@ -74,21 +121,17 @@ impl ModManifest {
     pub fn get_by_project_id(&self, project_id: &str) -> Option<&InstalledMod> {
         self.entries
             .iter()
-            .find(|entry| entry.project_id == project_id)
+            .find(|entry| entry.project_id() == Some(project_id))
     }
 
     pub fn upsert(&mut self, entry: InstalledMod) -> Option<InstalledMod> {
-        let previous = self
-            .entries
-            .unregister(&entry.slug)
-            .or_else(|| self.remove_by_project_id(&entry.project_id));
-        if let Some(existing_by_id) = self.remove_by_project_id(&entry.project_id) {
-            let _ = self.entries.register(entry);
-            return previous.or(Some(existing_by_id));
-        }
-
+        let same_slug = self.entries.unregister(&entry.slug);
+        let same_project = entry
+            .project_id()
+            .and_then(|project_id| self.remove_by_project_id(project_id));
+        let same_file = self.remove_by_filename(&entry.filename);
         let _ = self.entries.register(entry);
-        previous
+        same_slug.or(same_project).or(same_file)
     }
 
     pub fn remove(&mut self, slug_or_id: &str) -> Option<InstalledMod> {
@@ -97,12 +140,17 @@ impl ModManifest {
             .or_else(|| self.remove_by_project_id(slug_or_id))
     }
 
-    fn remove_by_project_id(&mut self, project_id: &str) -> Option<InstalledMod> {
+    fn remove_by_filename(&mut self, filename: &str) -> Option<InstalledMod> {
         let slug = self
             .entries
             .iter()
-            .find(|entry| entry.project_id == project_id)
+            .find(|entry| entry.filename == filename)
             .map(|entry| entry.slug.clone())?;
+        self.entries.unregister(&slug)
+    }
+
+    fn remove_by_project_id(&mut self, project_id: &str) -> Option<InstalledMod> {
+        let slug = self.get_by_project_id(project_id)?.slug.clone();
         self.entries.unregister(&slug)
     }
 }

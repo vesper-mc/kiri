@@ -1,5 +1,8 @@
 use std::path::PathBuf;
 
+mod common;
+
+use common::id;
 use kiri_core::{Error, paths::Paths};
 use kiri_meta::loader::LoaderKind;
 
@@ -11,8 +14,42 @@ fn layout() {
         PathBuf::from("/data/kiri/versions/1.20.1")
     );
     assert_eq!(
-        paths.instance_dir("main"),
+        paths.instance_dir(&id("main")),
         PathBuf::from("/data/kiri/instances/main")
+    );
+}
+
+#[test]
+fn options_and_servers_live_in_the_game_directory() {
+    let paths = Paths::new("/data/kiri");
+    assert_eq!(
+        paths.instance_options(&id("main")),
+        PathBuf::from("/data/kiri/instances/main/.minecraft/options.txt")
+    );
+    assert_eq!(
+        paths.instance_servers(&id("main")),
+        PathBuf::from("/data/kiri/instances/main/.minecraft/servers.dat")
+    );
+    assert_eq!(
+        paths.default_options(),
+        PathBuf::from("/data/kiri/options.txt")
+    );
+}
+
+#[test]
+fn mod_files_are_stored_once_for_every_instance() {
+    assert_eq!(
+        Paths::new("/data/kiri").store(),
+        PathBuf::from("/data/kiri/store")
+    );
+}
+
+#[test]
+fn the_name_of_a_removed_instance_is_kept_beside_its_world_backups() {
+    let paths = Paths::new("/data/kiri");
+    assert_eq!(
+        paths.removed_instance_json(&id("main")),
+        PathBuf::from("/data/kiri/backups/worlds/main/removed.json")
     );
 }
 
@@ -92,15 +129,15 @@ fn shell_history_is_a_file_in_the_data_directory() {
 fn instance_files_live_in_the_instance_directory() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(
-        paths.instance_json("main"),
+        paths.instance_json(&id("main")),
         PathBuf::from("/data/kiri/instances/main/instance.json")
     );
     assert_eq!(
-        paths.instance_game_dir("main"),
+        paths.instance_game_dir(&id("main")),
         PathBuf::from("/data/kiri/instances/main/.minecraft")
     );
     assert_eq!(
-        paths.instance_resources("main"),
+        paths.instance_resources(&id("main")),
         PathBuf::from("/data/kiri/instances/main/.minecraft/resources")
     );
 }
@@ -163,11 +200,11 @@ fn safe_library_rejects_escapes() {
 fn instance_mods_paths_live_in_instance_directory() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(
-        paths.instance_mods_dir("main"),
+        paths.instance_mods_dir(&id("main")),
         PathBuf::from("/data/kiri/instances/main/.minecraft/mods")
     );
     assert_eq!(
-        paths.instance_mods_json("main"),
+        paths.instance_mods_json(&id("main")),
         PathBuf::from("/data/kiri/instances/main/mods.json")
     );
 }
@@ -176,7 +213,7 @@ fn instance_mods_paths_live_in_instance_directory() {
 fn backup_and_saves_paths_follow_layout_and_validate_world_segment() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(
-        paths.instance_saves_dir("main"),
+        paths.instance_saves_dir(&id("main")),
         PathBuf::from("/data/kiri/instances/main/.minecraft/saves")
     );
     assert_eq!(paths.backups(), PathBuf::from("/data/kiri/backups"));
@@ -185,11 +222,11 @@ fn backup_and_saves_paths_follow_layout_and_validate_world_segment() {
         PathBuf::from("/data/kiri/backups/worlds")
     );
     assert_eq!(
-        paths.instance_world_backups_dir("main"),
+        paths.instance_world_backups_dir(&id("main")),
         PathBuf::from("/data/kiri/backups/worlds/main")
     );
     assert_eq!(
-        paths.world_backups_dir("main", "New World").unwrap(),
+        paths.world_backups_dir(&id("main"), "New World").unwrap(),
         PathBuf::from("/data/kiri/backups/worlds/main/New World")
     );
     assert_eq!(
@@ -197,7 +234,7 @@ fn backup_and_saves_paths_follow_layout_and_validate_world_segment() {
         PathBuf::from("/data/kiri/backups/configs")
     );
     assert!(matches!(
-        paths.world_backups_dir("main", "../escape"),
+        paths.world_backups_dir(&id("main"), "../escape"),
         Err(Error::UnsafePath(_))
     ));
 }

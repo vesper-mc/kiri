@@ -20,13 +20,7 @@ use crate::{action, common::data_home_with_manifest};
 
 fn seed_instance(paths: &Paths, name: &str) {
     let mut registry = InstanceRegistry::load(paths).unwrap();
-    registry
-        .add(Instance {
-            name: name.to_owned(),
-            version: "1.20.1".to_owned(),
-            ..Instance::default()
-        })
-        .unwrap();
+    registry.add(Instance::new(name, "1.20.1")).unwrap();
 }
 
 #[test]
@@ -127,19 +121,34 @@ fn backup_suggestions_include_live_and_deleted_worlds_and_backup_names() {
     let dir = data_home_with_manifest("cli_backup_suggestions").join("kiri");
     let paths = Paths::new(&dir);
     seed_instance(&paths, "main");
-    let world_dir = paths.instance_saves_dir("main").join("DeletedWorld");
+    let world_dir = paths
+        .instance_saves_dir(&crate::common::stored(&paths, "main").id)
+        .join("DeletedWorld");
     fs::create_dir_all(&world_dir).unwrap();
     fs::write(world_dir.join("level.dat"), "level").unwrap();
-    backup_world(&paths, "main", "DeletedWorld", Some("snap-1")).unwrap();
+    backup_world(
+        &paths,
+        &crate::common::stored(&paths, "main"),
+        "DeletedWorld",
+        Some("snap-1"),
+    )
+    .unwrap();
     fs::remove_dir_all(&world_dir).unwrap();
 
-    let live_world = paths.instance_saves_dir("main").join("LiveWorld");
+    let live_world = paths
+        .instance_saves_dir(&crate::common::stored(&paths, "main").id)
+        .join("LiveWorld");
     fs::create_dir_all(&live_world).unwrap();
     fs::write(live_world.join("level.dat"), "level").unwrap();
 
-    let game_dir = paths.instance_game_dir("main");
+    let game_dir = paths.instance_game_dir(&crate::common::stored(&paths, "main").id);
     fs::write(game_dir.join("options.txt"), "fov:0.5\n").unwrap();
-    backup_config(&paths, "main", Some("base-config")).unwrap();
+    backup_config(
+        &paths,
+        &crate::common::stored(&paths, "main"),
+        Some("base-config"),
+    )
+    .unwrap();
 
     let commands = build();
     let candidates = Candidates::load(paths);
@@ -184,10 +193,12 @@ async fn backup_execute_runs_world_and_config_lifecycles() {
     seed_instance(&paths, "source");
     seed_instance(&paths, "target");
 
-    let world_dir = paths.instance_saves_dir("source").join("Survival");
+    let world_dir = paths
+        .instance_saves_dir(&crate::common::stored(&paths, "source").id)
+        .join("Survival");
     fs::create_dir_all(&world_dir).unwrap();
     fs::write(world_dir.join("level.dat"), "initial").unwrap();
-    let game_dir = paths.instance_game_dir("source");
+    let game_dir = paths.instance_game_dir(&crate::common::stored(&paths, "source").id);
     fs::create_dir_all(game_dir.join("config")).unwrap();
     fs::write(game_dir.join("options.txt"), "lang:en_us\n").unwrap();
     fs::write(game_dir.join("config/mod.toml"), "enabled = true\n").unwrap();
@@ -204,9 +215,13 @@ async fn backup_execute_runs_world_and_config_lifecycles() {
     .await
     .unwrap();
     assert_eq!(
-        list_world_backups(&paths, "source", Some("Survival"))
-            .unwrap()
-            .len(),
+        list_world_backups(
+            &paths,
+            &crate::common::stored(&paths, "source").id,
+            Some("Survival")
+        )
+        .unwrap()
+        .len(),
         1
     );
 
@@ -248,7 +263,7 @@ async fn backup_execute_runs_world_and_config_lifecycles() {
     .await
     .unwrap();
     assert!(
-        list_world_backups(&paths, "source", None)
+        list_world_backups(&paths, &crate::common::stored(&paths, "source").id, None)
             .unwrap()
             .is_empty()
     );
@@ -277,7 +292,7 @@ async fn backup_execute_runs_world_and_config_lifecycles() {
     )
     .await
     .unwrap();
-    let target_game = paths.instance_game_dir("target");
+    let target_game = paths.instance_game_dir(&crate::common::stored(&paths, "target").id);
     assert_eq!(
         fs::read_to_string(target_game.join("options.txt")).unwrap(),
         "lang:en_us\n"

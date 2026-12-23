@@ -1,7 +1,7 @@
 mod common;
 
 use kiri_meta::loader::LoaderKind;
-use kiri_mods::{Error, client::ModrinthClient};
+use kiri_mods::{Error, client::ModrinthClient, content::ContentKind};
 
 #[tokio::test]
 async fn search_sends_query_facets_and_limit() {
@@ -25,7 +25,13 @@ async fn search_sends_query_facets_and_limit() {
     let http = kiri_net::http::client().unwrap();
     let client = ModrinthClient::new(&http).with_base_url(&server.url);
     let response = client
-        .search("sodium", Some("1.20.1"), Some(LoaderKind::Quilt), 10)
+        .search(
+            "sodium",
+            ContentKind::Mod,
+            Some("1.20.1"),
+            Some(LoaderKind::Quilt),
+            10,
+        )
         .await
         .unwrap();
 
@@ -79,7 +85,7 @@ async fn project_versions_passes_loader_and_game_version_filters() {
     let http = kiri_net::http::client().unwrap();
     let client = ModrinthClient::new(&http).with_base_url(&server.url);
     let versions = client
-        .project_versions("sodium", "1.20.1", LoaderKind::Fabric)
+        .project_versions("sodium", "1.20.1", &["fabric"])
         .await
         .unwrap();
 
@@ -177,4 +183,65 @@ async fn all_project_versions_omits_filters_and_maps_404() {
             name
         } if name == "missing"
     ));
+}
+
+#[tokio::test]
+async fn search_filters_by_the_kind_of_content() {
+    let server =
+        common::Server::serve(|_| (200, br#"{"hits": [], "total_hits": 0}"#.to_vec())).await;
+    let http = kiri_net::http::client().unwrap();
+    let client = ModrinthClient::new(&http).with_base_url(&server.url);
+
+    for (kind, facet) in [
+        (ContentKind::ResourcePack, "project_type%3Aresourcepack"),
+        (ContentKind::ShaderPack, "project_type%3Ashader"),
+        (ContentKind::DataPack, "project_type%3Adatapack"),
+    ] {
+        client.search("x", kind, None, None, 1).await.unwrap();
+        assert!(server.requests().pop().unwrap().contains(facet));
+    }
+}
+
+#[tokio::test]
+async fn project_versions_without_loaders_only_filters_by_game_version() {
+    let server = common::Server::serve(|_| (200, b"[]".to_vec())).await;
+    let http = kiri_net::http::client().unwrap();
+    let client = ModrinthClient::new(&http).with_base_url(&server.url);
+
+    client
+        .project_versions("faithful", "1.20.1", &[])
+        .await
+        .unwrap();
+
+    let request = server.requests().pop().unwrap();
+    assert!(request.contains("game_versions="));
+    assert!(!request.contains("loaders="));
+}
+
+#[tokio::test]
+async fn version_by_hash_returns_none_for_unknown_files() {
+    let server = common::Server::serve(|path| {
+        if !path.starts_with("/version_file/abc?") {
+            return (404, b"not found".to_vec());
+        }
+
+        let body = r#"{
+            "id": "v1",
+            "project_id": "p1",
+            "name": "Mod 1.0",
+            "version_number": "1.0.0",
+            "version_type": "release",
+            "date_published": "2024-01-01T00:00:00Z"
+        }"#;
+        (200, body.as_bytes().to_vec())
+    })
+    .await;
+    let http = kiri_net::http::client().unwrap();
+    let client = ModrinthClient::new(&http).with_base_url(&server.url);
+
+    assert_eq!(
+        client.version_by_hash("abc").await.unwrap().unwrap().id,
+        "v1"
+    );
+    assert!(client.version_by_hash("def").await.unwrap().is_none());
 }

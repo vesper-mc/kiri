@@ -2,24 +2,100 @@ use std::fs;
 
 use kiri_cli::{
     command::{
-        action::{Action, ModAction},
+        action::{Action, ContentAction, ContentPlace},
         build,
         candidates::Candidates,
-        mods::toggle_message,
+        content::toggle_message,
         parse,
     },
     theme::palettes,
 };
 use kiri_core::paths::Paths;
-use kiri_mods::manifest::{InstalledMod, ModManifest};
+use kiri_mods::{
+    content::ContentKind,
+    manifest::{InstalledMod, ModManifest, ModrinthSource},
+};
 
 use crate::{action, candidates, common::data_home_with_manifest};
+
+fn on_mods(action: ContentAction) -> Action {
+    let place = ContentPlace {
+        kind: ContentKind::Mod,
+        world: None,
+    };
+    Action::Content(place, action)
+}
+
+#[test]
+fn local_files_are_added_by_path() {
+    assert_eq!(
+        action("mod add main a.jar \"my mods/b.jar\""),
+        on_mods(ContentAction::Add {
+            instance: "main".to_owned(),
+            files: vec!["a.jar".into(), "my mods/b.jar".into()],
+        })
+    );
+}
+
+#[test]
+fn packs_have_the_same_commands_as_mods() {
+    let install = ContentAction::Install {
+        instance: "main".to_owned(),
+        project: "faithful".to_owned(),
+        version: None,
+    };
+    [
+        ("resourcepack", ContentKind::ResourcePack),
+        ("rp", ContentKind::ResourcePack),
+        ("shader", ContentKind::ShaderPack),
+    ]
+    .into_iter()
+    .for_each(|(name, kind)| {
+        assert_eq!(
+            action(&format!("{name} install main faithful")),
+            Action::Content(ContentPlace { kind, world: None }, install.clone())
+        );
+    });
+}
+
+#[test]
+fn datapacks_belong_to_a_world() {
+    let place = ContentPlace {
+        kind: ContentKind::DataPack,
+        world: Some("survival".to_owned()),
+    };
+    assert_eq!(
+        action("datapack install main survival terralith"),
+        Action::Content(
+            place.clone(),
+            ContentAction::Install {
+                instance: "main".to_owned(),
+                project: "terralith".to_owned(),
+                version: None,
+            }
+        )
+    );
+    assert_eq!(
+        action("dp list main survival"),
+        Action::Content(
+            place,
+            ContentAction::List {
+                instance: "main".to_owned(),
+            }
+        )
+    );
+}
+
+#[test]
+fn clean_parses() {
+    assert_eq!(action("clean"), Action::Clean);
+}
 
 #[test]
 fn mod_search_joins_words() {
     assert_eq!(
         action("mod search sodium extra"),
-        Action::Mod(ModAction::Search {
+        on_mods(ContentAction::Search {
             query: "sodium extra".to_owned(),
         })
     );
@@ -29,13 +105,13 @@ fn mod_search_joins_words() {
 fn mod_list_install_update_and_remove_parse() {
     assert_eq!(
         action("mod list main"),
-        Action::Mod(ModAction::List {
+        on_mods(ContentAction::List {
             instance: "main".to_owned(),
         })
     );
     assert_eq!(
         action("mod install main sodium"),
-        Action::Mod(ModAction::Install {
+        on_mods(ContentAction::Install {
             instance: "main".to_owned(),
             project: "sodium".to_owned(),
             version: None,
@@ -43,7 +119,7 @@ fn mod_list_install_update_and_remove_parse() {
     );
     assert_eq!(
         action("mod install main sodium 0.5.8"),
-        Action::Mod(ModAction::Install {
+        on_mods(ContentAction::Install {
             instance: "main".to_owned(),
             project: "sodium".to_owned(),
             version: Some("0.5.8".to_owned()),
@@ -51,35 +127,35 @@ fn mod_list_install_update_and_remove_parse() {
     );
     assert_eq!(
         action("mod update main"),
-        Action::Mod(ModAction::Update {
+        on_mods(ContentAction::Update {
             instance: "main".to_owned(),
             project: None,
         })
     );
     assert_eq!(
         action("mod update main sodium"),
-        Action::Mod(ModAction::Update {
+        on_mods(ContentAction::Update {
             instance: "main".to_owned(),
             project: Some("sodium".to_owned()),
         })
     );
     assert_eq!(
         action("mod enable main sodium"),
-        Action::Mod(ModAction::Enable {
+        on_mods(ContentAction::Enable {
             instance: "main".to_owned(),
             target: "sodium".to_owned(),
         })
     );
     assert_eq!(
         action("mod disable main sodium"),
-        Action::Mod(ModAction::Disable {
+        on_mods(ContentAction::Disable {
             instance: "main".to_owned(),
             target: "sodium".to_owned(),
         })
     );
     assert_eq!(
         action("mod remove main sodium"),
-        Action::Mod(ModAction::Remove {
+        on_mods(ContentAction::Remove {
             instance: "main".to_owned(),
             project: "sodium".to_owned(),
         })
@@ -90,25 +166,27 @@ fn mod_list_install_update_and_remove_parse() {
 fn mod_update_and_remove_suggest_installed_slugs() {
     let dir = data_home_with_manifest("cli_mod_suggestions");
     let paths = Paths::new(&dir);
-    let mods_json = paths.instance_mods_json("main");
+    let mut candidates = candidates();
+    let mods_json = paths.instance_mods_json(&candidates.instances[0].id);
     fs::create_dir_all(mods_json.parent().unwrap()).unwrap();
     let mut manifest = ModManifest::default();
     manifest.upsert(InstalledMod {
-        project_id: "p1".to_owned(),
         slug: "sodium".to_owned(),
         title: "Sodium".to_owned(),
-        version_id: "v1".to_owned(),
-        version_number: "0.5.8".to_owned(),
         filename: "sodium.jar".to_owned(),
         sha1: "0000000000000000000000000000000000000001".to_owned(),
         size: 10,
-        url: None,
-        sha512: None,
         dependency: false,
+        modrinth: Some(ModrinthSource {
+            project_id: "p1".to_owned(),
+            version_id: "v1".to_owned(),
+            version_number: "0.5.8".to_owned(),
+            url: None,
+            sha512: None,
+        }),
     });
     manifest.save(&mods_json).unwrap();
 
-    let mut candidates = candidates();
     candidates.paths = paths;
     let commands = build();
     let update = commands.suggest(&candidates, "mod update main ", 16);
@@ -127,8 +205,9 @@ fn mod_update_and_remove_suggest_installed_slugs() {
 fn mod_enable_and_disable_suggest_matching_state_mods() {
     let dir = data_home_with_manifest("cli_mod_toggle_suggestions");
     let paths = Paths::new(&dir);
-    let mods_dir = paths.instance_mods_dir("main");
-    let mods_json = paths.instance_mods_json("main");
+    let mut candidates = candidates();
+    let mods_dir = paths.instance_mods_dir(&candidates.instances[0].id);
+    let mods_json = paths.instance_mods_json(&candidates.instances[0].id);
     fs::create_dir_all(&mods_dir).unwrap();
     fs::write(mods_dir.join("sodium.jar"), b"s").unwrap();
     fs::write(mods_dir.join("lithium.jar.disabled"), b"l").unwrap();
@@ -137,34 +216,37 @@ fn mod_enable_and_disable_suggest_matching_state_mods() {
 
     let mut manifest = ModManifest::default();
     manifest.upsert(InstalledMod {
-        project_id: "p1".to_owned(),
         slug: "sodium".to_owned(),
         title: "Sodium".to_owned(),
-        version_id: "v1".to_owned(),
-        version_number: "0.5.8".to_owned(),
         filename: "sodium.jar".to_owned(),
         sha1: "0000000000000000000000000000000000000001".to_owned(),
         size: 1,
-        url: None,
-        sha512: None,
         dependency: false,
+        modrinth: Some(ModrinthSource {
+            project_id: "p1".to_owned(),
+            version_id: "v1".to_owned(),
+            version_number: "0.5.8".to_owned(),
+            url: None,
+            sha512: None,
+        }),
     });
     manifest.upsert(InstalledMod {
-        project_id: "p2".to_owned(),
         slug: "lithium".to_owned(),
         title: "Lithium".to_owned(),
-        version_id: "v1".to_owned(),
-        version_number: "0.11.2".to_owned(),
         filename: "lithium.jar".to_owned(),
         sha1: "0000000000000000000000000000000000000002".to_owned(),
         size: 1,
-        url: None,
-        sha512: None,
         dependency: false,
+        modrinth: Some(ModrinthSource {
+            project_id: "p2".to_owned(),
+            version_id: "v1".to_owned(),
+            version_number: "0.11.2".to_owned(),
+            url: None,
+            sha512: None,
+        }),
     });
     manifest.save(&mods_json).unwrap();
 
-    let mut candidates = candidates();
     candidates.paths = paths;
     let commands = build();
 

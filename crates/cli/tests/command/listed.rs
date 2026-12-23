@@ -4,11 +4,7 @@ use kiri_core::instance::Instance;
 
 #[test]
 fn an_instance_lists_its_name_version_and_loader() {
-    let vanilla = Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Instance::default()
-    };
+    let vanilla = Instance::new("main", "1.20.1");
     let fabric = Instance {
         loader: Some(kiri_meta::loader::Loader::fabric("0.16.9")),
         ..vanilla.clone()
@@ -48,14 +44,14 @@ fn a_microsoft_account_lists_no_token() {
 
 #[test]
 fn the_loader_of_an_instance_is_named_or_vanilla() {
-    let vanilla = Instance::default();
+    let vanilla = Instance::new("main", "1.20.1");
     let forge = Instance {
         loader: Some(kiri_meta::loader::Loader::forge("47.2.0")),
-        ..Instance::default()
+        ..Instance::new("main", "1.20.1")
     };
 
-    assert_eq!(loader_name(&vanilla), "vanilla");
-    assert_eq!(loader_name(&forge), "forge 47.2.0");
+    assert_eq!(loader_name(vanilla.loader.as_ref()), "vanilla");
+    assert_eq!(loader_name(forge.loader.as_ref()), "forge 47.2.0");
 }
 
 #[test]

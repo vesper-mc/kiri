@@ -4,7 +4,7 @@ use kiri_meta::{
     loader::Loader,
     mrpack::{
         EnvSupport, FORMAT_VERSION, GAME_MINECRAFT, MrpackDependencyError, MrpackEnv, MrpackFile,
-        MrpackHashes, MrpackIndex, sanitize_instance_name,
+        MrpackHashes, MrpackIndex,
     },
 };
 
@@ -91,19 +91,4 @@ fn multiple_loaders_in_dependencies_is_error() {
     dependencies.insert("forge".to_owned(), "47.2.0".to_owned());
     let index = base_index(dependencies);
     assert_eq!(index.loader(), Err(MrpackDependencyError::MultipleLoaders));
-}
-
-#[test]
-fn sanitize_instance_name_handles_special_chars() {
-    assert_eq!(
-        sanitize_instance_name("Fabulously Optimized 6.2"),
-        "Fabulously-Optimized-6.2"
-    );
-    assert_eq!(
-        sanitize_instance_name("...My Pack!!! (v1)---"),
-        "My-Pack-v1"
-    );
-    assert_eq!(sanitize_instance_name("   "), "modpack");
-    assert_eq!(sanitize_instance_name("日本語"), "modpack");
-    assert_eq!(sanitize_instance_name("pack_one.2"), "pack_one.2");
 }

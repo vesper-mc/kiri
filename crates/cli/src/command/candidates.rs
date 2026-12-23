@@ -3,7 +3,10 @@ use kiri_core::{
     install::versions, instance::Instance, paths::Paths, registry::instance::InstanceRegistry,
 };
 use kiri_meta::manifest::VersionKind;
-use kiri_registry::{PersistedRegistry, nameable::Nameable};
+use kiri_registry::{
+    PersistedRegistry,
+    nameable::{Nameable, compare_names},
+};
 
 use crate::{
     command::listed::kind_of,
@@ -69,6 +72,6 @@ impl Candidates {
     pub fn instance(&self, name: &str) -> Option<&Instance> {
         self.instances
             .iter()
-            .find(|instance| instance.name.eq_ignore_ascii_case(name))
+            .find(|instance| compare_names(&instance.name, name).is_eq())
     }
 }

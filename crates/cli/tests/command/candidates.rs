@@ -5,11 +5,7 @@ use kiri_core::{instance::Instance, paths::Paths, registry::instance::InstanceRe
 use kiri_registry::PersistedRegistry;
 
 fn instance(name: &str) -> Instance {
-    Instance {
-        name: name.to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Instance::default()
-    }
+    Instance::new(name, "1.20.1")
 }
 
 #[test]

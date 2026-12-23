@@ -247,3 +247,16 @@ fn style_table_cell(column: usize, raw: &str, padded: &str, style: &Style<'_>) -
 fn is_hex_uuid(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
+
+pub fn file_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let bytes_f = bytes as f64;
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes_f / MIB)
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes_f / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}

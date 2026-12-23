@@ -2,8 +2,12 @@ pub mod account;
 pub mod action;
 pub mod backup;
 pub mod candidates;
+pub mod clean;
+pub mod config_file;
 pub mod confirm;
+pub mod content;
 pub mod execute;
+pub mod game_file;
 pub mod install;
 pub mod instance;
 pub mod launch_flags;
@@ -12,11 +16,17 @@ pub mod loader_tag;
 pub mod login;
 pub mod migrate_flags;
 pub mod modpack;
-pub mod mods;
+pub mod open;
+pub mod options;
+pub mod other_launcher;
 pub mod path_complete;
 pub mod registry;
+pub mod server;
 pub mod theme;
 pub mod version_row;
+pub mod world;
+
+use std::io::{self, IsTerminal, Write};
 
 use kiri_command::{
     Argument, Command, CommandManager, Context, Reader, Suggestion, UnterminatedQuote, Word,
@@ -29,6 +39,7 @@ use self::{
     launch_flags::{LaunchFlagsArg, ParsedLaunchFlags},
     listed::loader_name,
 };
+use crate::{theme::Theme, ui::format};
 
 pub type Commands = CommandManager<Candidates, Action>;
 
@@ -43,9 +54,20 @@ pub fn build() -> Commands {
         run(),
         launch(),
         instance::command(),
+        world::command(),
         backup::command(),
-        mods::command(),
+        content::mod_command(),
+        content::resource_pack_command(),
+        content::shader_pack_command(),
+        content::data_pack_command(),
         modpack::command(),
+        server::command(),
+        options::command(),
+        config_file::command(),
+        game_file::log_command(),
+        game_file::crash_command(),
+        game_file::screenshot_command(),
+        clean::command(),
         account::command(),
         login::command(),
         theme::command(),
@@ -108,6 +130,22 @@ impl Argument<Candidates, Action> for FilePath {
     }
 }
 
+pub(crate) fn print_listing(rows: &[Vec<String>], empty: &str, theme: &Theme) -> io::Result<()> {
+    let colored = io::stdout().is_terminal();
+    let rendered = if rows.is_empty() {
+        format!("{}\n", theme.style(colored).muted(empty))
+    } else {
+        format::table(rows, theme, colored)
+    };
+    let mut out = io::stdout().lock();
+    out.write_all(rendered.as_bytes())?;
+    out.flush()
+}
+
+pub(crate) fn instance_argument() -> Node {
+    Command::arg("instance", instance_names()).help("Instance name")
+}
+
 pub(crate) fn string(ctx: Ctx, name: &str) -> String {
     ctx.get::<String>(name).clone()
 }
@@ -126,7 +164,11 @@ pub(crate) fn instance_names() -> Words {
             .map(|instance| {
                 Suggestion::described(
                     &instance.name,
-                    format!("{} · {}", instance.version, loader_name(instance)),
+                    format!(
+                        "{} · {}",
+                        instance.version,
+                        loader_name(instance.loader.as_ref())
+                    ),
                 )
             })
             .collect()

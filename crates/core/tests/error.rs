@@ -42,10 +42,10 @@ fn messages_carry_their_context() {
     );
     assert!(
         Error::InvalidInstanceName {
-            name: "../x".into()
+            name: "a\nb".into()
         }
         .to_string()
-        .starts_with("invalid instance name: \"../x\"")
+        .starts_with("invalid instance name: \"a\\nb\"")
     );
     assert_eq!(
         Error::JavaNotFound.to_string(),
@@ -75,7 +75,7 @@ fn messages_carry_their_context() {
             name: "../bad".into(),
         }
         .to_string(),
-        "invalid backup name: \"../bad\" (use letters, digits, `-`, `_` and `.`, not starting with `.`)"
+        "invalid backup name: \"../bad\" (it must work as a file name on every system)"
     );
 }
 

@@ -156,7 +156,7 @@ mod session {
         );
 
         let stored =
-            fs::read_to_string(data_home.join("kiri/instances/main/instance.json")).unwrap();
+            fs::read_to_string(instance_dir(&data_home, "main").join("instance.json")).unwrap();
         let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
         assert_eq!(
             stored["jvmArgs"],
@@ -301,6 +301,7 @@ send(b"versions \t")
 wait_for("release", pos)
 wait_for("snapshot", pos)
 send(b"\r\r")
+pos = wait_for("-0", pos)
 pos = wait_for("kiri> ", pos)
 send(b"\x04")
 "#,

@@ -336,12 +336,13 @@ mod lifecycle {
                 .contains("1.20.1")
         );
         assert!(
-            fs::read_to_string(kiri_dir.join("instances/target/instance.json"))
+            fs::read_to_string(instance_dir(&data_home, "target").join("instance.json"))
                 .unwrap()
                 .contains("1.21.1")
         );
         assert_eq!(
-            fs::read(kiri_dir.join("instances/target/.minecraft/saves/myworld/level.dat")).unwrap(),
+            fs::read(instance_dir(&data_home, "target").join(".minecraft/saves/myworld/level.dat"))
+                .unwrap(),
             b"world-bytes"
         );
         assert!(
@@ -373,7 +374,7 @@ mod lifecycle {
         let added = kiri_in(&data_home, &["instance", "add", "origin", "1.20.1"]);
         assert!(added.status.success(), "{}", stderr(&added));
 
-        let origin = data_home.join("kiri/instances/origin");
+        let origin = instance_dir(&data_home, "origin");
         let world = origin.join(".minecraft/saves/world1");
         fs::create_dir_all(&world).unwrap();
         fs::write(world.join("level.dat"), b"original-world").unwrap();
@@ -385,7 +386,7 @@ mod lifecycle {
 
         let dup = kiri_in(&data_home, &["instance", "duplicate", "origin", "copy"]);
         assert!(dup.status.success(), "{}", stderr(&dup));
-        let copy = data_home.join("kiri/instances/copy");
+        let copy = instance_dir(&data_home, "copy");
         assert_eq!(
             fs::read(copy.join(".minecraft/saves/world1/level.dat")).unwrap(),
             b"original-world"
@@ -417,7 +418,7 @@ mod lifecycle {
             &["instance", "import", archive.to_str().unwrap(), "restored"],
         );
         assert!(imported.status.success(), "{}", stderr(&imported));
-        let restored = data_home.join("kiri/instances/restored");
+        let restored = instance_dir(&data_home, "restored");
         assert_eq!(
             fs::read(restored.join(".minecraft/saves/world1/level.dat")).unwrap(),
             b"copy-world"
@@ -454,7 +455,7 @@ mod lifecycle {
                 .success()
         );
 
-        let play_mc = data_home.join("kiri/instances/play/.minecraft");
+        let play_mc = instance_dir(&data_home, "play").join(".minecraft");
         let world_file = play_mc.join("saves/survival/level.dat");
         fs::create_dir_all(world_file.parent().unwrap()).unwrap();
         fs::write(&world_file, b"initial-save").unwrap();
@@ -529,7 +530,7 @@ mod lifecycle {
             &["backup", "config", "restore", "cfg1", "other"],
         );
         assert!(clean_restore.status.success(), "{}", stderr(&clean_restore));
-        let other_mc = data_home.join("kiri/instances/other/.minecraft");
+        let other_mc = instance_dir(&data_home, "other").join(".minecraft");
         assert_eq!(
             fs::read(other_mc.join("options.txt")).unwrap(),
             b"lang:en_us\n"
@@ -586,7 +587,7 @@ mod lifecycle {
                 .success()
         );
 
-        let packsrc = data_home.join("kiri/instances/packsrc");
+        let packsrc = instance_dir(&data_home, "packsrc");
         let packsrc_mc = packsrc.join(".minecraft");
         fs::create_dir_all(packsrc_mc.join("mods")).unwrap();
         fs::create_dir_all(packsrc_mc.join("config")).unwrap();
@@ -635,7 +636,7 @@ mod lifecycle {
             stdout(&imported)
         );
 
-        let packdst_mc = data_home.join("kiri/instances/packdst/.minecraft");
+        let packdst_mc = instance_dir(&data_home, "packdst").join(".minecraft");
         assert_eq!(
             fs::read(packdst_mc.join("mods/mod-a.jar")).unwrap(),
             MOD_A_JAR
@@ -692,8 +693,9 @@ mod lifecycle {
         .unwrap();
 
         fs::write(
-            kiri_dir.join("instances/modded/instance.json"),
+            instance_dir(&data_home, "modded").join("instance.json"),
             serde_json::json!({
+                "name": "modded",
                 "version": "1.20.1",
                 "loader": { "kind": "fabric", "version": "0.16.9" },
                 "javaPath": java

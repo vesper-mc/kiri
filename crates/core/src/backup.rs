@@ -1,14 +1,19 @@
 use std::{
-    fs::{self, File},
-    io,
+    fs, io,
     mem::DropGuard,
     path::{Path, PathBuf},
 };
 
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use kiri_fs::FileLock;
+use serde::{Deserialize, Serialize};
 
 use crate::{
+    archive::{
+        ArchiveEntries, collect_directory, extract_archive_entries, open_archive,
+        validate_archive_entries, write_archive,
+    },
     error::{Error, Result},
+    instance::{Instance, InstanceId},
     paths::Paths,
     time::{unix_seconds, utc_timestamp},
 };
@@ -37,6 +42,13 @@ pub struct WorldBackupEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedInstance {
+    pub id: InstanceId,
+    pub name: String,
+    pub backups: Vec<WorldBackupEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupResult {
     pub name: String,
     pub path: PathBuf,
@@ -50,12 +62,7 @@ pub struct RestoreResult {
 }
 
 pub fn validate_backup_name(name: &str) -> Result<()> {
-    let valid = !name.starts_with('.')
-        && !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
-    if valid {
+    if kiri_fs::to_file_name(name) == name {
         Ok(())
     } else {
         Err(Error::InvalidBackupName {
@@ -64,50 +71,15 @@ pub fn validate_backup_name(name: &str) -> Result<()> {
     }
 }
 
-pub fn list_worlds(paths: &Paths, instance: &str) -> Result<Vec<String>> {
-    let saves_dir = paths.instance_saves_dir(instance);
-    let listing = match fs::read_dir(&saves_dir) {
-        Ok(listing) => listing,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => return Err(Error::io(saves_dir, source)),
-    };
-
-    let mut worlds = Vec::new();
-    for entry in listing {
-        let entry = entry.map_err(|source| Error::io(&saves_dir, source))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|source| Error::io(entry.path(), source))?;
-        if !file_type.is_dir() {
-            continue;
-        }
-
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !name.starts_with('.') {
-            worlds.push(name);
-        }
-    }
-
-    worlds.sort();
-    Ok(worlds)
-}
-
-pub fn world_exists(paths: &Paths, instance: &str, world: &str) -> Result<bool> {
-    let world = kiri_fs::safe_segment(world)?;
-    Ok(paths.instance_saves_dir(instance).join(world).exists())
-}
-
 pub fn backup_world(
     paths: &Paths,
-    instance: &str,
+    instance: &Instance,
     world: &str,
     name: Option<&str>,
 ) -> Result<BackupResult> {
     let instance_dir = require_instance_dir(paths, instance)?;
     let world = kiri_fs::safe_segment(world)?;
-    let world_dir = paths.instance_saves_dir(instance).join(world);
+    let world_dir = paths.instance_saves_dir(&instance.id).join(world);
     if !world_dir.is_dir() {
         return Err(Error::NotFound {
             what: "world",
@@ -116,10 +88,9 @@ pub fn backup_world(
     }
 
     let lock_path = instance_dir.join(".lock");
-    let _lock =
-        kiri_fs::FileLock::shared(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
+    let _lock = FileLock::shared(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
-    let backup_dir = paths.world_backups_dir(instance, world)?;
+    let backup_dir = paths.world_backups_dir(&instance.id, world)?;
     let base_name = utc_timestamp(unix_seconds());
     let (backup_name, output) =
         resolve_backup_target(&backup_dir, name, &base_name, "world backup")?;
@@ -140,14 +111,14 @@ pub fn backup_world(
 
 pub fn list_world_backups(
     paths: &Paths,
-    instance: &str,
+    id: &InstanceId,
     world: Option<&str>,
 ) -> Result<Vec<WorldBackupEntry>> {
     let mut backups = Vec::new();
     match world {
         Some(world) => {
             let world = kiri_fs::safe_segment(world)?;
-            let dir = paths.world_backups_dir(instance, world)?;
+            let dir = paths.world_backups_dir(id, world)?;
             for entry in list_zip_entries(&dir)? {
                 backups.push(WorldBackupEntry {
                     world: world.to_owned(),
@@ -158,7 +129,7 @@ pub fn list_world_backups(
             }
         }
         None => {
-            let root = paths.instance_world_backups_dir(instance);
+            let root = paths.instance_world_backups_dir(id);
             let listing = match fs::read_dir(&root) {
                 Ok(listing) => listing,
                 Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -202,7 +173,7 @@ pub fn list_world_backups(
 
 pub fn restore_world(
     paths: &Paths,
-    instance: &str,
+    instance: &Instance,
     world: &str,
     backup: &str,
 ) -> Result<RestoreResult> {
@@ -211,15 +182,14 @@ pub fn restore_world(
     validate_backup_name(backup)?;
 
     let archive_path = paths
-        .world_backups_dir(instance, world)?
+        .world_backups_dir(&instance.id, world)?
         .join(format!("{backup}.zip"));
     let mut archive = open_archive(&archive_path, "world backup", backup)?;
 
     let lock_path = instance_dir.join(".lock");
-    let _lock =
-        kiri_fs::FileLock::exclusive(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
+    let _lock = FileLock::exclusive(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
-    let saves_dir = paths.instance_saves_dir(instance);
+    let saves_dir = paths.instance_saves_dir(&instance.id);
     let target_dir = saves_dir.join(world);
     validate_archive_entries(&mut archive, &archive_path, &target_dir)?;
 
@@ -229,7 +199,7 @@ pub fn restore_world(
     let guard = DropGuard::new(staging, |dir| {
         let _ = fs::remove_dir_all(dir);
     });
-    let files = extract_archive_entries(&mut archive, &archive_path, &guard)?;
+    let files = extract_archive_entries(&mut archive, &archive_path, "", &guard)?;
 
     let replaced = if target_dir.exists() {
         let displaced = kiri_fs::temp_path(&saves_dir.join(format!(".replacing.{world}")), "dir");
@@ -256,10 +226,15 @@ pub fn restore_world(
     Ok(RestoreResult { files })
 }
 
-pub fn remove_world_backup(paths: &Paths, instance: &str, world: &str, backup: &str) -> Result<()> {
+pub fn remove_world_backup(
+    paths: &Paths,
+    id: &InstanceId,
+    world: &str,
+    backup: &str,
+) -> Result<()> {
     let world = kiri_fs::safe_segment(world)?;
     validate_backup_name(backup)?;
-    let backup_dir = paths.world_backups_dir(instance, world)?;
+    let backup_dir = paths.world_backups_dir(id, world)?;
     let archive_path = backup_dir.join(format!("{backup}.zip"));
     match fs::remove_file(&archive_path) {
         Ok(()) => {}
@@ -276,13 +251,85 @@ pub fn remove_world_backup(paths: &Paths, instance: &str, world: &str, backup: &
     Ok(())
 }
 
-pub fn backup_config(paths: &Paths, instance: &str, name: Option<&str>) -> Result<BackupResult> {
+#[derive(Serialize, Deserialize)]
+struct RemovalRecord {
+    name: String,
+}
+
+pub(crate) fn mark_removed(paths: &Paths, instance: &Instance) -> Result<()> {
+    if !paths.instance_world_backups_dir(&instance.id).is_dir() {
+        return Ok(());
+    }
+
+    let file = paths.removed_instance_json(&instance.id);
+    let record = RemovalRecord {
+        name: instance.name.clone(),
+    };
+    kiri_fs::write(&file, serde_json::to_vec_pretty(&record)?)
+        .map_err(|source| Error::io(file, source))
+}
+
+pub fn list_removed_instances(paths: &Paths) -> Result<Vec<RemovedInstance>> {
+    let root = paths.world_backups_root();
+    let listing = match fs::read_dir(&root) {
+        Ok(listing) => listing,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(Error::io(root, source)),
+    };
+    let ids = listing
+        .filter_map(|entry| InstanceId::parse(entry.ok()?.file_name().to_str()?))
+        .filter(|id| !paths.instance_dir(id).exists());
+
+    let mut removed = Vec::new();
+    for id in ids {
+        let backups = list_world_backups(paths, &id, None)?;
+        if backups.is_empty() {
+            continue;
+        }
+
+        let name = fs::read(paths.removed_instance_json(&id))
+            .ok()
+            .and_then(|contents| serde_json::from_slice::<RemovalRecord>(&contents).ok())
+            .map_or_else(|| id.to_string(), |record| record.name);
+        removed.push(RemovedInstance { id, name, backups });
+    }
+
+    removed.sort_by(|left, right| (&left.name, &left.id).cmp(&(&right.name, &right.id)));
+    Ok(removed)
+}
+
+pub fn adopt_world_backups(
+    paths: &Paths,
+    removed: &RemovedInstance,
+    instance: &Instance,
+) -> Result<usize> {
+    require_instance_dir(paths, instance)?;
+    for entry in &removed.backups {
+        let target_dir = paths.world_backups_dir(&instance.id, &entry.world)?;
+        fs::create_dir_all(&target_dir).map_err(|source| Error::io(&target_dir, source))?;
+        let (_, target) = resolve_backup_target(&target_dir, None, &entry.name, "world backup")?;
+        fs::rename(&entry.path, &target).map_err(|source| Error::io(&entry.path, source))?;
+    }
+
+    let _ = fs::remove_file(paths.removed_instance_json(&removed.id));
+    for entry in &removed.backups {
+        let _ = fs::remove_dir(paths.world_backups_dir(&removed.id, &entry.world)?);
+    }
+
+    let _ = fs::remove_dir(paths.instance_world_backups_dir(&removed.id));
+    Ok(removed.backups.len())
+}
+
+pub fn backup_config(
+    paths: &Paths,
+    instance: &Instance,
+    name: Option<&str>,
+) -> Result<BackupResult> {
     let instance_dir = require_instance_dir(paths, instance)?;
     let lock_path = instance_dir.join(".lock");
-    let _lock =
-        kiri_fs::FileLock::shared(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
+    let _lock = FileLock::shared(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
-    let game_dir = paths.instance_game_dir(instance);
+    let game_dir = paths.instance_game_dir(&instance.id);
     let mut entries = ArchiveEntries::default();
     for file_name in CONFIG_FILES {
         let path = game_dir.join(file_name);
@@ -307,12 +354,16 @@ pub fn backup_config(paths: &Paths, instance: &str, name: Option<&str>) -> Resul
     if entries.files.is_empty() && entries.empty_dirs.is_empty() {
         return Err(Error::NotFound {
             what: "config files",
-            name: instance.to_owned(),
+            name: instance.name.clone(),
         });
     }
 
     let backup_dir = paths.config_backups_dir();
-    let base_name = format!("{instance}-{}", utc_timestamp(unix_seconds()));
+    let base_name = format!(
+        "{}-{}",
+        kiri_fs::to_file_name(&instance.name),
+        utc_timestamp(unix_seconds())
+    );
     let (backup_name, output) =
         resolve_backup_target(&backup_dir, name, &base_name, "config backup")?;
     write_archive(&game_dir, &entries, &output)?;
@@ -334,12 +385,12 @@ pub fn list_config_backups(paths: &Paths) -> Result<Vec<BackupEntry>> {
 pub fn config_restore_conflicts(
     paths: &Paths,
     backup: &str,
-    instance: &str,
+    instance: &Instance,
 ) -> Result<Vec<String>> {
     validate_backup_name(backup)?;
     let archive_path = paths.config_backups_dir().join(format!("{backup}.zip"));
     let mut archive = open_archive(&archive_path, "config backup", backup)?;
-    let game_dir = paths.instance_game_dir(instance);
+    let game_dir = paths.instance_game_dir(&instance.id);
     let mut conflicts = Vec::new();
 
     for index in 0..archive.len() {
@@ -374,17 +425,16 @@ pub fn config_restore_conflicts(
     Ok(conflicts)
 }
 
-pub fn restore_config(paths: &Paths, backup: &str, instance: &str) -> Result<RestoreResult> {
+pub fn restore_config(paths: &Paths, backup: &str, instance: &Instance) -> Result<RestoreResult> {
     let instance_dir = require_instance_dir(paths, instance)?;
     validate_backup_name(backup)?;
     let archive_path = paths.config_backups_dir().join(format!("{backup}.zip"));
     let mut archive = open_archive(&archive_path, "config backup", backup)?;
 
     let lock_path = instance_dir.join(".lock");
-    let _lock =
-        kiri_fs::FileLock::exclusive(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
+    let _lock = FileLock::exclusive(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
-    let game_dir = paths.instance_game_dir(instance);
+    let game_dir = paths.instance_game_dir(&instance.id);
     validate_archive_entries(&mut archive, &archive_path, &game_dir)?;
     fs::create_dir_all(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
 
@@ -440,12 +490,12 @@ pub fn remove_config_backup(paths: &Paths, backup: &str) -> Result<()> {
     }
 }
 
-fn require_instance_dir(paths: &Paths, instance: &str) -> Result<PathBuf> {
-    let instance_dir = paths.instance_dir(instance);
+pub(crate) fn require_instance_dir(paths: &Paths, instance: &Instance) -> Result<PathBuf> {
+    let instance_dir = paths.instance_dir(&instance.id);
     if !instance_dir.is_dir() {
         return Err(Error::NotFound {
             what: "instance",
-            name: instance.to_owned(),
+            name: instance.name.clone(),
         });
     }
 
@@ -487,97 +537,6 @@ fn resolve_backup_target(
     }
 }
 
-#[derive(Default)]
-struct ArchiveEntries {
-    files: Vec<String>,
-    empty_dirs: Vec<String>,
-}
-
-fn collect_directory(root: &Path, dir: &Path, out: &mut ArchiveEntries) -> Result<()> {
-    let mut entries = fs::read_dir(dir)
-        .map_err(|source| Error::io(dir, source))?
-        .collect::<io::Result<Vec<_>>>()
-        .map_err(|source| Error::io(dir, source))?;
-    entries.sort_by_key(fs::DirEntry::file_name);
-
-    let at_root = dir == root;
-    let mut has_children = false;
-    for entry in entries {
-        let file_type = entry
-            .file_type()
-            .map_err(|source| Error::io(entry.path(), source))?;
-        if file_type.is_symlink() {
-            continue;
-        }
-
-        let path = entry.path();
-        if file_type.is_dir() {
-            has_children = true;
-            collect_directory(root, &path, out)?;
-        } else if file_type.is_file() {
-            has_children = true;
-            out.files.push(normalized_relative(root, &path));
-        }
-    }
-
-    if !at_root && !has_children {
-        out.empty_dirs.push(normalized_relative(root, dir));
-    }
-
-    Ok(())
-}
-
-fn normalized_relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn write_archive(root: &Path, entries: &ArchiveEntries, output: &Path) -> Result<()> {
-    if let Some(parent) = output.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
-    }
-
-    let tmp_path = kiri_fs::temp_path(output, "tmp");
-    let tmp = DropGuard::new(tmp_path, |path| {
-        let _ = fs::remove_file(path);
-    });
-    let file = File::create(&*tmp).map_err(|source| Error::io(&*tmp, source))?;
-    let mut writer = ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let zip_error = |source| Error::Zip {
-        path: output.to_path_buf(),
-        source,
-    };
-
-    for directory in &entries.empty_dirs {
-        writer
-            .add_directory(format!("{directory}/"), options)
-            .map_err(zip_error)?;
-    }
-
-    for relative in &entries.files {
-        let source_path = root.join(relative);
-        writer.start_file(relative, options).map_err(zip_error)?;
-        let mut input =
-            File::open(&source_path).map_err(|source| Error::io(&source_path, source))?;
-        io::copy(&mut input, &mut writer).map_err(|source| Error::io(&*tmp, source))?;
-    }
-
-    let file = writer.finish().map_err(zip_error)?;
-    file.sync_all().map_err(|source| Error::io(&*tmp, source))?;
-    drop(file);
-    fs::rename(&*tmp, output).map_err(|source| Error::io(output, source))?;
-    DropGuard::dismiss(tmp);
-    let _ = kiri_fs::sync_parent_dir(output);
-    Ok(())
-}
-
 fn list_zip_entries(dir: &Path) -> Result<Vec<BackupEntry>> {
     let listing = match fs::read_dir(dir) {
         Ok(listing) => listing,
@@ -615,99 +574,4 @@ fn list_zip_entries(dir: &Path) -> Result<Vec<BackupEntry>> {
 
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(entries)
-}
-
-fn open_archive(path: &Path, what: &'static str, name: &str) -> Result<ZipArchive<File>> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            return Err(Error::NotFound {
-                what,
-                name: name.to_owned(),
-            });
-        }
-        Err(source) => return Err(Error::io(path, source)),
-    };
-    ZipArchive::new(file).map_err(|source| Error::Zip {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-fn validate_archive_entries(
-    archive: &mut ZipArchive<File>,
-    archive_path: &Path,
-    target_dir: &Path,
-) -> Result<()> {
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|source| Error::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-        if entry.is_symlink() {
-            continue;
-        }
-
-        let name = entry.name().map_err(|source| Error::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-        let relative = if entry.is_dir() {
-            name.trim_end_matches('/')
-        } else {
-            &*name
-        };
-        if relative.is_empty() {
-            continue;
-        }
-
-        kiri_fs::safe_join(target_dir, relative)?;
-    }
-
-    Ok(())
-}
-
-fn extract_archive_entries(
-    archive: &mut ZipArchive<File>,
-    archive_path: &Path,
-    staging_dir: &Path,
-) -> Result<usize> {
-    let mut files = 0;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|source| Error::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-        if entry.is_symlink() {
-            continue;
-        }
-
-        let name = entry
-            .name()
-            .map_err(|source| Error::Zip {
-                path: archive_path.to_path_buf(),
-                source,
-            })?
-            .into_owned();
-        if entry.is_dir() {
-            let trimmed = name.trim_end_matches('/');
-            if !trimmed.is_empty() {
-                let target = kiri_fs::safe_join(staging_dir, trimmed)?;
-                fs::create_dir_all(&target).map_err(|source| Error::io(target, source))?;
-            }
-
-            continue;
-        }
-
-        let target = kiri_fs::safe_join(staging_dir, &name)?;
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
-        }
-
-        let mut out = File::create(&target).map_err(|source| Error::io(&target, source))?;
-        io::copy(&mut entry, &mut out).map_err(|source| Error::io(&target, source))?;
-        files += 1;
-    }
-
-    Ok(files)
 }

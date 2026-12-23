@@ -8,8 +8,10 @@ use std::{
 use kiri_meta::loader::LoaderKind;
 use kiri_mods::{
     Error,
+    content::{ContentFiles, ContentKind},
     manager::{ModManager, UnmanagedMod},
-    manifest::{InstalledMod, ModManifest},
+    manifest::{InstalledMod, ModManifest, ModrinthSource},
+    store::Store,
 };
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -110,11 +112,15 @@ async fn install_downloads_mod_and_required_dependency_with_cycle_protection() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path.clone(), &events)
-        .with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path.clone()),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     let outcome = manager
-        .install("sodium", None, "1.20.1", LoaderKind::Fabric)
+        .install("sodium", None, "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap();
     assert_eq!(outcome.installed.len(), 2);
@@ -175,17 +181,21 @@ async fn install_rejects_non_mod_and_unsafe_filenames() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, dir.join("mods"), dir.join("mods.json"), &events)
-        .with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(dir.join("mods"), dir.join("mods.json")),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     let non_mod = manager
-        .install("pack", None, "1.20.1", LoaderKind::Fabric)
+        .install("pack", None, "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap_err();
-    assert!(matches!(non_mod, Error::NotAMod { .. }));
+    assert!(matches!(non_mod, Error::WrongProjectType { .. }));
 
     let unsafe_path = manager
-        .install("evil", None, "1.20.1", LoaderKind::Fabric)
+        .install("evil", None, "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap_err();
     assert!(matches!(unsafe_path, Error::UnsafePath(_)));
@@ -279,15 +289,19 @@ async fn list_update_and_remove_manage_jars_and_manifest() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path.clone(), &events)
-        .with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path.clone()),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     manager
-        .install("sodium", None, "1.20.1", LoaderKind::Fabric)
+        .install("sodium", None, "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap();
     manager
-        .install("legacy", None, "1.20.1", LoaderKind::Fabric)
+        .install("legacy", None, "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap();
     fs::write(mods_dir.join("manual.jar"), b"manual").unwrap();
@@ -305,7 +319,7 @@ async fn list_update_and_remove_manage_jars_and_manifest() {
 
     *latest_version.lock().unwrap() = 2;
     let update = manager
-        .update(None, "1.20.1", LoaderKind::Fabric)
+        .update(None, "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap();
     assert_eq!(update.updated.len(), 1);
@@ -318,7 +332,7 @@ async fn list_update_and_remove_manage_jars_and_manifest() {
     assert!(mods_dir.join("sodium-2.0.0.jar").exists());
 
     let single_error = manager
-        .update(Some("legacy"), "1.20.1", LoaderKind::Fabric)
+        .update(Some("legacy"), "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap_err();
     assert!(matches!(single_error, Error::NoCompatibleVersion { .. }));
@@ -335,17 +349,19 @@ async fn list_update_and_remove_manage_jars_and_manifest() {
 
 fn sample_installed_mod(project_id: &str, slug: &str, filename: &str) -> InstalledMod {
     InstalledMod {
-        project_id: project_id.to_owned(),
         slug: slug.to_owned(),
         title: slug.to_owned(),
-        version_id: "v1".to_owned(),
-        version_number: "1.0.0".to_owned(),
         filename: filename.to_owned(),
         sha1: "0000000000000000000000000000000000000001".to_owned(),
         size: 3,
-        url: None,
-        sha512: None,
         dependency: false,
+        modrinth: Some(ModrinthSource {
+            project_id: project_id.to_owned(),
+            version_id: "v1".to_owned(),
+            version_number: "1.0.0".to_owned(),
+            url: None,
+            sha512: None,
+        }),
     }
 }
 
@@ -364,7 +380,11 @@ fn enable_and_disable_toggle_managed_and_unmanaged_mods() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path),
+        &events,
+    );
 
     let disabled = manager.disable("sodium").unwrap();
     assert_eq!(disabled.name, "sodium");
@@ -422,7 +442,11 @@ fn remove_deletes_disabled_managed_jar() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path),
+        &events,
+    );
 
     let removed = manager.remove("sodium").unwrap();
     assert_eq!(removed.name, "sodium");
@@ -475,11 +499,15 @@ async fn update_preserves_disabled_state_and_removes_old_disabled_jar() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager =
-        ModManager::new(&http, mods_dir.clone(), manifest_path, &events).with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     let outcome = manager
-        .update(Some("sodium"), "1.20.1", LoaderKind::Fabric)
+        .update(Some("sodium"), "1.20.1", Some(LoaderKind::Fabric))
         .await
         .unwrap();
     assert_eq!(outcome.updated.len(), 1);
@@ -498,7 +526,11 @@ fn enable_and_disable_report_not_found_unsafe_and_conflict() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path),
+        &events,
+    );
 
     let missing = manager.disable("unknown").unwrap_err();
     assert!(matches!(missing, Error::NotFound { .. }));
@@ -540,7 +572,11 @@ fn remove_handles_managed_by_filename_and_unmanaged_enabled_or_disabled() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path.clone(), &events);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path.clone()),
+        &events,
+    );
 
     let removed_sod = manager.remove("sodium-1.0.0.jar").unwrap();
     assert_eq!(removed_sod.name, "sodium");
@@ -587,4 +623,215 @@ fn remove_handles_managed_by_filename_and_unmanaged_enabled_or_disabled() {
     assert!(matches!(missing_disabled, Error::NotFound { .. }));
     let unsafe_path = manager.remove("../evil.jar").unwrap_err();
     assert!(matches!(unsafe_path, Error::UnsafePath(_)));
+}
+
+async fn server_knowing_sodium(jar: &'static [u8]) -> common::Server {
+    common::Server::serve(move |path| {
+        let hash_path = format!("/version_file/{}?", common::sha1_hex(jar));
+        if path.starts_with(&hash_path) {
+            let version = version_entry(
+                "v1",
+                "p-sod",
+                "1.0.0",
+                "sodium-1.0.0.jar",
+                "http://unused/sodium.jar",
+                jar,
+                "[]",
+            );
+            (200, version.into_bytes())
+        } else if path == "/project/p-sod" {
+            (
+                200,
+                br#"{"id":"p-sod","slug":"sodium","title":"Sodium","description":"d","project_type":"mod"}"#.to_vec(),
+            )
+        } else {
+            (404, b"missing".to_vec())
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn add_files_recognises_modrinth_files_and_keeps_others_as_local() {
+    let dir = common::fresh_dir("mods_add_files");
+    let files = common::mod_files(dir.join("mods"), dir.join("mods.json"));
+    let known = dir.join("renamed.jar");
+    let custom = dir.join("My Mod.jar");
+    fs::write(&known, b"sodium").unwrap();
+    fs::write(&custom, b"custom").unwrap();
+    let server = server_knowing_sodium(b"sodium").await;
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, files.clone(), &events).with_base_url(&server.url);
+
+    let outcome = manager.add_files(&[known, custom.clone()]).await.unwrap();
+
+    let added: Vec<_> = outcome
+        .installed
+        .iter()
+        .map(|entry| (entry.slug.as_str(), entry.version()))
+        .collect();
+    assert_eq!(added, [("sodium", "1.0.0"), ("My Mod", "local")]);
+    assert_eq!(fs::read(dir.join("mods/My Mod.jar")).unwrap(), b"custom");
+    assert!(
+        files
+            .store
+            .path(&common::sha1_hex(b"custom"))
+            .unwrap()
+            .is_file()
+    );
+    assert!(custom.is_file());
+
+    let error = manager
+        .update(Some("My Mod"), "1.20.1", Some(LoaderKind::Fabric))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::LocalFile { name } if name == "My Mod"));
+}
+
+#[tokio::test]
+async fn add_files_works_offline_and_replaces_the_mod_with_the_same_file() {
+    let dir = common::fresh_dir("mods_add_offline");
+    let files = common::mod_files(dir.join("mods"), dir.join("mods.json"));
+    fs::create_dir_all(&files.directory).unwrap();
+    fs::write(files.directory.join("sodium-1.0.0.jar"), b"old").unwrap();
+    let mut manifest = ModManifest::default();
+    manifest.upsert(sample_installed_mod("p-sod", "sodium", "sodium-1.0.0.jar"));
+    manifest.save(&files.manifest).unwrap();
+    let patched = dir.join("sodium-1.0.0.jar");
+    fs::write(&patched, b"patched").unwrap();
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager =
+        ModManager::new(&http, files.clone(), &events).with_base_url("http://127.0.0.1:1");
+
+    manager.add_files(&[patched]).await.unwrap();
+
+    let listed = manager.list().unwrap();
+    assert_eq!(listed.managed.len(), 1);
+    assert_eq!(listed.managed[0].entry.slug, "sodium-1.0.0");
+    assert!(listed.unmanaged.is_empty());
+    assert_eq!(
+        fs::read(files.directory.join("sodium-1.0.0.jar")).unwrap(),
+        b"patched"
+    );
+}
+
+#[tokio::test]
+async fn add_files_changes_nothing_when_one_file_is_refused() {
+    let dir = common::fresh_dir("mods_add_refused");
+    let files = common::mod_files(dir.join("mods"), dir.join("mods.json"));
+    fs::create_dir_all(&files.directory).unwrap();
+    fs::write(files.directory.join("manual.jar"), b"by hand").unwrap();
+    let good = dir.join("good.jar");
+    let clash = dir.join("manual.jar");
+    let text = dir.join("notes.txt");
+    let nameless = dir.join(".jar");
+    [&good, &clash, &text, &nameless]
+        .iter()
+        .for_each(|path| fs::write(path, b"new").unwrap());
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager =
+        ModManager::new(&http, files.clone(), &events).with_base_url("http://127.0.0.1:1");
+
+    let exists = manager.add_files(&[good.clone(), clash]).await;
+    let wrong_type = manager.add_files(&[good.clone(), text]).await;
+    let without_name = manager.add_files(&[good, nameless]).await;
+
+    assert!(matches!(exists, Err(Error::FileExists { .. })));
+    assert!(matches!(wrong_type, Err(Error::WrongFileType { .. })));
+    assert!(matches!(without_name, Err(Error::WrongFileType { .. })));
+    assert!(!files.directory.join("good.jar").exists());
+    assert_eq!(
+        fs::read(files.directory.join("manual.jar")).unwrap(),
+        b"by hand"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn instances_with_the_same_mod_share_one_file() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = common::fresh_dir("mods_shared_store");
+    let jar = dir.join("shared.jar");
+    fs::write(&jar, b"shared").unwrap();
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    for instance in ["a", "b"] {
+        fs::create_dir_all(dir.join(instance)).unwrap();
+        let files = ContentFiles {
+            store: Store::new(dir.join("store")),
+            ..common::mod_files(
+                dir.join(instance).join("mods"),
+                dir.join(instance).join("mods.json"),
+            )
+        };
+        ModManager::new(&http, files, &events)
+            .with_base_url("http://127.0.0.1:1")
+            .add_files(std::slice::from_ref(&jar))
+            .await
+            .unwrap();
+    }
+
+    let inode = |path: &str| fs::metadata(dir.join(path)).unwrap().ino();
+    assert_eq!(inode("a/mods/shared.jar"), inode("b/mods/shared.jar"));
+    assert_ne!(inode("a/mods/shared.jar"), inode("shared.jar"));
+}
+
+#[tokio::test]
+async fn datapacks_install_from_mod_projects_without_their_dependencies() {
+    let dir = common::fresh_dir("mods_datapack");
+    let zip = b"terralith";
+    let base_url = Arc::new(Mutex::new(String::new()));
+    let server = {
+        let base_url = Arc::clone(&base_url);
+        common::Server::serve(move |path| {
+            let base = base_url.lock().unwrap().clone();
+            match path.split('?').next().unwrap_or(path) {
+                "/project/terralith" => (
+                    200,
+                    br#"{"id":"p-ter","slug":"terralith","title":"Terralith","description":"d","project_type":"mod"}"#.to_vec(),
+                ),
+                "/project/p-ter/version" => {
+                    let version = version_entry(
+                        "v1",
+                        "p-ter",
+                        "2.5.8",
+                        "Terralith.zip",
+                        &format!("{base}/Terralith.zip"),
+                        zip,
+                        r#"[{"project_id":"p-missing","dependency_type":"required"}]"#,
+                    );
+                    (200, format!("[{version}]").into_bytes())
+                }
+                "/Terralith.zip" => (200, zip.to_vec()),
+                _ => (404, b"missing".to_vec()),
+            }
+        })
+        .await
+    };
+    *base_url.lock().unwrap() = server.url.clone();
+    let files = ContentFiles {
+        kind: ContentKind::DataPack,
+        ..common::mod_files(dir.join("datapacks"), dir.join("kiri-datapacks.json"))
+    };
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, files, &events).with_base_url(&server.url);
+
+    let outcome = manager
+        .install("terralith", None, "1.21.1", None)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.installed.len(), 1);
+    assert_eq!(fs::read(dir.join("datapacks/Terralith.zip")).unwrap(), zip);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.contains("loaders=%5B%22datapack%22%5D"))
+    );
 }

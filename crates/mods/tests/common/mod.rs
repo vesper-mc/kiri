@@ -6,6 +6,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use kiri_mods::{
+    content::{ContentFiles, ContentKind},
+    store::Store,
+};
 use sha1::{Digest, Sha1};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -17,6 +21,15 @@ pub fn fresh_dir(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+pub fn mod_files(directory: PathBuf, manifest: PathBuf) -> ContentFiles {
+    ContentFiles {
+        kind: ContentKind::Mod,
+        store: Store::new(manifest.with_file_name("store")),
+        directory,
+        manifest,
+    }
 }
 
 pub fn sha1_hex(bytes: &[u8]) -> String {

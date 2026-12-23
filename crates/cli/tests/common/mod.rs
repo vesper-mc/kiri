@@ -151,6 +151,7 @@ pub fn kiri_in(data_home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kiri"))
         .args(args)
         .env("KIRI_DATA_DIR", data_home.join("kiri"))
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .output()
         .unwrap()
 }
@@ -316,4 +317,31 @@ pub fn add_microsoft_account(data_home: &std::path::Path, name: &str, access_tok
             }),
         })
         .unwrap();
+}
+
+pub fn stored(paths: &kiri_core::paths::Paths, name: &str) -> kiri_core::instance::Instance {
+    use kiri_registry::PersistedRegistry;
+
+    kiri_core::registry::instance::InstanceRegistry::load(paths)
+        .unwrap()
+        .entries()
+        .get(name)
+        .unwrap()
+        .clone()
+}
+
+pub fn instance_dir(data_home: &std::path::Path, name: &str) -> PathBuf {
+    let paths = kiri_core::paths::Paths::new(data_home.join("kiri"));
+    paths.instance_dir(&stored(&paths, name).id)
+}
+
+pub fn is_instance(data_home: &std::path::Path, name: &str) -> bool {
+    use kiri_registry::PersistedRegistry;
+
+    let paths = kiri_core::paths::Paths::new(data_home.join("kiri"));
+    kiri_core::registry::instance::InstanceRegistry::load(&paths)
+        .unwrap()
+        .entries()
+        .get(name)
+        .is_some()
 }

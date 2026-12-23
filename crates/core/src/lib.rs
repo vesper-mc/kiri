@@ -1,13 +1,19 @@
+mod archive;
 pub mod backup;
 pub mod config;
 pub mod error;
+pub mod game_file;
 pub mod install;
 pub mod instance;
 pub mod launch;
 pub mod launcher;
+pub mod options;
+pub mod other_launcher;
 pub mod paths;
 pub mod registry;
+pub mod server;
 pub mod time;
+pub mod world;
 
 pub use error::{Error, Result};
 

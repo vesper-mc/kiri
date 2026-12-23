@@ -25,11 +25,7 @@ fn manifest() -> VersionManifest {
 }
 
 fn instance(name: &str, version: &str) -> Instance {
-    Instance {
-        name: name.to_owned(),
-        version: version.to_owned(),
-        ..Instance::default()
-    }
+    Instance::new(name, version)
 }
 
 fn instances(entries: &[Instance]) -> Registry<Instance> {

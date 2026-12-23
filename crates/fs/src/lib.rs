@@ -53,6 +53,15 @@ pub fn safe_segment(segment: &str) -> Result<&str, UnsafePath> {
     }
 }
 
+/// Keeps the text readable while making it a valid file name on every platform.
+pub fn to_file_name(text: &str) -> String {
+    let replaced = text.replace(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c), "-");
+    match replaced.trim_matches(['.', ' ']) {
+        "" => "_".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileManager {
     root: PathBuf,
@@ -178,10 +187,16 @@ pub fn link_or_copy(source: impl AsRef<Path>, target: impl AsRef<Path>) -> io::R
 }
 
 pub fn copy_dir(source: impl AsRef<Path>, target: impl AsRef<Path>) -> io::Result<()> {
-    copy_dir_inner(source.as_ref(), target.as_ref())
+    copy_dir_with(source.as_ref(), target.as_ref(), &|from, to| {
+        fs::copy(from, to).map(|_| ())
+    })
 }
 
-fn copy_dir_inner(source: &Path, target: &Path) -> io::Result<()> {
+pub fn copy_dir_with(
+    source: &Path,
+    target: &Path,
+    copy_file: &impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -189,11 +204,11 @@ fn copy_dir_inner(source: &Path, target: &Path) -> io::Result<()> {
         let from = entry.path();
         let to = target.join(entry.file_name());
         if file_type.is_dir() {
-            copy_dir_inner(&from, &to)?;
+            copy_dir_with(&from, &to, copy_file)?;
         } else if file_type.is_symlink() {
             copy_symlink(&from, &to)?;
         } else {
-            fs::copy(&from, &to)?;
+            copy_file(&from, &to)?;
         }
     }
 

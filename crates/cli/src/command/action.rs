@@ -2,10 +2,13 @@ use std::path::PathBuf;
 
 use kiri_command::HelpPage;
 use kiri_core::{
+    game_file::GameFileKind,
     instance::{QuickPlay, Resolution},
     launch::LaunchOptions,
+    other_launcher::OtherLauncher,
 };
 use kiri_meta::manifest::VersionKind;
+use kiri_mods::content::ContentKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -28,7 +31,13 @@ pub enum Action {
     },
     Instance(InstanceAction),
     Backup(BackupAction),
-    Mod(ModAction),
+    Content(ContentPlace, ContentAction),
+    World(WorldAction),
+    Clean,
+    Server(ServerAction),
+    Options(OptionsAction),
+    ConfigFile(ConfigFileAction),
+    GameFile(GameFileKind, GameFileAction),
     Modpack(ModpackAction),
     Account(AccountAction),
     Login(LoginAction),
@@ -65,6 +74,14 @@ pub enum InstanceAction {
         file: PathBuf,
         name: Option<String>,
     },
+    ImportFrom {
+        launcher: OtherLauncher,
+        instance: Option<String>,
+        name: Option<String>,
+    },
+    Open {
+        instance: String,
+    },
     Migrate {
         instance: String,
         version: String,
@@ -92,6 +109,11 @@ pub enum WorldBackupAction {
     List {
         instance: String,
         world: Option<String>,
+    },
+    Removed,
+    Adopt {
+        removed: String,
+        instance: String,
     },
     Restore {
         instance: String,
@@ -141,6 +163,8 @@ pub enum EnvEdit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstanceSetting {
+    Name(String),
+    Description(Option<String>),
     Version(String),
     Loader(LoaderChoice),
     Memory(Option<u32>),
@@ -172,7 +196,101 @@ pub enum LoaderKindArg {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModAction {
+pub enum WorldAction {
+    List {
+        instance: String,
+    },
+    Import {
+        instance: String,
+        source: PathBuf,
+        name: Option<String>,
+    },
+    Export {
+        instance: String,
+        world: String,
+        output: Option<PathBuf>,
+    },
+    Copy {
+        instance: String,
+        world: String,
+        target: String,
+        name: Option<String>,
+    },
+    Rename {
+        instance: String,
+        world: String,
+        name: String,
+    },
+    Remove {
+        instance: String,
+        world: String,
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerAction {
+    List {
+        instance: String,
+    },
+    Add {
+        instance: String,
+        name: String,
+        address: String,
+    },
+    Remove {
+        instance: String,
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionsAction {
+    List {
+        instance: String,
+        key: Option<String>,
+    },
+    Set {
+        instance: String,
+        key: String,
+        value: String,
+    },
+    SaveDefault {
+        instance: String,
+    },
+    ClearDefault,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigFileAction {
+    List { instance: String },
+    Edit { instance: String, file: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GameFileAction {
+    List {
+        instance: String,
+    },
+    View {
+        instance: String,
+        file: Option<String>,
+    },
+    Export {
+        instance: String,
+        file: String,
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentPlace {
+    pub kind: ContentKind,
+    pub world: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContentAction {
     Search {
         query: String,
     },
@@ -183,6 +301,10 @@ pub enum ModAction {
         instance: String,
         project: String,
         version: Option<String>,
+    },
+    Add {
+        instance: String,
+        files: Vec<PathBuf>,
     },
     Update {
         instance: String,

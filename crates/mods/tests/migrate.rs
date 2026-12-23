@@ -8,7 +8,7 @@ use std::{
 use kiri_meta::loader::LoaderKind;
 use kiri_mods::{
     manager::{ModManager, UnmanagedMod},
-    manifest::{InstalledMod, ModManifest},
+    manifest::{InstalledMod, ModManifest, ModrinthSource},
     migrate::IncompatibleAction,
 };
 use tokio::sync::mpsc::unbounded_channel;
@@ -76,17 +76,19 @@ fn seed_mod(mods_dir: &std::path::Path, manifest: &mut ModManifest, item: SeedMo
     };
     fs::write(mods_dir.join(disk_name), item.bytes).unwrap();
     manifest.upsert(InstalledMod {
-        project_id: item.project_id.to_owned(),
         slug: item.slug.to_owned(),
         title: item.slug.to_owned(),
-        version_id: item.version_id.to_owned(),
-        version_number: item.version_number.to_owned(),
         filename: item.filename.to_owned(),
         sha1: common::sha1_hex(item.bytes),
         size: item.bytes.len() as u64,
-        url: None,
-        sha512: None,
         dependency: item.dependency,
+        modrinth: Some(ModrinthSource {
+            project_id: item.project_id.to_owned(),
+            version_id: item.version_id.to_owned(),
+            version_number: item.version_number.to_owned(),
+            url: None,
+            sha512: None,
+        }),
     });
 }
 
@@ -181,8 +183,12 @@ async fn plan_and_apply_upgrades_compatible_mods_resolves_new_deps_and_cleans_or
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path.clone(), &events)
-        .with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path.clone()),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     let plan = manager
         .plan_migration("1.21.1", Some(LoaderKind::Fabric))
@@ -208,10 +214,7 @@ async fn plan_and_apply_upgrades_compatible_mods_resolves_new_deps_and_cleans_or
     assert!(!mods_dir.join("old-dep-1.0.0.jar").exists());
 
     let updated_manifest = ModManifest::load(&manifest_path).unwrap();
-    assert_eq!(
-        updated_manifest.get("sodium").unwrap().version_number,
-        "0.6.0"
-    );
+    assert_eq!(updated_manifest.get("sodium").unwrap().version(), "0.6.0");
     assert!(updated_manifest.get("new-dep").unwrap().dependency);
     assert!(updated_manifest.get("old-dep").is_none());
 }
@@ -241,8 +244,12 @@ async fn incompatible_mods_are_disabled_by_default_and_removed_with_remove_actio
     let server = common::Server::serve(|_| (200, b"[]".to_vec())).await;
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path.clone(), &events)
-        .with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path.clone()),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     let plan = manager
         .plan_migration("1.21.1", Some(LoaderKind::Fabric))
@@ -318,7 +325,7 @@ async fn migrating_to_vanilla_marks_all_mods_incompatible_and_orphans_dependenci
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir, manifest_path, &events)
+    let manager = ModManager::new(&http, common::mod_files(mods_dir, manifest_path), &events)
         .with_base_url("http://127.0.0.1:1");
 
     let plan = manager.plan_migration("1.21.1", None).await.unwrap();
@@ -339,8 +346,12 @@ async fn unmanaged_jars_are_reported_and_left_untouched() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path, &events)
-        .with_base_url("http://127.0.0.1:1");
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path),
+        &events,
+    )
+    .with_base_url("http://127.0.0.1:1");
 
     let plan = manager
         .plan_migration("1.21.1", Some(LoaderKind::Fabric))
@@ -417,8 +428,12 @@ async fn disabled_compatible_mod_stays_disabled_after_upgrade() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager =
-        ModManager::new(&http, mods_dir.clone(), manifest_path, &events).with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     let plan = manager
         .plan_migration("1.21.1", Some(LoaderKind::Fabric))
@@ -460,8 +475,8 @@ async fn missing_project_on_modrinth_is_marked_incompatible() {
     let server = common::Server::serve(|_| (404, b"not found".to_vec())).await;
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager =
-        ModManager::new(&http, mods_dir, manifest_path, &events).with_base_url(&server.url);
+    let manager = ModManager::new(&http, common::mod_files(mods_dir, manifest_path), &events)
+        .with_base_url(&server.url);
 
     let plan = manager
         .plan_migration("1.21.1", Some(LoaderKind::Fabric))
@@ -498,8 +513,12 @@ async fn dry_run_plan_does_not_modify_disk() {
     let server = common::Server::serve(|_| (200, b"[]".to_vec())).await;
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let manager = ModManager::new(&http, mods_dir.clone(), manifest_path.clone(), &events)
-        .with_base_url(&server.url);
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path.clone()),
+        &events,
+    )
+    .with_base_url(&server.url);
 
     let plan = manager
         .plan_migration("1.21.1", Some(LoaderKind::Fabric))

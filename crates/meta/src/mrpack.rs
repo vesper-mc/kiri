@@ -121,24 +121,3 @@ impl fmt::Display for MrpackDependencyError {
 }
 
 impl error::Error for MrpackDependencyError {}
-
-pub fn sanitize_instance_name(name: &str) -> String {
-    let mut result = String::with_capacity(name.len());
-    let mut previous_dash = false;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
-            result.push(ch);
-            previous_dash = false;
-        } else if !previous_dash {
-            result.push('-');
-            previous_dash = true;
-        }
-    }
-
-    let trimmed = result.trim_start_matches(['.', '-']).trim_end_matches('-');
-    if trimmed.is_empty() {
-        "modpack".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}

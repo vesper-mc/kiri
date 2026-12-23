@@ -1,8 +1,47 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    hash::{BuildHasher, RandomState},
+    path::{Path, PathBuf},
+};
 
 use kiri_meta::loader::Loader;
 use kiri_registry::nameable::Nameable;
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InstanceId(String);
+
+impl InstanceId {
+    pub fn generate() -> Self {
+        Self(format!("{:016x}", RandomState::new().hash_one(())))
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let valid = !text.starts_with('.')
+            && !text.is_empty()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        valid.then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for InstanceId {
+    fn as_ref(&self) -> &Path {
+        self.0.as_ref()
+    }
+}
+
+impl fmt::Display for InstanceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,11 +58,15 @@ pub enum QuickPlay {
     Realms(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Instance {
-    #[serde(skip)]
+    #[serde(skip, default = "InstanceId::generate")]
+    pub id: InstanceId,
+    #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<Loader>,
@@ -45,6 +88,27 @@ pub struct Instance {
     pub wrapper_command: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+}
+
+impl Instance {
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            id: InstanceId::generate(),
+            name: name.into(),
+            description: None,
+            version: version.into(),
+            loader: None,
+            jvm_args: Vec::new(),
+            max_memory_mib: None,
+            java_path: None,
+            resolution: None,
+            demo: false,
+            quick_play: None,
+            quick_play_path: None,
+            wrapper_command: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
 }
 
 impl Nameable for Instance {

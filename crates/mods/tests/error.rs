@@ -19,9 +19,29 @@ fn formats_error_messages() {
     let incompatible = Error::NoCompatibleVersion {
         slug: "sodium".to_owned(),
         game_version: "1.20.1".to_owned(),
-        loader: LoaderKind::Forge,
+        loader: Some(LoaderKind::Forge),
     };
     assert!(incompatible.to_string().contains("sodium"));
     assert!(incompatible.to_string().contains("1.20.1"));
     assert!(incompatible.to_string().contains("forge"));
+
+    let incompatible_pack = Error::NoCompatibleVersion {
+        slug: "faithful".to_owned(),
+        game_version: "1.20.1".to_owned(),
+        loader: None,
+    };
+    assert_eq!(
+        incompatible_pack.to_string(),
+        "no version of faithful matches Minecraft 1.20.1"
+    );
+
+    let wrong_file = Error::WrongFileType {
+        path: "notes.txt".into(),
+        expected: "mod",
+        extension: ".jar",
+    };
+    assert_eq!(
+        wrong_file.to_string(),
+        "notes.txt is not a mod file (*.jar)"
+    );
 }

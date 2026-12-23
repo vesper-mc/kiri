@@ -78,15 +78,6 @@ async fn setup_with_instance(test: &str) -> (Context, Paths) {
     (context, paths)
 }
 
-fn stored(paths: &Paths) -> kiri_core::instance::Instance {
-    InstanceRegistry::load(paths)
-        .unwrap()
-        .entries()
-        .get("main")
-        .unwrap()
-        .clone()
-}
-
 #[tokio::test]
 async fn edit_replaces_memory_java_and_jvm_arguments() {
     let (context, paths) = setup_with_instance("cli-instance-command-edit-settings").await;
@@ -99,7 +90,7 @@ async fn edit_replaces_memory_java_and_jvm_arguments() {
         execute(&context, edit("main", setting)).await.unwrap();
     }
 
-    let instance = stored(&paths);
+    let instance = stored(&paths, "main");
     assert_eq!(instance.max_memory_mib, Some(4096));
     assert_eq!(instance.java_path, Some("/opt/java".into()));
     assert_eq!(instance.jvm_args, ["-Da", "-Db"]);
@@ -124,7 +115,7 @@ async fn edit_to_the_defaults_clears_memory_java_and_jvm_arguments() {
         execute(&context, edit("main", setting)).await.unwrap();
     }
 
-    let instance = stored(&paths);
+    let instance = stored(&paths, "main");
     assert_eq!(instance.max_memory_mib, None);
     assert_eq!(instance.java_path, None);
     assert!(instance.jvm_args.is_empty());
@@ -133,7 +124,10 @@ async fn edit_to_the_defaults_clears_memory_java_and_jvm_arguments() {
 #[tokio::test]
 async fn edit_keeps_the_worlds() {
     let (context, paths) = setup_with_instance("cli-instance-command-edit-worlds").await;
-    let world = paths.instance_game_dir("main").join("saves").join("w.dat");
+    let world = paths
+        .instance_game_dir(&stored(&paths, "main").id)
+        .join("saves")
+        .join("w.dat");
     std::fs::create_dir_all(world.parent().unwrap()).unwrap();
     std::fs::write(&world, "data").unwrap();
 
@@ -162,7 +156,10 @@ async fn edit_of_an_unknown_instance_suggests_similar_ones() {
 #[tokio::test]
 async fn edit_to_vanilla_clears_existing_loader_offline_and_keeps_worlds() {
     let (context, paths) = setup_with_instance("cli-instance-command-edit-vanilla").await;
-    let world = paths.instance_game_dir("main").join("saves").join("w.dat");
+    let world = paths
+        .instance_game_dir(&stored(&paths, "main").id)
+        .join("saves")
+        .join("w.dat");
     std::fs::create_dir_all(world.parent().unwrap()).unwrap();
     std::fs::write(&world, "world-data").unwrap();
     let mut registry = InstanceRegistry::load(&paths).unwrap();
@@ -179,14 +176,14 @@ async fn edit_to_vanilla_clears_existing_loader_offline_and_keeps_worlds() {
     .await
     .unwrap();
 
-    assert_eq!(stored(&paths).loader, None);
+    assert_eq!(stored(&paths, "main").loader, None);
     assert_eq!(std::fs::read_to_string(world).unwrap(), "world-data");
 }
 
 #[tokio::test]
 async fn editing_without_a_setting_changes_nothing() {
     let (context, paths) = setup_with_instance("cli-instance-command-edit-show").await;
-    let before = stored(&paths);
+    let before = stored(&paths, "main");
 
     execute(
         &context,
@@ -198,27 +195,25 @@ async fn editing_without_a_setting_changes_nothing() {
     .await
     .unwrap();
 
-    assert_eq!(stored(&paths), before);
+    assert_eq!(stored(&paths, "main"), before);
 }
 
 #[test]
 fn settings_show_defaults_for_what_is_unset() {
-    let instance = kiri_core::instance::Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Default::default()
-    };
+    let instance = kiri_core::instance::Instance::new("main", "1.20.1");
 
     assert_eq!(
         settings(&instance),
-        "name             main\nversion          1.20.1\nloader           vanilla\nmemory           default\njava             default\njvm-args         default\nresolution       auto\ndemo             off\nquick-play       default\nquick-play-path  default\nwrapper          default\nenv              default"
+        "name             main\ndescription      none\nversion          1.20.1\nloader           vanilla\nmemory           default\njava             default\njvm-args         default\nresolution       auto\ndemo             off\nquick-play       default\nquick-play-path  default\nwrapper          default\nenv              default"
     );
 }
 
 #[test]
 fn settings_show_what_is_set_with_arguments_quoted() {
     let instance = kiri_core::instance::Instance {
+        id: kiri_core::instance::InstanceId::generate(),
         name: "main".to_owned(),
+        description: Some("vanilla plus".to_owned()),
         version: "1.20.1".to_owned(),
         loader: Some(kiri_meta::loader::Loader::fabric("0.16.9")),
         max_memory_mib: Some(2048),
@@ -242,7 +237,7 @@ fn settings_show_what_is_set_with_arguments_quoted() {
 
     assert_eq!(
         settings(&instance),
-        "name             main\nversion          1.20.1\nloader           fabric 0.16.9\nmemory           2048 MiB\njava             /opt/java\njvm-args         '-Dgreeting=hello world' -Xss1m\nresolution       1280x720\ndemo             on\nquick-play       singleplayer MyWorld\nquick-play-path  /tmp/qp.json\nwrapper          gamescope -f --\nenv              DRI_PRIME=1 GREETING='hello world'"
+        "name             main\ndescription      vanilla plus\nversion          1.20.1\nloader           fabric 0.16.9\nmemory           2048 MiB\njava             /opt/java\njvm-args         '-Dgreeting=hello world' -Xss1m\nresolution       1280x720\ndemo             on\nquick-play       singleplayer MyWorld\nquick-play-path  /tmp/qp.json\nwrapper          gamescope -f --\nenv              DRI_PRIME=1 GREETING='hello world'"
     );
 }
 
@@ -250,10 +245,8 @@ fn settings_show_what_is_set_with_arguments_quoted() {
 fn settings_styled_colors_keys_values_and_defaults() {
     let mocha = palettes::find("catppuccin-mocha").unwrap();
     let instance = kiri_core::instance::Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
         loader: Some(kiri_meta::loader::Loader::fabric("0.16.9")),
-        ..Default::default()
+        ..kiri_core::instance::Instance::new("main", "1.20.1")
     };
 
     let styled = settings_styled(&instance, &mocha, true);
@@ -294,7 +287,7 @@ async fn edit_persists_resolution_demo_and_quick_play() {
         execute(&context, edit("main", setting)).await.unwrap();
     }
 
-    let instance = stored(&paths);
+    let instance = stored(&paths, "main");
     assert_eq!(
         instance.resolution,
         Some(kiri_core::instance::Resolution {
@@ -314,7 +307,7 @@ async fn edit_persists_resolution_demo_and_quick_play() {
     execute(&context, edit("main", InstanceSetting::Resolution(None)))
         .await
         .unwrap();
-    assert_eq!(stored(&paths).resolution, None);
+    assert_eq!(stored(&paths, "main").resolution, None);
 }
 
 #[tokio::test]
@@ -323,10 +316,17 @@ async fn duplicate_copies_settings_mods_and_saves_independently() {
     execute(&context, edit("main", InstanceSetting::Memory(Some(3072))))
         .await
         .unwrap();
-    let world = paths.instance_game_dir("main").join("saves").join("w.dat");
+    let world = paths
+        .instance_game_dir(&stored(&paths, "main").id)
+        .join("saves")
+        .join("w.dat");
     std::fs::create_dir_all(world.parent().unwrap()).unwrap();
     std::fs::write(&world, "world-data").unwrap();
-    std::fs::write(paths.instance_mods_json("main"), r#"[{"id":"lithium"}]"#).unwrap();
+    std::fs::write(
+        paths.instance_mods_json(&stored(&paths, "main").id),
+        r#"[{"id":"lithium"}]"#,
+    )
+    .unwrap();
 
     execute(
         &context,
@@ -347,10 +347,13 @@ async fn duplicate_copies_settings_mods_and_saves_independently() {
     assert_eq!(copied.version, "1.0");
     assert_eq!(copied.max_memory_mib, Some(3072));
     assert_eq!(
-        std::fs::read_to_string(paths.instance_mods_json("copy")).unwrap(),
+        std::fs::read_to_string(paths.instance_mods_json(&stored(&paths, "copy").id)).unwrap(),
         r#"[{"id":"lithium"}]"#
     );
-    let copied_world = paths.instance_game_dir("copy").join("saves").join("w.dat");
+    let copied_world = paths
+        .instance_game_dir(&stored(&paths, "copy").id)
+        .join("saves")
+        .join("w.dat");
     assert_eq!(
         std::fs::read_to_string(&copied_world).unwrap(),
         "world-data"
@@ -398,6 +401,22 @@ async fn duplicate_refuses_an_existing_target_name() {
 }
 
 #[tokio::test]
+async fn edit_renames_the_instance() {
+    let (context, paths) = setup_with_instance("cli-instance-command-edit-name").await;
+
+    execute(
+        &context,
+        edit("MAIN", InstanceSetting::Name("survival".to_owned())),
+    )
+    .await
+    .unwrap();
+
+    let registry = InstanceRegistry::load(&paths).unwrap();
+    assert!(registry.entries().get("main").is_none());
+    assert_eq!(registry.entries().get("survival").unwrap().version, "1.0");
+}
+
+#[tokio::test]
 async fn edit_persists_merges_removes_and_clears_wrapper_and_env() {
     let (context, paths) = setup_with_instance("cli-instance-command-edit-wrapper-env").await;
 
@@ -435,7 +454,7 @@ async fn edit_persists_merges_removes_and_clears_wrapper_and_env() {
     .await
     .unwrap();
 
-    let instance = stored(&paths);
+    let instance = stored(&paths, "main");
     assert_eq!(instance.wrapper_command, ["gamemoderun", "mangohud"]);
     assert_eq!(
         instance.env,
@@ -455,9 +474,12 @@ async fn edit_persists_merges_removes_and_clears_wrapper_and_env() {
     )
     .await
     .unwrap();
-    assert!(!stored(&paths).env.contains_key("BAR"));
+    assert!(!stored(&paths, "main").env.contains_key("BAR"));
     assert_eq!(
-        stored(&paths).env.get("DRI_PRIME").map(String::as_str),
+        stored(&paths, "main")
+            .env
+            .get("DRI_PRIME")
+            .map(String::as_str),
         Some("1")
     );
 
@@ -467,8 +489,8 @@ async fn edit_persists_merges_removes_and_clears_wrapper_and_env() {
     execute(&context, edit("main", InstanceSetting::Env(EnvEdit::Clear)))
         .await
         .unwrap();
-    assert!(stored(&paths).wrapper_command.is_empty());
-    assert!(stored(&paths).env.is_empty());
+    assert!(stored(&paths, "main").wrapper_command.is_empty());
+    assert!(stored(&paths, "main").env.is_empty());
 }
 
 #[tokio::test]
@@ -478,7 +500,7 @@ async fn export_and_import_restore_instance_with_explicit_and_default_names() {
         .await
         .unwrap();
     let save = paths
-        .instance_game_dir("main")
+        .instance_game_dir(&stored(&paths, "main").id)
         .join("saves/world/level.dat");
     std::fs::create_dir_all(save.parent().unwrap()).unwrap();
     std::fs::write(&save, "saved-world").unwrap();
@@ -522,14 +544,14 @@ async fn export_and_import_restore_instance_with_explicit_and_default_names() {
     assert_eq!(
         std::fs::read_to_string(
             paths
-                .instance_game_dir("restored")
+                .instance_game_dir(&stored(&paths, "restored").id)
                 .join("saves/world/level.dat")
         )
         .unwrap(),
         "saved-world"
     );
     assert_eq!(
-        registry.entries().get("my-backup").unwrap().max_memory_mib,
+        registry.entries().get("my backup").unwrap().max_memory_mib,
         Some(4096)
     );
 

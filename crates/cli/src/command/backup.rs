@@ -5,16 +5,18 @@ use std::{
 
 use anyhow::{Result, bail};
 use kiri_command::{Command, Suggestion, Word};
-use kiri_core::{backup, registry::instance::InstanceRegistry};
+use kiri_core::{backup, registry::instance::InstanceRegistry, world};
+use kiri_registry::nameable::compare_names;
 
 use crate::{
     command::{
         Ctx, Node, Words,
         action::{Action, BackupAction, ConfigBackupAction, WorldBackupAction},
         confirm::confirm,
-        instance_names,
+        instance_names, print_listing,
         registry::{self, find},
         string,
+        world::world_names,
     },
     context::Context,
     theme::Style,
@@ -37,16 +39,20 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             world,
             name,
         } => {
-            let stored = find(&instances, &instance)?.name.clone();
+            let stored = find(&instances, &instance)?.clone();
+            let world = world::find(context.paths(), &stored.id, &world)?.directory;
             let paths = context.paths().clone();
             let world_name = world.clone();
-            let instance_name = stored.clone();
             let result = tokio::task::spawn_blocking(move || {
-                backup::backup_world(&paths, &instance_name, &world_name, name.as_deref())
+                backup::backup_world(&paths, &stored, &world_name, name.as_deref())
             })
             .await??;
             let style = Style::stdout(&theme);
-            let detail = format!("({} files, {})", result.files, format_size(result.size));
+            let detail = format!(
+                "({} files, {})",
+                result.files,
+                format::file_size(result.size)
+            );
             println!(
                 "{} {} {} {} {}",
                 style.info("backed up world"),
@@ -58,8 +64,9 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             Ok(())
         }
         WorldBackupAction::List { instance, world } => {
-            let stored = find(&instances, &instance)?.name.clone();
-            let entries = backup::list_world_backups(context.paths(), &stored, world.as_deref())?;
+            let stored = find(&instances, &instance)?;
+            let entries =
+                backup::list_world_backups(context.paths(), &stored.id, world.as_deref())?;
             if entries.is_empty() {
                 let style = Style::stdout(&theme);
                 println!("{}", style.muted("no world backups found"));
@@ -68,12 +75,53 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
 
             let rows: Vec<Vec<String>> = entries
                 .into_iter()
-                .map(|entry| vec![entry.world, entry.name, format_size(entry.size)])
+                .map(|entry| vec![entry.world, entry.name, format::file_size(entry.size)])
                 .collect();
             let rendered = format::table(&rows, &theme, io::stdout().is_terminal());
             let mut out = io::stdout().lock();
             out.write_all(rendered.as_bytes())?;
             Ok(out.flush()?)
+        }
+        WorldBackupAction::Removed => {
+            let rows: Vec<Vec<String>> = backup::list_removed_instances(context.paths())?
+                .into_iter()
+                .flat_map(|removed| {
+                    removed.backups.into_iter().map(move |entry| {
+                        vec![
+                            removed.name.clone(),
+                            entry.world,
+                            entry.name,
+                            format::file_size(entry.size),
+                        ]
+                    })
+                })
+                .collect();
+            print_listing(&rows, "no backups of removed instances", &theme)?;
+            Ok(())
+        }
+        WorldBackupAction::Adopt { removed, instance } => {
+            let stored = find(&instances, &instance)?;
+            let matching: Vec<_> = backup::list_removed_instances(context.paths())?
+                .into_iter()
+                .filter(|entry| compare_names(&entry.name, &removed).is_eq())
+                .collect();
+            if matching.is_empty() {
+                bail!("no removed instance named {removed} has world backups");
+            }
+
+            let mut adopted = 0;
+            for entry in &matching {
+                adopted += backup::adopt_world_backups(context.paths(), entry, stored)?;
+            }
+
+            let style = Style::stdout(&theme);
+            println!(
+                "{} {} {}",
+                style.info(&format!("moved {adopted} world backup(s) to")),
+                style.accent(&stored.name),
+                style.muted(&format!("(from removed instance {removed})")),
+            );
+            Ok(())
         }
         WorldBackupAction::Restore {
             instance,
@@ -81,9 +129,15 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             backup: backup_name,
             yes,
         } => {
-            let stored = find(&instances, &instance)?.name.clone();
-            if backup::world_exists(context.paths(), &stored, &world)? && !yes {
-                let question = format!("Replace world {world} in {stored} with {backup_name}?");
+            let stored = find(&instances, &instance)?.clone();
+            let existing = world::find(context.paths(), &stored.id, &world).ok();
+            let will_replace = existing.is_some();
+            let world = existing.map_or(world, |found| found.directory);
+            if will_replace && !yes {
+                let question = format!(
+                    "Replace world {world} in {} with {backup_name}?",
+                    stored.name
+                );
                 if !confirm(&question, &theme)? {
                     bail!("not restored");
                 }
@@ -114,7 +168,7 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             backup: backup_name,
             yes,
         } => {
-            let stored = find(&instances, &instance)?.name.clone();
+            let stored = find(&instances, &instance)?;
             if !yes {
                 let question = format!("Remove world backup {backup_name} for {world}?");
                 if !confirm(&question, &theme)? {
@@ -122,7 +176,7 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
                 }
             }
 
-            backup::remove_world_backup(context.paths(), &stored, &world, &backup_name)?;
+            backup::remove_world_backup(context.paths(), &stored.id, &world, &backup_name)?;
             let style = Style::stdout(&theme);
             println!(
                 "{} {}",
@@ -139,19 +193,23 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
     match action {
         ConfigBackupAction::Create { instance, name } => {
             let instances = InstanceRegistry::load(context.paths())?;
-            let stored = find(&instances, &instance)?.name.clone();
+            let stored = find(&instances, &instance)?.clone();
             let paths = context.paths().clone();
-            let instance_name = stored.clone();
+            let source = stored.clone();
             let result = tokio::task::spawn_blocking(move || {
-                backup::backup_config(&paths, &instance_name, name.as_deref())
+                backup::backup_config(&paths, &source, name.as_deref())
             })
             .await??;
             let style = Style::stdout(&theme);
-            let detail = format!("({} files, {})", result.files, format_size(result.size));
+            let detail = format!(
+                "({} files, {})",
+                result.files,
+                format::file_size(result.size)
+            );
             println!(
                 "{} {} {} {} {}",
                 style.info("backed up config of"),
-                style.accent(&stored),
+                style.accent(&stored.name),
                 style.muted("as"),
                 style.accent(&result.name),
                 style.muted(&detail),
@@ -168,7 +226,7 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
 
             let rows: Vec<Vec<String>> = entries
                 .into_iter()
-                .map(|entry| vec![entry.name, format_size(entry.size)])
+                .map(|entry| vec![entry.name, format::file_size(entry.size)])
                 .collect();
             let rendered = format::table(&rows, &theme, io::stdout().is_terminal());
             let mut out = io::stdout().lock();
@@ -181,13 +239,14 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
             yes,
         } => {
             let instances = InstanceRegistry::load(context.paths())?;
-            let stored = find(&instances, &instance)?.name.clone();
+            let stored = find(&instances, &instance)?.clone();
             let conflicts =
                 backup::config_restore_conflicts(context.paths(), &backup_name, &stored)?;
             if !conflicts.is_empty() && !yes {
                 let question = format!(
-                    "Overwrite {} existing config file(s) in {stored} from {backup_name}?",
-                    conflicts.len()
+                    "Overwrite {} existing config file(s) in {} from {backup_name}?",
+                    conflicts.len(),
+                    stored.name
                 );
                 if !confirm(&question, &theme)? {
                     bail!("not restored");
@@ -196,9 +255,9 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
 
             let paths = context.paths().clone();
             let backup_clone = backup_name.clone();
-            let instance_name = stored.clone();
+            let target = stored.clone();
             let result = tokio::task::spawn_blocking(move || {
-                backup::restore_config(&paths, &backup_clone, &instance_name)
+                backup::restore_config(&paths, &backup_clone, &target)
             })
             .await??;
             let style = Style::stdout(&theme);
@@ -208,7 +267,7 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
                 style.info("restored config"),
                 style.accent(&backup_name),
                 style.muted("to"),
-                style.accent(&stored),
+                style.accent(&stored.name),
                 style.muted(&detail),
             );
             Ok(())
@@ -236,30 +295,17 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
     }
 }
 
-fn format_size(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    let bytes_f = bytes as f64;
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MiB", bytes_f / MIB)
-    } else if bytes >= 1024 {
-        format!("{:.1} KiB", bytes_f / KIB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn world_names(include_backups: bool) -> Words {
-    Words::new().suggests(move |ctx: Ctx| {
-        let instance = ctx.get::<String>("instance");
+fn worlds_and_backed_up_worlds() -> Words {
+    Words::new().suggests(|ctx: Ctx| {
         let mut names = BTreeSet::new();
-        if let Ok(worlds) = backup::list_worlds(&ctx.source.paths, instance) {
-            names.extend(worlds);
+        let Some(instance) = ctx.source.instance(ctx.get::<String>("instance")) else {
+            return Vec::new();
+        };
+        if let Ok(worlds) = world::list(&ctx.source.paths, &instance.id) {
+            names.extend(worlds.into_iter().map(|world| world.directory));
         }
 
-        if include_backups
-            && let Ok(backups) = backup::list_world_backups(&ctx.source.paths, instance, None)
-        {
+        if let Ok(backups) = backup::list_world_backups(&ctx.source.paths, &instance.id, None) {
             names.extend(backups.into_iter().map(|entry| entry.world));
         }
 
@@ -270,13 +316,17 @@ fn world_names(include_backups: bool) -> Words {
 fn world_backup_names() -> Words {
     Words::new()
         .suggests(|ctx: Ctx| {
-            let instance = ctx.get::<String>("instance");
+            let Some(instance) = ctx.source.instance(ctx.get::<String>("instance")) else {
+                return Vec::new();
+            };
             let world = ctx.get::<String>("world");
-            backup::list_world_backups(&ctx.source.paths, instance, Some(world))
+            backup::list_world_backups(&ctx.source.paths, &instance.id, Some(world))
                 .map(|entries| {
                     entries
                         .into_iter()
-                        .map(|entry| Suggestion::described(&entry.name, format_size(entry.size)))
+                        .map(|entry| {
+                            Suggestion::described(&entry.name, format::file_size(entry.size))
+                        })
                         .collect()
                 })
                 .unwrap_or_default()
@@ -291,7 +341,9 @@ fn config_backup_names() -> Words {
                 .map(|entries| {
                     entries
                         .into_iter()
-                        .map(|entry| Suggestion::described(&entry.name, format_size(entry.size)))
+                        .map(|entry| {
+                            Suggestion::described(&entry.name, format::file_size(entry.size))
+                        })
                         .collect()
                 })
                 .unwrap_or_default()
@@ -307,10 +359,55 @@ pub(crate) fn command() -> Node {
         .then(config_command())
 }
 
+fn removed_instance_names() -> Words {
+    Words::new().suggests(|ctx: Ctx| {
+        backup::list_removed_instances(&ctx.source.paths)
+            .map(|removed| {
+                removed
+                    .into_iter()
+                    .map(|entry| {
+                        let detail = format!("{} backup(s)", entry.backups.len());
+                        Suggestion::described(entry.name, detail)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
 fn world_command() -> Node {
     Command::literal("world")
         .alias("w")
         .help("Manage world backups")
+        .then(
+            Command::literal("removed")
+                .help("List world backups left behind by removed instances")
+                .executes(|_| {
+                    Ok(Action::Backup(BackupAction::World(
+                        WorldBackupAction::Removed,
+                    )))
+                }),
+        )
+        .then(
+            Command::literal("adopt")
+                .help("Move the world backups of a removed instance to another instance")
+                .then(
+                    Command::arg("removed", removed_instance_names())
+                        .help("Name the removed instance had")
+                        .then(
+                            Command::arg("instance", instance_names())
+                                .help("Instance that gets the backups")
+                                .executes(|ctx| {
+                                    Ok(Action::Backup(BackupAction::World(
+                                        WorldBackupAction::Adopt {
+                                            removed: string(ctx, "removed"),
+                                            instance: string(ctx, "instance"),
+                                        },
+                                    )))
+                                }),
+                        ),
+                ),
+        )
         .then(
             Command::literal("create")
                 .alias("new")
@@ -320,7 +417,7 @@ fn world_command() -> Node {
                     Command::arg("instance", instance_names())
                         .help("Instance name")
                         .then(
-                            Command::arg("world", world_names(false))
+                            Command::arg("world", world_names())
                                 .help("World directory name")
                                 .executes(|ctx| {
                                     Ok(Action::Backup(BackupAction::World(
@@ -363,7 +460,7 @@ fn world_command() -> Node {
                             )))
                         })
                         .then(
-                            Command::arg("world", world_names(true))
+                            Command::arg("world", worlds_and_backed_up_worlds())
                                 .help("World directory name")
                                 .executes(|ctx| {
                                     Ok(Action::Backup(BackupAction::World(
@@ -383,7 +480,7 @@ fn world_command() -> Node {
                     Command::arg("instance", instance_names())
                         .help("Instance name")
                         .then(
-                            Command::arg("world", world_names(true))
+                            Command::arg("world", worlds_and_backed_up_worlds())
                                 .help("World directory name")
                                 .then(
                                     Command::arg("backup", world_backup_names())
@@ -421,7 +518,7 @@ fn world_command() -> Node {
                     Command::arg("instance", instance_names())
                         .help("Instance name")
                         .then(
-                            Command::arg("world", world_names(true))
+                            Command::arg("world", worlds_and_backed_up_worlds())
                                 .help("World directory name")
                                 .then(
                                     Command::arg("backup", world_backup_names())

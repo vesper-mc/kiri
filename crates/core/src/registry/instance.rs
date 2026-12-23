@@ -2,159 +2,119 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     mem::DropGuard,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-use kiri_registry::{PersistedRegistry, Registry, nameable::compare_alphabetically};
+use kiri_fs::FileLock;
+use kiri_registry::{PersistedRegistry, Registry};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
 
 use crate::{
+    backup,
     error::{Error, Result},
-    instance::Instance,
+    instance::{Instance, InstanceId},
+    other_launcher::is_launcher_file,
     paths::Paths,
 };
 
 const WHAT: &str = "instance";
+const LINKED_DIRS: &[&str] = &["mods", "resourcepacks", "shaderpacks"];
+const LINKED_EXTENSIONS: &[&str] = &["jar", "zip", "disabled"];
+
+#[derive(Debug)]
+pub struct UnreadableInstance {
+    pub id: InstanceId,
+    pub error: Error,
+}
 
 pub struct InstanceRegistry {
     paths: Paths,
     entries: Registry<Instance>,
+    unreadable: Vec<UnreadableInstance>,
 }
 
 impl InstanceRegistry {
-    /// Skips directories without a readable `instance.json`, but fails on a corrupt one.
+    /// Skips directories without an `instance.json`; broken ones end up in `unreadable`.
     pub fn load(paths: &Paths) -> Result<Self> {
         let directory = paths.instances();
-        let names = match fs::read_dir(&directory) {
+        let mut ids: Vec<InstanceId> = match fs::read_dir(&directory) {
             Ok(listing) => listing
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter_map(|entry| InstanceId::parse(entry.ok()?.file_name().to_str()?))
                 .collect(),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(source) => return Err(Error::io(directory, source)),
         };
+        ids.sort_unstable();
 
-        let mut instances = names
-            .iter()
-            .filter_map(|name| match read(paths, name) {
-                Err(Error::NotFound { .. } | Error::InvalidInstanceName { .. }) => None,
-                read => Some(read),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        instances.sort_by(compare_alphabetically);
         let mut entries = Registry::default();
-        for instance in instances {
-            entries
-                .register(instance)
-                .map_err(|taken| already_exists(&taken.name))?;
+        let mut unreadable = Vec::new();
+        for id in ids {
+            let registered = read(paths, &id).and_then(|instance| {
+                entries
+                    .register(instance)
+                    .map_err(|taken: Instance| already_exists(&taken.name))
+            });
+            match registered {
+                Ok(()) | Err(Error::NotFound { .. }) => {}
+                Err(error) => unreadable.push(UnreadableInstance { id, error }),
+            }
         }
 
         Ok(Self {
             paths: paths.clone(),
             entries,
+            unreadable,
         })
     }
 
-    /// The name stays whatever `change` does to it; the file is written before the registry changes.
+    pub fn unreadable(&self) -> &[UnreadableInstance] {
+        &self.unreadable
+    }
+
+    /// The id and name stay whatever `change` does to them; the file is written before the registry changes.
     pub fn update(&mut self, name: &str, change: impl FnOnce(&mut Instance)) -> Result<()> {
-        let stored_name = self
+        self.rewrite(name, |instance| {
+            let stored_name = instance.name.clone();
+            change(instance);
+            instance.name = stored_name;
+        })
+    }
+
+    pub fn rename(&mut self, name: &str, new_name: &str) -> Result<()> {
+        validate_name(new_name)?;
+        let _lock = self.lock()?;
+        let id = &self.stored(name)?.id;
+        if self
             .entries
-            .get(name)
-            .ok_or_else(|| not_found(name))?
-            .name
-            .clone();
-        let instance_dir = self.paths.instance_dir(&stored_name);
-        if !instance_dir.is_dir() {
-            return Err(not_found(&stored_name));
+            .get(new_name)
+            .is_some_and(|taken| taken.id != *id)
+        {
+            return Err(already_exists(new_name));
         }
 
-        let lock_path = instance_dir.join(".lock");
-        let _lock = kiri_fs::FileLock::exclusive(&lock_path)
-            .map_err(|source| io_error(&stored_name, &lock_path, source))?;
-        let mut instance = read(&self.paths, &stored_name)?;
-        change(&mut instance);
-        instance.name = stored_name;
-        write_json(&self.paths, &instance)?;
-        self.entries.unregister(name);
-        self.entries
-            .register(instance)
-            .map_err(|taken| already_exists(&taken.name))
+        self.rewrite(name, |instance| instance.name = new_name.to_owned())
     }
 
     pub fn duplicate(&mut self, source: &str, name: &str) -> Result<Instance> {
-        validate_name(name)?;
-        if self.entries.get(name).is_some() {
-            return Err(already_exists(name));
-        }
-
-        let stored_source = self
-            .entries
-            .get(source)
-            .ok_or_else(|| not_found(source))?
-            .name
-            .clone();
-        let source_dir = self.paths.instance_dir(&stored_source);
-        if !source_dir.is_dir() {
-            return Err(not_found(&stored_source));
-        }
-
-        let instances = self.paths.instances();
-        let target_dir = self.paths.instance_dir(name);
-        if target_dir.exists() {
-            return Err(already_exists(name));
-        }
-
-        let lock_path = source_dir.join(".lock");
-        let _lock = kiri_fs::FileLock::shared(&lock_path)
-            .map_err(|source| io_error(&stored_source, &lock_path, source))?;
-        let stored = read(&self.paths, &stored_source)?;
+        let source = self.stored(source)?.clone();
+        let source_dir = self.paths.instance_dir(&source.id);
+        let _lock = lock_instance(&self.paths, &source, FileLock::shared)?;
         let duplicate = Instance {
+            id: InstanceId::generate(),
             name: name.to_owned(),
-            ..stored
+            ..read(&self.paths, &source.id)?
         };
-
-        let staging = kiri_fs::temp_path(&instances.join(format!(".tmp.{name}")), "dir");
-        fs::create_dir(&staging).map_err(|source| Error::io(&staging, source))?;
-        let guard = DropGuard::new(staging, |dir| {
-            let _ = fs::remove_dir_all(dir);
-        });
-        copy_instance_contents(&source_dir, &guard)?;
-        let game_dir = guard.join(".minecraft");
-        fs::create_dir_all(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
-        let json_file = guard.join("instance.json");
-        kiri_fs::write(&json_file, serde_json::to_vec_pretty(&duplicate)?)
-            .map_err(|source| Error::io(json_file, source))?;
-        if target_dir.exists() {
-            return Err(already_exists(name));
-        }
-
-        fs::rename(&*guard, &target_dir).map_err(|source| match source.kind() {
-            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => already_exists(name),
-            _ => Error::io(&target_dir, source),
-        })?;
-        DropGuard::dismiss(guard);
-        let _ = kiri_fs::sync_parent_dir(&target_dir);
-        self.entries
-            .register(duplicate.clone())
-            .map_err(|taken| already_exists(&taken.name))?;
-        Ok(duplicate)
+        self.create(duplicate, |staging| {
+            let skip = |name: &str| matches!(name, ".lock" | "instance.json");
+            copy_contents(&source_dir, staging, skip, link_or_copy_file)
+        })
     }
 
     pub fn export(&self, source: &str, output: &Path) -> Result<usize> {
-        let stored_name = self
-            .entries
-            .get(source)
-            .ok_or_else(|| not_found(source))?
-            .name
-            .clone();
-        let source_dir = self.paths.instance_dir(&stored_name);
-        if !source_dir.is_dir() {
-            return Err(not_found(&stored_name));
-        }
-
-        let lock_path = source_dir.join(".lock");
-        let _lock = kiri_fs::FileLock::shared(&lock_path)
-            .map_err(|source| io_error(&stored_name, &lock_path, source))?;
-        let stored = read(&self.paths, &stored_name)?;
+        let source = self.stored(source)?;
+        let source_dir = self.paths.instance_dir(&source.id);
+        let _lock = lock_instance(&self.paths, source, FileLock::shared)?;
+        let stored = read(&self.paths, &source.id)?;
         let mut entries = ArchiveEntries::default();
         collect_archive_entries(&source_dir, &source_dir, &mut entries)?;
 
@@ -208,16 +168,7 @@ impl InstanceRegistry {
     }
 
     pub fn import(&mut self, archive_path: &Path, name: &str) -> Result<Instance> {
-        validate_name(name)?;
-        if self.entries.get(name).is_some() {
-            return Err(already_exists(name));
-        }
-
-        let target_dir = self.paths.instance_dir(name);
-        if target_dir.exists() {
-            return Err(already_exists(name));
-        }
-
+        self.require_free_name(name)?;
         let archive_file =
             File::open(archive_path).map_err(|source| Error::io(archive_path, source))?;
         let mut archive = ZipArchive::new(archive_file).map_err(|source| Error::Zip {
@@ -225,35 +176,103 @@ impl InstanceRegistry {
             source,
         })?;
         let instance = read_archive_instance(&mut archive, archive_path, name)?;
-        validate_archive_entries(&mut archive, archive_path, &target_dir)?;
+        validate_archive_entries(
+            &mut archive,
+            archive_path,
+            &self.paths.instance_dir(&instance.id),
+        )?;
+        self.create(instance, |staging| {
+            extract_archive_entries(&mut archive, archive_path, staging)
+        })
+    }
 
+    /// Copies everything in `game_dir` except what another launcher keeps there for itself.
+    pub fn add_with_game_dir(&mut self, instance: Instance, game_dir: &Path) -> Result<Instance> {
+        self.create(instance, |staging| {
+            if !game_dir.is_dir() {
+                return Ok(());
+            }
+
+            let target = staging.join(".minecraft");
+            fs::create_dir(&target).map_err(|source| Error::io(&target, source))?;
+            copy_contents(game_dir, &target, is_launcher_file, |from, to| {
+                fs::copy(from, to).map(|_| ())
+            })
+        })
+    }
+
+    fn stored(&self, name: &str) -> Result<&Instance> {
+        self.entries.get(name).ok_or_else(|| not_found(name))
+    }
+
+    fn require_free_name(&self, name: &str) -> Result<()> {
+        validate_name(name)?;
+        match self.entries.get(name) {
+            Some(_) => Err(already_exists(name)),
+            None => Ok(()),
+        }
+    }
+
+    fn lock(&mut self) -> Result<FileLock> {
         let instances = self.paths.instances();
         fs::create_dir_all(&instances).map_err(|source| Error::io(&instances, source))?;
-        let staging = kiri_fs::temp_path(&instances.join(format!(".tmp.{name}")), "dir");
+        let lock_path = instances.join(".lock");
+        let lock =
+            FileLock::exclusive(&lock_path).map_err(|source| Error::io(lock_path, source))?;
+        *self = Self::load(&self.paths)?;
+        Ok(lock)
+    }
+
+    fn create(
+        &mut self,
+        instance: Instance,
+        fill: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Instance> {
+        self.require_free_name(&instance.name)?;
+        let instances = self.paths.instances();
+        fs::create_dir_all(&instances).map_err(|source| Error::io(&instances, source))?;
+        let staging = kiri_fs::temp_path(&instances.join(format!(".tmp.{}", instance.id)), "dir");
         fs::create_dir(&staging).map_err(|source| Error::io(&staging, source))?;
         let guard = DropGuard::new(staging, |dir| {
             let _ = fs::remove_dir_all(dir);
         });
-        extract_archive_entries(&mut archive, archive_path, &guard)?;
+        fill(&guard)?;
         let game_dir = guard.join(".minecraft");
         fs::create_dir_all(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
-        let json_file = guard.join("instance.json");
-        kiri_fs::write(&json_file, serde_json::to_vec_pretty(&instance)?)
-            .map_err(|source| Error::io(json_file, source))?;
-        if target_dir.exists() {
-            return Err(already_exists(name));
-        }
+        write_json(&guard.join("instance.json"), &instance)?;
 
-        fs::rename(&*guard, &target_dir).map_err(|source| match source.kind() {
-            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => already_exists(name),
-            _ => Error::io(&target_dir, source),
-        })?;
+        let _lock = self.lock()?;
+        self.require_free_name(&instance.name)?;
+        let directory = self.paths.instance_dir(&instance.id);
+        fs::rename(&*guard, &directory).map_err(|source| Error::io(&directory, source))?;
         DropGuard::dismiss(guard);
-        let _ = kiri_fs::sync_parent_dir(&target_dir);
-        self.entries
-            .register(instance.clone())
-            .map_err(|taken| already_exists(&taken.name))?;
+        let _ = kiri_fs::sync_parent_dir(&directory);
+        self.register(instance.clone())?;
         Ok(instance)
+    }
+
+    fn rewrite(&mut self, name: &str, change: impl FnOnce(&mut Instance)) -> Result<()> {
+        let stored = self.stored(name)?;
+        let id = stored.id.clone();
+        let _lock = lock_instance(&self.paths, stored, FileLock::exclusive)?;
+        let mut instance = read(&self.paths, &id)?;
+        change(&mut instance);
+        instance.id = id;
+        write_json(&self.paths.instance_json(&instance.id), &instance)?;
+        self.entries.unregister(name);
+        self.register(instance)
+    }
+
+    fn register(&mut self, instance: Instance) -> Result<()> {
+        self.entries
+            .register(instance)
+            .map_err(|taken| already_exists(&taken.name))
+    }
+
+    fn delete(&mut self, instance: &Instance) -> Result<()> {
+        delete_directory(&self.paths, instance)?;
+        self.entries.unregister(&instance.name);
+        backup::mark_removed(&self.paths, instance)
     }
 }
 
@@ -266,100 +285,89 @@ impl PersistedRegistry for InstanceRegistry {
     }
 
     fn add(&mut self, instance: Instance) -> Result<()> {
-        validate_name(&instance.name)?;
-        if self.entries.get(&instance.name).is_some() {
-            return Err(already_exists(&instance.name));
-        }
-
-        let instances = self.paths.instances();
-        fs::create_dir_all(&instances).map_err(|source| Error::io(&instances, source))?;
-        let directory = self.paths.instance_dir(&instance.name);
-        if directory.exists() {
-            return Err(already_exists(&instance.name));
-        }
-
-        let staging = kiri_fs::temp_path(&instances.join(format!(".tmp.{}", instance.name)), "dir");
-        fs::create_dir(&staging).map_err(|source| Error::io(&staging, source))?;
-        let guard = DropGuard::new(staging, |dir| {
-            let _ = fs::remove_dir_all(dir);
-        });
-        populate(&guard, &instance)?;
-        if directory.exists() {
-            return Err(already_exists(&instance.name));
-        }
-
-        fs::rename(&*guard, &directory).map_err(|source| match source.kind() {
-            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => {
-                already_exists(&instance.name)
+        let default_options = self.paths.default_options();
+        self.create(instance, |staging| {
+            if !default_options.is_file() {
+                return Ok(());
             }
-            _ => Error::io(&directory, source),
-        })?;
-        DropGuard::dismiss(guard);
-        let _ = kiri_fs::sync_parent_dir(&directory);
-        self.entries
-            .register(instance)
-            .map_err(|taken| already_exists(&taken.name))
+
+            let game_dir = staging.join(".minecraft");
+            fs::create_dir(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
+            fs::copy(&default_options, game_dir.join("options.txt"))
+                .map(|_| ())
+                .map_err(|source| Error::io(default_options, source))
+        })
+        .map(|_| ())
     }
 
     fn remove(&mut self, name: &str) -> Result<Instance> {
-        let existing = self.entries.get(name).ok_or_else(|| not_found(name))?;
-        delete_directory(&self.paths, &existing.name)?;
-        self.entries.unregister(name).ok_or_else(|| not_found(name))
+        let instance = self.stored(name)?.clone();
+        self.delete(&instance)?;
+        Ok(instance)
     }
 
     fn clear(&mut self) -> Result<usize> {
-        let names: Vec<String> = self
-            .entries
-            .iter()
-            .map(|instance| instance.name.clone())
-            .collect();
-        for name in &names {
-            delete_directory(&self.paths, name)?;
-            self.entries.unregister(name);
+        let instances: Vec<Instance> = self.entries.iter().cloned().collect();
+        for instance in &instances {
+            self.delete(instance)?;
         }
 
-        Ok(names.len())
+        Ok(instances.len())
     }
 }
 
-fn read(paths: &Paths, name: &str) -> Result<Instance> {
-    validate_name(name)?;
-    let file = paths.instance_json(name);
-    let contents = fs::read(&file).map_err(|source| io_error(name, &file, source))?;
+fn read(paths: &Paths, id: &InstanceId) -> Result<Instance> {
+    let file = paths.instance_json(id);
+    let contents = fs::read(&file).map_err(|source| io_error(id.as_str(), &file, source))?;
     let stored: Instance = serde_json::from_slice(&contents)?;
+    let name = if stored.name.is_empty() {
+        id.to_string()
+    } else {
+        stored.name
+    };
     Ok(Instance {
-        name: name.to_owned(),
+        id: id.clone(),
+        name,
         ..stored
     })
 }
 
-fn delete_directory(paths: &Paths, name: &str) -> Result<()> {
-    let directory = paths.instance_dir(name);
-    let staged = kiri_fs::temp_path(&paths.instances().join(format!(".removing.{name}")), "dir");
-    fs::rename(&directory, &staged).map_err(|source| io_error(name, &directory, source))?;
+fn lock_instance(
+    paths: &Paths,
+    instance: &Instance,
+    lock: fn(PathBuf) -> io::Result<FileLock>,
+) -> Result<FileLock> {
+    let lock_path = paths.instance_dir(&instance.id).join(".lock");
+    lock(lock_path.clone()).map_err(|source| io_error(&instance.name, &lock_path, source))
+}
+
+fn delete_directory(paths: &Paths, instance: &Instance) -> Result<()> {
+    let directory = paths.instance_dir(&instance.id);
+    let staged = kiri_fs::temp_path(
+        &paths.instances().join(format!(".removing.{}", instance.id)),
+        "dir",
+    );
+    fs::rename(&directory, &staged)
+        .map_err(|source| io_error(&instance.name, &directory, source))?;
     let _ = kiri_fs::sync_parent_dir(&directory);
     fs::remove_dir_all(&staged).map_err(|source| Error::io(&staged, source))
 }
 
-fn populate(directory: &Path, instance: &Instance) -> Result<()> {
-    let game_dir = directory.join(".minecraft");
-    fs::create_dir(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
-    let file = directory.join("instance.json");
-    kiri_fs::write(&file, serde_json::to_vec_pretty(instance)?)
+fn write_json(file: &Path, instance: &Instance) -> Result<()> {
+    kiri_fs::write(file, serde_json::to_vec_pretty(instance)?)
         .map_err(|source| Error::io(file, source))
 }
 
-fn write_json(paths: &Paths, instance: &Instance) -> Result<()> {
-    let file = paths.instance_json(&instance.name);
-    kiri_fs::write(&file, serde_json::to_vec_pretty(instance)?)
-        .map_err(|source| Error::io(file, source))
-}
-
-fn copy_instance_contents(source_dir: &Path, target_dir: &Path) -> Result<()> {
+fn copy_contents(
+    source_dir: &Path,
+    target_dir: &Path,
+    skip: fn(&str) -> bool,
+    copy_file: fn(&Path, &Path) -> io::Result<()>,
+) -> Result<()> {
     for entry in fs::read_dir(source_dir).map_err(|source| Error::io(source_dir, source))? {
         let entry = entry.map_err(|source| Error::io(source_dir, source))?;
         let file_name = entry.file_name();
-        if file_name == ".lock" || file_name == "instance.json" {
+        if file_name.to_str().is_some_and(skip) {
             continue;
         }
 
@@ -369,7 +377,8 @@ fn copy_instance_contents(source_dir: &Path, target_dir: &Path) -> Result<()> {
         let from = entry.path();
         let to = target_dir.join(file_name);
         if file_type.is_dir() {
-            kiri_fs::copy_dir(&from, &to).map_err(|source| Error::io(&to, source))?;
+            kiri_fs::copy_dir_with(&from, &to, &copy_file)
+                .map_err(|source| Error::io(&to, source))?;
         } else if file_type.is_symlink() {
             copy_symlink(&from, &to).map_err(|source| Error::io(&to, source))?;
         } else {
@@ -378,6 +387,20 @@ fn copy_instance_contents(source_dir: &Path, target_dir: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn link_or_copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let is_linked = matches!(
+        (from.parent().and_then(Path::file_name), from.extension()),
+        (Some(directory), Some(extension))
+            if LINKED_DIRS.iter().any(|linked| directory == *linked)
+                && LINKED_EXTENSIONS.iter().any(|linked| extension == *linked)
+    );
+    if is_linked && fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+
+    fs::copy(from, to).map(|_| ())
 }
 
 fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
@@ -485,6 +508,7 @@ fn read_archive_instance(
     }
 
     Ok(Instance {
+        id: InstanceId::generate(),
         name: name.to_owned(),
         ..stored
     })
@@ -571,11 +595,7 @@ fn extract_archive_entries(
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
-    let valid = !name.starts_with('.')
-        && !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    let valid = !name.is_empty() && name.trim() == name && !name.contains(char::is_control);
     if valid {
         Ok(())
     } else {

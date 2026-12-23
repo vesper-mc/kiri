@@ -81,14 +81,8 @@ async fn modpack_export_writes_archive_for_existing_instance() {
     let dir = data_home_with_manifest("cli_modpack_export");
     let paths = Paths::new(&dir);
     let mut registry = InstanceRegistry::load(&paths).unwrap();
-    registry
-        .add(Instance {
-            name: "demo".to_owned(),
-            version: "1.20.1".to_owned(),
-            ..Instance::default()
-        })
-        .unwrap();
-    let game_dir = paths.instance_game_dir("demo");
+    registry.add(Instance::new("demo", "1.20.1")).unwrap();
+    let game_dir = paths.instance_game_dir(&crate::common::stored(&paths, "demo").id);
     fs::create_dir_all(game_dir.join("config")).unwrap();
     fs::write(game_dir.join("config/sample.cfg"), b"hello").unwrap();
 

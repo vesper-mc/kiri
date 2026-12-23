@@ -15,8 +15,9 @@ use kiri_meta::{
 };
 use kiri_mods::{
     Error,
-    manifest::{InstalledMod, ModManifest},
+    manifest::{InstalledMod, ModManifest, ModrinthSource},
     modpack::{ExportOptions, export, import, inspect},
+    store::Store,
 };
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
@@ -188,12 +189,29 @@ async fn import_downloads_with_fallback_and_applies_client_overrides() {
 
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let outcome = import(&http, &archive, &game_dir, &events).await.unwrap();
+    let outcome = import(
+        &http,
+        &archive,
+        &game_dir,
+        &Store::new(dir.join("store")),
+        &events,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(outcome.downloaded_files, 1);
     assert_eq!(outcome.override_files, 2);
     assert_eq!(
         fs::read(game_dir.join("mods/sodium.jar")).unwrap(),
+        mod_bytes
+    );
+    assert_eq!(
+        fs::read(
+            Store::new(dir.join("store"))
+                .path(&sha1_hex(&mod_bytes))
+                .unwrap()
+        )
+        .unwrap(),
         mod_bytes
     );
     assert!(!game_dir.join("mods/server-only.jar").exists());
@@ -231,7 +249,14 @@ async fn import_rejects_path_traversal_in_files_and_overrides() {
     let json = serde_json::to_vec(&index).unwrap();
     write_zip(&bad_file_archive, &[(INDEX_FILENAME, &json)]);
     assert!(matches!(
-        import(&http, &bad_file_archive, &dir.join("game1"), &events).await,
+        import(
+            &http,
+            &bad_file_archive,
+            &dir.join("game1"),
+            &Store::new(dir.join("store")),
+            &events
+        )
+        .await,
         Err(Error::UnsafePath(_))
     ));
 
@@ -246,7 +271,14 @@ async fn import_rejects_path_traversal_in_files_and_overrides() {
         ],
     );
     assert!(matches!(
-        import(&http, &bad_override_archive, &dir.join("game2"), &events).await,
+        import(
+            &http,
+            &bad_override_archive,
+            &dir.join("game2"),
+            &Store::new(dir.join("store")),
+            &events
+        )
+        .await,
         Err(Error::UnsafePath(_))
     ));
 }
@@ -284,17 +316,19 @@ async fn export_round_trip_separates_remote_mods_overrides_and_exclusions() {
 
     let mut manifest = ModManifest::default();
     manifest.upsert(InstalledMod {
-        project_id: "p1".to_owned(),
         slug: "sodium".to_owned(),
         title: "Sodium".to_owned(),
-        version_id: "v1".to_owned(),
-        version_number: "0.5.8".to_owned(),
         filename: "sodium.jar".to_owned(),
         sha1: managed_sha1.clone(),
         size: managed_bytes.len() as u64,
-        url: Some(managed_url.clone()),
-        sha512: None,
         dependency: false,
+        modrinth: Some(ModrinthSource {
+            project_id: "p1".to_owned(),
+            version_id: "v1".to_owned(),
+            version_number: "0.5.8".to_owned(),
+            url: Some(managed_url.clone()),
+            sha512: None,
+        }),
     });
     manifest.save(&manifest_path).unwrap();
 
@@ -345,9 +379,15 @@ async fn export_round_trip_separates_remote_mods_overrides_and_exclusions() {
     let target_game_dir = dir.join("imported/.minecraft");
     let http = kiri_net::http::client().unwrap();
     let (events, _receiver) = unbounded_channel();
-    let imported = import(&http, &output, &target_game_dir, &events)
-        .await
-        .unwrap();
+    let imported = import(
+        &http,
+        &output,
+        &target_game_dir,
+        &Store::new(dir.join("store")),
+        &events,
+    )
+    .await
+    .unwrap();
     assert_eq!(imported.downloaded_files, 1);
     assert_eq!(imported.override_files, 2);
     assert_eq!(

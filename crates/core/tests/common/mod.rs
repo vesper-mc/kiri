@@ -150,3 +150,18 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
         }
     }
 }
+
+pub fn stored(paths: &kiri_core::paths::Paths, name: &str) -> kiri_core::instance::Instance {
+    use kiri_registry::PersistedRegistry;
+
+    kiri_core::registry::instance::InstanceRegistry::load(paths)
+        .unwrap()
+        .entries()
+        .get(name)
+        .unwrap()
+        .clone()
+}
+
+pub fn id(name: &str) -> kiri_core::instance::InstanceId {
+    kiri_core::instance::InstanceId::parse(name).unwrap()
+}

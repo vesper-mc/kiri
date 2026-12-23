@@ -5,7 +5,10 @@ use kiri_fs::FileManager;
 use kiri_loader::LoaderPaths;
 use kiri_meta::loader::LoaderKind;
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    instance::InstanceId,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -128,33 +131,51 @@ impl Paths {
         self.root.get(["instances"])
     }
 
-    pub fn instance_dir(&self, name: &str) -> PathBuf {
-        self.root.get(["instances", name])
+    pub fn instance_dir(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["instances", id.as_str()])
     }
 
-    pub fn instance_json(&self, name: &str) -> PathBuf {
-        self.root.get(["instances", name, "instance.json"])
+    pub fn instance_json(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["instances", id.as_str(), "instance.json"])
     }
 
-    pub fn instance_game_dir(&self, name: &str) -> PathBuf {
-        self.root.get(["instances", name, ".minecraft"])
+    pub fn instance_game_dir(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["instances", id.as_str(), ".minecraft"])
     }
 
-    pub fn instance_resources(&self, name: &str) -> PathBuf {
+    pub fn instance_resources(&self, id: &InstanceId) -> PathBuf {
         self.root
-            .get(["instances", name, ".minecraft", "resources"])
+            .get(["instances", id.as_str(), ".minecraft", "resources"])
     }
 
-    pub fn instance_mods_dir(&self, name: &str) -> PathBuf {
-        self.root.get(["instances", name, ".minecraft", "mods"])
+    pub fn instance_mods_dir(&self, id: &InstanceId) -> PathBuf {
+        self.root
+            .get(["instances", id.as_str(), ".minecraft", "mods"])
     }
 
-    pub fn instance_mods_json(&self, name: &str) -> PathBuf {
-        self.root.get(["instances", name, "mods.json"])
+    pub fn instance_mods_json(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["instances", id.as_str(), "mods.json"])
     }
 
-    pub fn instance_saves_dir(&self, name: &str) -> PathBuf {
-        self.root.get(["instances", name, ".minecraft", "saves"])
+    pub fn instance_saves_dir(&self, id: &InstanceId) -> PathBuf {
+        self.root
+            .get(["instances", id.as_str(), ".minecraft", "saves"])
+    }
+
+    pub fn default_options(&self) -> PathBuf {
+        self.root.get(["options.txt"])
+    }
+
+    pub fn instance_options(&self, id: &InstanceId) -> PathBuf {
+        self.instance_game_dir(id).join("options.txt")
+    }
+
+    pub fn instance_servers(&self, id: &InstanceId) -> PathBuf {
+        self.instance_game_dir(id).join("servers.dat")
+    }
+
+    pub fn store(&self) -> PathBuf {
+        self.root.get(["store"])
     }
 
     pub fn backups(&self) -> PathBuf {
@@ -165,13 +186,18 @@ impl Paths {
         self.root.get(["backups", "worlds"])
     }
 
-    pub fn instance_world_backups_dir(&self, instance: &str) -> PathBuf {
-        self.root.get(["backups", "worlds", instance])
+    pub fn removed_instance_json(&self, id: &InstanceId) -> PathBuf {
+        self.root
+            .get(["backups", "worlds", id.as_str(), "removed.json"])
     }
 
-    pub fn world_backups_dir(&self, instance: &str, world: &str) -> Result<PathBuf> {
+    pub fn instance_world_backups_dir(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["backups", "worlds", id.as_str()])
+    }
+
+    pub fn world_backups_dir(&self, id: &InstanceId, world: &str) -> Result<PathBuf> {
         let world = kiri_fs::safe_segment(world)?;
-        Ok(self.root.get(["backups", "worlds", instance, world]))
+        Ok(self.root.get(["backups", "worlds", id.as_str(), world]))
     }
 
     pub fn config_backups_dir(&self) -> PathBuf {

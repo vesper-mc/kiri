@@ -228,11 +228,7 @@ fn typing_while_the_menu_is_open_narrows_it() {
 #[test]
 fn a_word_with_spaces_is_quoted_when_accepted() {
     let mut fixture = fixture();
-    fixture.candidates.instances = vec![kiri_core::instance::Instance {
-        name: "my pack".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Default::default()
-    }];
+    fixture.candidates.instances = vec![kiri_core::instance::Instance::new("my pack", "1.20.1")];
     let mut reader = LineReader::new(
         &fixture.commands,
         &fixture.candidates,
@@ -454,11 +450,7 @@ fn completing_a_directory_does_not_append_a_trailing_space() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let mut fixture = fixture();
-    fixture.candidates.instances = vec![kiri_core::instance::Instance {
-        name: "main".to_owned(),
-        version: "1.20.1".to_owned(),
-        ..Default::default()
-    }];
+    fixture.candidates.instances = vec![kiri_core::instance::Instance::new("main", "1.20.1")];
     let mut reader = LineReader::new(
         &fixture.commands,
         &fixture.candidates,

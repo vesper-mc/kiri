@@ -19,17 +19,16 @@ use kiri_net::{
     event::{Event, EventSender},
 };
 use reqwest::Client;
-use ring::digest::{Context as RingContext, SHA512};
-use sha1::{Digest, Sha1};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     error::{Error, Result},
     manifest::ModManifest,
+    store::{Store, hash_file},
 };
 
 const CONCURRENT_DOWNLOADS: usize = 16;
-const HASH_BUFFER_SIZE: usize = 64 * 1024;
+const SHARED_DIRS: &[&str] = &["mods/", "resourcepacks/", "shaderpacks/"];
 const OVERRIDES_PREFIX: &str = "overrides/";
 const CLIENT_OVERRIDES_PREFIX: &str = "client-overrides/";
 const EXCLUDED_TOP_LEVEL: &[&str] = &[
@@ -84,6 +83,7 @@ pub struct ExportOutcome {
 
 struct PlannedFile {
     target: PathBuf,
+    download_path: PathBuf,
     urls: Vec<String>,
     sha1: String,
     file_size: u64,
@@ -139,6 +139,7 @@ pub async fn import(
     http: &Client,
     archive_path: &Path,
     game_dir: &Path,
+    store: &Store,
     events: &EventSender,
 ) -> Result<ImportOutcome> {
     let archive_buf = archive_path.to_path_buf();
@@ -147,7 +148,7 @@ pub async fn import(
         .await
         .map_err(|source| Error::io(archive_path, io::Error::other(source)))??;
 
-    let planned = plan_downloads(&info.index.files, &game_dir_buf)?;
+    let planned = plan_downloads(&info.index.files, &game_dir_buf, store)?;
 
     let archive_for_check = archive_path.to_path_buf();
     let game_dir_for_check = game_dir.to_path_buf();
@@ -158,6 +159,7 @@ pub async fn import(
     .await
     .map_err(|source| Error::io(archive_path, io::Error::other(source)))??;
 
+    let _held = store.hold()?;
     let total_size: u64 = planned.iter().map(|file| file.file_size).sum();
     let _ = events.send(Event::DownloadsPlanned {
         files: planned.len(),
@@ -224,7 +226,11 @@ fn open_archive(path: &Path) -> Result<ZipArchive<File>> {
     })
 }
 
-fn plan_downloads(files: &[MrpackFile], game_dir: &Path) -> Result<Vec<PlannedFile>> {
+fn plan_downloads(
+    files: &[MrpackFile],
+    game_dir: &Path,
+    store: &Store,
+) -> Result<Vec<PlannedFile>> {
     let mut seen = HashSet::new();
     let mut planned = Vec::new();
     for file in files {
@@ -241,7 +247,14 @@ fn plan_downloads(files: &[MrpackFile], game_dir: &Path) -> Result<Vec<PlannedFi
         }
 
         if seen.insert(target.clone()) {
+            let is_shared = SHARED_DIRS.iter().any(|dir| file.path.starts_with(dir))
+                && (file.path.ends_with(".jar") || file.path.ends_with(".zip"));
             planned.push(PlannedFile {
+                download_path: if is_shared {
+                    store.path(&file.hashes.sha1)?
+                } else {
+                    target.clone()
+                },
                 target,
                 urls: file.downloads.clone(),
                 sha1: file.hashes.sha1.clone(),
@@ -262,12 +275,12 @@ async fn download_with_fallback(
     for url in &file.urls {
         let download = Download {
             url: Cow::Borrowed(url),
-            path: file.target.clone(),
+            path: file.download_path.clone(),
             sha1: Some(&file.sha1),
             size: Some(file.file_size),
         };
         match download_file(http, &download, events).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => return link_into_place(file),
             Err(error) => {
                 tracing::warn!(%error, url = %url, path = %file.target.display(), "download mirror failed");
                 last_error = Some(error);
@@ -279,6 +292,19 @@ async fn download_with_fallback(
         Some(error) => Err(error.into()),
         None => Err(Error::invalid_modpack("file has no download URLs")),
     }
+}
+
+fn link_into_place(file: &PlannedFile) -> Result<()> {
+    if file.download_path == file.target {
+        return Ok(());
+    }
+
+    if let Some(parent) = file.target.parent() {
+        fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
+    }
+
+    kiri_fs::link_or_copy(&file.download_path, &file.target)
+        .map_err(|source| Error::io(&file.target, source))
 }
 
 fn validate_override_entries(
@@ -375,7 +401,11 @@ fn collect_remote_files(
     let mut files = Vec::new();
     let mut remote_paths = HashSet::new();
     for entry in manifest.entries() {
-        let Some(url) = &entry.url else {
+        let Some(url) = entry
+            .modrinth
+            .as_ref()
+            .and_then(|source| source.url.as_ref())
+        else {
             continue;
         };
         let filename = kiri_fs::safe_segment(&entry.filename)?;
@@ -387,8 +417,8 @@ fn collect_remote_files(
             continue;
         }
 
-        let (sha1, sha512, file_size) = hash_file(&path)?;
-        if !sha1.eq_ignore_ascii_case(&entry.sha1) {
+        let hash = hash_file(&path)?;
+        if !hash.sha1.eq_ignore_ascii_case(&entry.sha1) {
             continue;
         }
 
@@ -396,42 +426,17 @@ fn collect_remote_files(
         files.push(MrpackFile {
             path: relative.clone(),
             hashes: MrpackHashes {
-                sha1,
-                sha512: Some(sha512),
+                sha1: hash.sha1,
+                sha512: Some(hash.sha512),
             },
             env: None,
             downloads: vec![url.clone()],
-            file_size,
+            file_size: hash.size,
         });
         remote_paths.insert(relative);
     }
 
     Ok((files, remote_paths))
-}
-
-fn hash_file(path: &Path) -> Result<(String, String, u64)> {
-    let mut file = File::open(path).map_err(|source| Error::io(path, source))?;
-    let mut sha1_hasher = Sha1::new();
-    let mut sha512_hasher = RingContext::new(&SHA512);
-    let mut buffer = vec![0_u8; HASH_BUFFER_SIZE];
-    let mut total = 0_u64;
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|source| Error::io(path, source))?;
-        if read == 0 {
-            break;
-        }
-
-        let chunk = &buffer[..read];
-        sha1_hasher.update(chunk);
-        sha512_hasher.update(chunk);
-        total += read as u64;
-    }
-
-    let sha1 = hex::encode(sha1_hasher.finalize());
-    let sha512 = hex::encode(sha512_hasher.finish().as_ref());
-    Ok((sha1, sha512, total))
 }
 
 fn collect_override_files(

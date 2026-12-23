@@ -653,6 +653,7 @@ name = "kiri-core"
 version = "0.1.1"
 dependencies = [
  "directories",
+ "flate2",
  "hex",
  "kiri-auth",
  "kiri-fs",

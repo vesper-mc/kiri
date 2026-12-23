@@ -392,3 +392,40 @@ fn copy_dir_preserves_symlinks_without_following_them() {
         source
     );
 }
+
+#[test]
+fn copy_dir_with_uses_the_given_copy_for_files_at_every_depth() {
+    let dir = fresh_dir("copy-dir-with");
+    let source = dir.join("source");
+    let target = dir.join("target");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    fs::write(source.join("a.txt"), "a").unwrap();
+    fs::write(source.join("nested/b.txt"), "b").unwrap();
+
+    kiri_fs::copy_dir_with(&source, &target, &|_, to| fs::write(to, "replaced")).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(target.join("a.txt")).unwrap(),
+        "replaced"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("nested/b.txt")).unwrap(),
+        "replaced"
+    );
+}
+
+#[test]
+fn file_names_stay_readable_and_never_leave_the_directory() {
+    [
+        ("Survival", "Survival"),
+        ("Mein Überleben 🌲", "Mein Überleben 🌲"),
+        ("a/b\\c:d", "a-b-c-d"),
+        ("../escape", "-escape"),
+        ("what?\n", "what--"),
+        (".hidden. ", "hidden"),
+        ("...", "_"),
+        ("", "_"),
+    ]
+    .iter()
+    .for_each(|(text, expected)| assert_eq!(kiri_fs::to_file_name(text), *expected));
+}
