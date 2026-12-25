@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "kiri-auth"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "kiri-fs",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "kiri-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -646,11 +646,11 @@ dependencies = [
 
 [[package]]
 name = "kiri-command"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "kiri-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "directories",
  "flate2",
@@ -674,14 +674,14 @@ dependencies = [
 
 [[package]]
 name = "kiri-fs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rustix",
 ]
 
 [[package]]
 name = "kiri-loader"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "kiri-fs",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "kiri-meta"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "kiri-fs",
  "serde",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "kiri-mods"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures-util",
  "hex",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "kiri-net"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures-util",
  "hex",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "kiri-registry"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "lazy_static"

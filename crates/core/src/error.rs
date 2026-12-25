@@ -84,6 +84,11 @@ pub enum Error {
     #[error("no working Java found; install one or set JAVA_HOME")]
     JavaNotFound,
 
+    #[error(
+        "Minecraft {version} cannot run headless; only versions that use SDL can (26.3 and newer)"
+    )]
+    HeadlessUnsupported { version: String },
+
     #[error("no Java runtime {component} for {os} {arch}")]
     RuntimeUnavailable {
         component: String,

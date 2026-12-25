@@ -475,6 +475,99 @@ fn launch_exits_with_the_exit_code_of_the_game() {
 
 #[cfg(unix)]
 #[test]
+fn launch_with_json_prints_only_the_process_to_stdout() {
+    let data_home = data_home_with_installable_version("cli-launch-json");
+    let java = write_script(&data_home, "java", "echo $$ > pid; echo from the game");
+    create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
+
+    let output = kiri_in(&data_home, &["launch", "main", "--json"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let game_dir = instance_dir(&data_home, "main").join(".minecraft");
+    let pid: u32 = fs::read_to_string(game_dir.join("pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(stdout(&output).lines().count(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdout(&output)).unwrap(),
+        serde_json::json!({
+            "instance": "main",
+            "pid": pid,
+            "process": "java",
+            "gameDirectory": game_dir,
+            "logFile": game_dir.join("logs/latest.log"),
+        })
+    );
+    assert!(stderr(&output).contains("from the game"));
+}
+
+#[test]
+fn run_with_json_keeps_the_installation_messages_off_stdout() {
+    let data_home = data_home_with_installable_version("cli-run-json");
+
+    let output = kiri_in(
+        &data_home,
+        &["run", "1.0", "--json", "--player", "not a name"],
+    );
+
+    assert!(!output.status.success());
+    assert_eq!(stdout(&output), "");
+    assert!(stderr(&output).contains("installed 1.0 in "));
+    assert!(stderr(&output).contains("created instance 1.0"));
+}
+
+#[test]
+fn launch_with_a_player_name_leaves_the_login_alone() {
+    let data_home = data_home_with_installable_version("cli-launch-player");
+    let java = write_echo_args_java(&data_home, "java");
+    create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
+    add_microsoft_account(&data_home, "Alexandra", "the-access-token");
+    kiri_in(&data_home, &["login", "Alexandra"]);
+
+    let output = kiri_in(&data_home, &["launch", "main", "--player", "Guest"]);
+    let login = kiri_in(&data_home, &["login"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("--username Guest "));
+    assert!(!stdout(&output).contains("the-access-token"));
+    assert_eq!(stdout(&login), "logged in as Alexandra (microsoft)\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_for_a_single_launch_are_not_saved() {
+    let data_home = data_home_with_installable_version("cli-launch-once");
+    let java = write_script(&data_home, "java", "echo \"$GREETING $1\"");
+    create_instance_with_java(
+        &data_home,
+        java.to_str().unwrap(),
+        &[&["jvm-args", "-Da=1"]],
+    );
+
+    let once = kiri_in(
+        &data_home,
+        &[
+            "launch",
+            "main",
+            "--env",
+            "GREETING=hello there",
+            "--jvm-arg",
+            "-Db=2",
+        ],
+    );
+    let later = kiri_in(&data_home, &["launch", "main"]);
+    let shown = kiri_in(&data_home, &["instance", "edit", "main"]);
+
+    assert_eq!(stdout(&once), "hello there -Da=1\n");
+    assert_eq!(stdout(&later), " -Da=1\n");
+    assert!(!stdout(&shown).contains("GREETING"));
+    assert!(!stdout(&shown).contains("-Db=2"));
+}
+
+#[cfg(unix)]
+#[test]
 fn launch_reports_the_signal_that_killed_the_game() {
     let data_home = data_home_with_installable_version("cli-launch-killed-game");
     let java = write_script(&data_home, "java", "kill -KILL $$");

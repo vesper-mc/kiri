@@ -1,13 +1,14 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use kiri_cli::command::{
     self,
     action::{Action, InstanceAction, InstanceSetting},
     candidates::Candidates,
+    launch_flags::LaunchFlags,
 };
 use kiri_core::{
     instance::{QuickPlay, Resolution},
-    launch::{LaunchOptions, ResolutionOverride},
+    launch::{LaunchOptions, ResolutionOverride, headless::HeadlessMode},
     paths::Paths,
 };
 
@@ -40,16 +41,20 @@ fn parses_all_launch_flags_in_any_order() {
         ),
         Action::Launch {
             instance: "main".to_owned(),
-            dry_run: true,
-            offline: true,
-            options: LaunchOptions {
-                resolution: Some(ResolutionOverride::Custom(Resolution {
-                    width: 1280,
-                    height: 720,
-                })),
-                demo: Some(true),
-                quick_play: Some(QuickPlay::Singleplayer("My World".to_owned())),
-                quick_play_path: Some(PathBuf::from("/tmp/qp.json")),
+            flags: LaunchFlags {
+                dry_run: true,
+                offline: true,
+                options: LaunchOptions {
+                    resolution: Some(ResolutionOverride::Custom(Resolution {
+                        width: 1280,
+                        height: 720,
+                    })),
+                    demo: Some(true),
+                    quick_play: Some(QuickPlay::Singleplayer("My World".to_owned())),
+                    quick_play_path: Some(PathBuf::from("/tmp/qp.json")),
+                    ..LaunchOptions::default()
+                },
+                ..LaunchFlags::default()
             },
         }
     );
@@ -61,16 +66,111 @@ fn parses_resolution_auto_no_demo_and_realms() {
         parse("launch main --resolution auto --no-demo --realms 42"),
         Action::Launch {
             instance: "main".to_owned(),
-            dry_run: false,
-            offline: false,
-            options: LaunchOptions {
-                resolution: Some(ResolutionOverride::Auto),
-                demo: Some(false),
-                quick_play: Some(QuickPlay::Realms("42".to_owned())),
-                quick_play_path: None,
+            flags: LaunchFlags {
+                dry_run: false,
+                offline: false,
+                options: LaunchOptions {
+                    resolution: Some(ResolutionOverride::Auto),
+                    demo: Some(false),
+                    quick_play: Some(QuickPlay::Realms("42".to_owned())),
+                    quick_play_path: None,
+                    ..LaunchOptions::default()
+                },
+                ..LaunchFlags::default()
             },
         }
     );
+}
+
+#[test]
+fn parses_settings_for_a_single_launch() {
+    assert_eq!(
+        parse(
+            "launch main --json --player Alex --jvm-arg -Xmx4G --env A=1 --jvm-arg \"-Dkey=two words\" --env B=x=y --env A=2"
+        ),
+        Action::Launch {
+            instance: "main".to_owned(),
+            flags: LaunchFlags {
+                json: true,
+                player: Some("Alex".to_owned()),
+                options: LaunchOptions {
+                    jvm_args: vec!["-Xmx4G".to_owned(), "-Dkey=two words".to_owned()],
+                    env: BTreeMap::from([
+                        ("A".to_owned(), "2".to_owned()),
+                        ("B".to_owned(), "x=y".to_owned()),
+                    ]),
+                    ..LaunchOptions::default()
+                },
+                ..LaunchFlags::default()
+            },
+        }
+    );
+}
+
+#[test]
+fn rejects_invalid_settings_for_a_single_launch() {
+    assert!(parse_err("launch main --json --json").contains("duplicate"));
+    assert!(parse_err("launch main --player A --player B").contains("duplicate"));
+    assert!(parse_err("launch main --player").contains("expected a value"));
+    assert!(parse_err("launch main --jvm-arg \"\"").contains("cannot be empty"));
+    assert!(parse_err("launch main --env NAME").contains("expected KEY=VALUE"));
+    assert!(parse_err("launch main --env =x").contains("name cannot be empty"));
+    assert!(parse_err("launch main --dry-run --json").contains("cannot be used together"));
+}
+
+#[test]
+fn suggests_repeatable_flags_again_and_the_others_once() {
+    let remaining = suggest("launch main --json --player A --jvm-arg -Xmx1G --env A=1 --");
+
+    for repeatable in ["--jvm-arg", "--env"] {
+        assert!(remaining.contains(&repeatable.to_owned()), "{repeatable}");
+    }
+
+    for used in ["--json", "--player", "--dry-run"] {
+        assert!(!remaining.contains(&used.to_owned()), "{used}");
+    }
+
+    assert!(suggest("launch main --player ").is_empty());
+}
+
+#[test]
+fn parses_headless_with_and_without_a_mode() {
+    let headless = |line| match parse(line) {
+        Action::Launch { flags, .. } => (flags.options.headless, flags.offline),
+        other => panic!("not a launch: {other:?}"),
+    };
+
+    assert_eq!(
+        headless("launch main --headless"),
+        (Some(HeadlessMode::WithoutRendering), false)
+    );
+    assert_eq!(
+        headless("launch main --headless --offline"),
+        (Some(HeadlessMode::WithoutRendering), true)
+    );
+    assert_eq!(
+        headless("launch main --headless offscreen --offline"),
+        (Some(HeadlessMode::Offscreen), true)
+    );
+    assert!(parse_err("launch main --headless --headless offscreen").contains("duplicate"));
+    assert!(parse_err("launch main --headless window").contains("unknown launch flag"));
+}
+
+#[test]
+fn suggests_the_headless_mode_together_with_the_remaining_flags() {
+    let after_headless = suggest("launch main --headless ");
+
+    assert!(after_headless.contains(&"offscreen".to_owned()));
+    assert!(after_headless.contains(&"--offline".to_owned()));
+    assert!(!after_headless.contains(&"--headless".to_owned()));
+    for line in [
+        "launch main --headless offscreen --",
+        "launch main --headless --offline --",
+    ] {
+        let remaining = suggest(line);
+        assert!(!remaining.contains(&"--headless".to_owned()), "{line}");
+        assert!(remaining.contains(&"--player".to_owned()), "{line}");
+    }
 }
 
 #[test]

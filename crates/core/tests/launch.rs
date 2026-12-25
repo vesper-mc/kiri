@@ -1,5 +1,7 @@
 mod common;
 
+#[path = "launch/headless.rs"]
+mod headless;
 #[path = "launch/java.rs"]
 mod java;
 #[path = "launch/profile.rs"]
@@ -10,12 +12,14 @@ mod template;
 #[cfg(unix)]
 mod unix {
 
-    use std::{fs, path::PathBuf};
+    use std::{collections::BTreeMap, fs, path::PathBuf};
 
     use kiri_auth::account::{self, Account, Session};
     use kiri_core::{
         instance::{Instance, InstanceId, QuickPlay, Resolution},
-        launch::{Launch, LaunchCommand, LaunchOptions, ResolutionOverride},
+        launch::{
+            Launch, LaunchCommand, LaunchOptions, ResolutionOverride, headless::HeadlessMode,
+        },
         paths::Paths,
     };
     use kiri_meta::{assets::AssetIndex, rules::Environment, version::Version};
@@ -655,6 +659,50 @@ mod unix {
     }
 
     #[test]
+    fn launch_options_add_to_the_jvm_arguments_and_environment_of_the_instance() {
+        let version = fixture("1.20.1");
+        let instance = Instance {
+            max_memory_mib: Some(2048),
+            jvm_args: vec!["-Dinstance=1".to_owned()],
+            env: BTreeMap::from([
+                ("KEPT".to_owned(), "instance".to_owned()),
+                ("CHANGED".to_owned(), "instance".to_owned()),
+            ]),
+            ..steve()
+        };
+        let options = LaunchOptions {
+            jvm_args: vec!["-Xmx1G".to_owned()],
+            env: BTreeMap::from([
+                ("CHANGED".to_owned(), "launch".to_owned()),
+                ("NEW".to_owned(), "launch".to_owned()),
+            ]),
+            ..LaunchOptions::default()
+        };
+
+        let command = launch_command_with_options(
+            &version,
+            &asset_index(&json!({})),
+            &instance,
+            &steve_session(),
+            &LINUX,
+            &options,
+        );
+
+        assert_eq!(
+            command.arguments[..3],
+            ["-Xmx2048M", "-Dinstance=1", "-Xmx1G"]
+        );
+        assert_eq!(
+            command.env,
+            BTreeMap::from([
+                ("CHANGED".to_owned(), "launch".to_owned()),
+                ("KEPT".to_owned(), "instance".to_owned()),
+                ("NEW".to_owned(), "launch".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
     fn legacy_version_appends_demo_resolution_and_server_arguments() {
         let index = asset_index(&json!({}));
         for id in ["1.7.10", "1.12.2"] {
@@ -759,6 +807,74 @@ mod unix {
             ]
         );
         assert_eq!(&wrapped.arguments[6..], base.arguments.as_slice());
+    }
+
+    #[test]
+    fn headless_modes_put_the_agent_before_all_other_jvm_arguments() {
+        let instance = Instance {
+            max_memory_mib: Some(2048),
+            jvm_args: vec!["-javaagent:other.jar".to_owned()],
+            ..steve()
+        };
+        let first_arguments = |mode| {
+            let options = LaunchOptions {
+                headless: Some(mode),
+                ..LaunchOptions::default()
+            };
+            launch_command_with_options(
+                &fixture("1.20.1"),
+                &asset_index(&json!({})),
+                &instance,
+                &steve_session(),
+                &LINUX,
+                &options,
+            )
+            .arguments[..3]
+                .to_vec()
+        };
+
+        assert_eq!(
+            first_arguments(HeadlessMode::WithoutRendering),
+            [
+                "-javaagent:/data/kiri/headless.jar=without-rendering",
+                "-Xmx2048M",
+                "-javaagent:other.jar"
+            ]
+        );
+        assert_eq!(
+            first_arguments(HeadlessMode::Offscreen)[0],
+            "-javaagent:/data/kiri/headless.jar=offscreen"
+        );
+    }
+
+    #[test]
+    fn headless_environment_wins_over_the_instance_and_loses_to_the_launch() {
+        let instance = Instance {
+            env: BTreeMap::from([("SDL_VIDEO_DRIVER".to_owned(), "wayland".to_owned())]),
+            ..steve()
+        };
+        let options = LaunchOptions {
+            env: BTreeMap::from([("ALSOFT_DRIVERS".to_owned(), "pulse".to_owned())]),
+            headless: Some(HeadlessMode::WithoutRendering),
+            ..LaunchOptions::default()
+        };
+
+        let command = launch_command_with_options(
+            &fixture("1.20.1"),
+            &asset_index(&json!({})),
+            &instance,
+            &steve_session(),
+            &LINUX,
+            &options,
+        );
+
+        assert_eq!(
+            command.env,
+            BTreeMap::from([
+                ("ALSOFT_DRIVERS".to_owned(), "pulse".to_owned()),
+                ("SDL_VIDEO_DRIVER".to_owned(), "offscreen".to_owned()),
+            ])
+        );
     }
 
     #[test]

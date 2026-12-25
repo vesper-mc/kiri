@@ -6,11 +6,13 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
+use kiri_auth::account::Account;
 use kiri_core::{
     game_lock::hold_while_running,
     game_process::GameProcess,
     install::versions,
-    launch::{LaunchCommand, LaunchOptions},
+    instance::Instance,
+    launch::LaunchCommand,
     launcher::Launcher,
     registry::instance::InstanceRegistry,
     time::{StopWatch, truncate_to_millis},
@@ -33,8 +35,10 @@ use crate::{
     command::config_file,
     command::content,
     command::game_file,
-    command::install::{require_version, spawn_summary},
+    command::install::{StatusOutput, require_version, spawn_summary},
     command::instance,
+    command::launch_flags::LaunchFlags,
+    command::launch_info::LaunchInfo,
     command::loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
     command::login,
     command::modpack,
@@ -76,18 +80,8 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
         Action::Account(action) => account::execute(context, action).await.map(|()| 0),
         Action::Login(action) => login::execute(context, action).map(|()| 0),
         Action::Theme(action) => theme::execute(context, action).map(|()| 0),
-        Action::Launch {
-            instance,
-            dry_run,
-            offline,
-            options,
-        } => launch(context, &instance, dry_run, offline, &options).await,
-        Action::Run {
-            version,
-            dry_run,
-            offline,
-            options,
-        } => run(context, version, dry_run, offline, &options).await,
+        Action::Launch { instance, flags } => launch(context, &instance, &flags).await,
+        Action::Run { version, flags } => run(context, version, &flags).await,
         Action::Help(page) => {
             let theme = context.theme().current();
             println!(
@@ -177,13 +171,7 @@ fn write_tagged(
     }
 }
 
-async fn run(
-    context: &Context,
-    version: Option<String>,
-    dry_run: bool,
-    offline: bool,
-    options: &LaunchOptions,
-) -> Result<i32> {
+async fn run(context: &Context, version: Option<String>, flags: &LaunchFlags) -> Result<i32> {
     let version = require_version(context, version).await?;
     let mut instances = InstanceRegistry::load(context.paths())?;
     match instances.entries().get(&version) {
@@ -192,7 +180,7 @@ async fn run(
             "instance {version} already exists with version {}; use `launch {version}`",
             existing.version
         ),
-        None if offline => {
+        None if flags.offline => {
             bail!("instance {version} is not installed; run without --offline to download it")
         }
         None => {
@@ -201,20 +189,19 @@ async fn run(
                 version: Some(version.clone()),
                 loader: LoaderChoice::Vanilla,
             };
-            instance::add(context, &mut instances, arguments).await?;
+            let status = if flags.json {
+                StatusOutput::Stderr
+            } else {
+                StatusOutput::Stdout
+            };
+            instance::add(context, &mut instances, arguments, status).await?;
         }
     }
 
-    launch(context, &version, dry_run, offline, options).await
+    launch(context, &version, flags).await
 }
 
-async fn launch(
-    context: &Context,
-    name: &str,
-    dry_run: bool,
-    offline: bool,
-    options: &LaunchOptions,
-) -> Result<i32> {
+async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Result<i32> {
     let preparation = StopWatch::new();
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, name)?;
@@ -223,8 +210,11 @@ async fn launch(
         effective.max_memory_mib = context.config().default_memory_mib;
     }
 
-    let session = login::session(context, dry_run, offline).await?;
-    let running = (!dry_run)
+    let session = match &flags.player {
+        Some(player) => Account::offline(player)?.session(),
+        None => login::session(context, flags.dry_run, flags.offline).await?,
+    };
+    let running = (!flags.dry_run)
         .then(|| hold_while_running(context.paths(), instance))
         .transpose()?;
     let theme = context.theme().current();
@@ -232,8 +222,8 @@ async fn launch(
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
     let prepared = Launcher::new(context.client()?, context.paths(), &events)
-        .with_offline(offline)
-        .prepare(&effective, &session, options)
+        .with_offline(flags.offline)
+        .prepare(&effective, &session, &flags.options)
         .await;
     drop(events);
     let command = prepared?;
@@ -289,7 +279,7 @@ async fn launch(
         command.working_directory.display(),
     );
     let playtime = StopWatch::new();
-    let code = run_game(&command, running, &theme).await?;
+    let code = run_game(&command, running, instance, flags.json, &theme).await?;
     let elapsed = truncate_to_millis(playtime.elapsed());
     match code {
         0 => tracing::debug!(?elapsed, "game exited with code 0"),
@@ -300,23 +290,41 @@ async fn launch(
     Ok(code)
 }
 
-async fn run_game(command: &LaunchCommand, running: FileLock, theme: &Theme) -> Result<i32> {
-    let color_stdout = io::stdout().is_terminal();
+async fn run_game(
+    command: &LaunchCommand,
+    running: FileLock,
+    instance: &Instance,
+    json: bool,
+    theme: &Theme,
+) -> Result<i32> {
     let color_stderr = io::stderr().is_terminal();
+    let (game_stdout, color_stdout): (Box<dyn Write + Send>, bool) = if json {
+        (Box::new(io::stderr()), color_stderr)
+    } else {
+        (Box::new(io::stdout()), io::stdout().is_terminal())
+    };
     let output = if color_stdout || color_stderr {
         Stdio::piped
+    } else if json {
+        || Stdio::from(io::stderr())
     } else {
         Stdio::inherit
     };
     let mut requests = StopRequests::take_over().await?;
     let mut game = GameProcess::spawn(command, running, output)
         .with_context(|| format!("cannot start {}", command.executable.display()))?;
+    if json {
+        let pid = game.id().expect("a game that was not waited for");
+        let info = LaunchInfo::new(instance, pid, &command.working_directory);
+        writeln!(io::stdout(), "{}", serde_json::to_string(&info)?)?;
+    }
+
     let mut forwarding = JoinSet::new();
     if let Some(stdout) = game.take_stdout() {
         let theme = theme.clone();
         forwarding.spawn(forward_stream(
             stdout,
-            io::stdout(),
+            game_stdout,
             theme,
             color_stdout,
             false,

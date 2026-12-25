@@ -1,6 +1,7 @@
 use crate::common::*;
 use kiri_cli::{
     command::action::{EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, LoaderChoice},
+    command::install::StatusOutput,
     command::instance::{add, execute, settings, settings_styled},
     context::Context,
     theme::palettes,
@@ -27,9 +28,14 @@ async fn adding_installs_the_version_and_registers_the_instance() {
     let (context, paths) = setup("cli-instance-command-add");
     let mut registry = InstanceRegistry::load(&paths).unwrap();
 
-    add(&context, &mut registry, arguments("main", Some("1.0")))
-        .await
-        .unwrap();
+    add(
+        &context,
+        &mut registry,
+        arguments("main", Some("1.0")),
+        StatusOutput::Stdout,
+    )
+    .await
+    .unwrap();
 
     let instance = registry.entries().get("main").unwrap();
     assert_eq!(instance.version, "1.0");
@@ -41,9 +47,14 @@ async fn an_unknown_version_leaves_no_instance_behind() {
     let (context, paths) = setup("cli-instance-command-unknown-version");
     let mut registry = InstanceRegistry::load(&paths).unwrap();
 
-    let error = add(&context, &mut registry, arguments("main", Some("9.9")))
-        .await
-        .unwrap_err();
+    let error = add(
+        &context,
+        &mut registry,
+        arguments("main", Some("9.9")),
+        StatusOutput::Stdout,
+    )
+    .await
+    .unwrap_err();
 
     assert!(error.to_string().starts_with("version not found: 9.9"));
     assert!(registry.entries().iter().next().is_none());
@@ -55,9 +66,14 @@ async fn no_version_lists_the_latest_ones() {
     let (context, paths) = setup("cli-instance-command-no-version");
     let mut registry = InstanceRegistry::load(&paths).unwrap();
 
-    let error = add(&context, &mut registry, arguments("main", None))
-        .await
-        .unwrap_err();
+    let error = add(
+        &context,
+        &mut registry,
+        arguments("main", None),
+        StatusOutput::Stdout,
+    )
+    .await
+    .unwrap_err();
 
     assert!(error.to_string().starts_with("no version given"));
 }
@@ -72,9 +88,14 @@ fn edit(name: &str, setting: InstanceSetting) -> InstanceAction {
 async fn setup_with_instance(test: &str) -> (Context, Paths) {
     let (context, paths) = setup(test);
     let mut registry = InstanceRegistry::load(&paths).unwrap();
-    add(&context, &mut registry, arguments("main", Some("1.0")))
-        .await
-        .unwrap();
+    add(
+        &context,
+        &mut registry,
+        arguments("main", Some("1.0")),
+        StatusOutput::Stdout,
+    )
+    .await
+    .unwrap();
     (context, paths)
 }
 

@@ -9,7 +9,11 @@ use std::{
 use common::{Server, drain, fresh_dir};
 use kiri_auth::account::Account;
 use kiri_core::{
-    Error, instance::Instance, launch::LaunchOptions, launcher::Launcher, paths::Paths,
+    Error,
+    instance::Instance,
+    launch::{LaunchOptions, headless::HeadlessMode},
+    launcher::Launcher,
+    paths::Paths,
 };
 use kiri_loader::forge::Endpoints;
 use kiri_meta::loader::Loader;
@@ -211,6 +215,35 @@ async fn installs_the_version_and_builds_the_command_with_the_instances_java() {
             .contains(&"net.minecraft.client.main.Main".to_owned())
     );
     assert!(paths.version_jar("1.20.1").is_file());
+}
+
+#[tokio::test]
+async fn refuses_to_run_a_version_without_sdl_headless() {
+    let dir = fresh_dir("launcher-headless-unsupported");
+    let paths = Paths::new(dir.join("kiri"));
+    let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
+    seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
+    let instance = Instance {
+        java_path: Some("/usr/bin/java".into()),
+        ..Instance::new("main", "1.20.1")
+    };
+    let options = LaunchOptions {
+        headless: Some(HeadlessMode::WithoutRendering),
+        ..LaunchOptions::default()
+    };
+    let (events, _receiver) = unbounded_channel();
+
+    let error = Launcher::new(&http::client().unwrap(), &paths, &events)
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &options,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::HeadlessUnsupported { .. }));
+    assert!(!paths.headless_agent().exists());
 }
 
 #[tokio::test]

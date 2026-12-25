@@ -1,3 +1,4 @@
+pub mod headless;
 pub mod java;
 pub mod profile;
 pub mod template;
@@ -18,6 +19,7 @@ use kiri_meta::{
 
 use crate::{
     instance::{Instance, QuickPlay, Resolution},
+    launch::headless::HeadlessMode,
     paths::Paths,
 };
 
@@ -43,6 +45,9 @@ pub struct LaunchOptions {
     pub demo: Option<bool>,
     pub quick_play: Option<QuickPlay>,
     pub quick_play_path: Option<PathBuf>,
+    pub jvm_args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub headless: Option<HeadlessMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +77,7 @@ struct EffectiveOptions<'a> {
 }
 
 impl Launch<'_> {
-    /// Instance memory and JVM arguments come first and are passed through unchanged.
+    /// Memory and JVM arguments are passed through unchanged, those of `options` last. The headless agent comes before them because it cannot change classes that another agent has loaded.
     pub fn command(&self) -> LaunchCommand {
         let effective = self.effective_options();
         let features = self.features(&effective);
@@ -82,11 +87,17 @@ impl Launch<'_> {
             template::substitute(argument, |key| find_placeholder(&placeholders, key))
         };
         let java_arguments: Vec<String> = self
-            .instance
-            .max_memory_mib
-            .map(|mebibytes| format!("-Xmx{mebibytes}M"))
+            .options
+            .headless
+            .map(|mode| mode.agent_argument(&self.paths.headless_agent()))
             .into_iter()
+            .chain(
+                self.instance
+                    .max_memory_mib
+                    .map(|mebibytes| format!("-Xmx{mebibytes}M")),
+            )
             .chain(self.instance.jvm_args.iter().cloned())
+            .chain(self.options.jvm_args.iter().cloned())
             .chain(
                 self.version_jvm_arguments(&environment)
                     .into_iter()
@@ -116,8 +127,25 @@ impl Launch<'_> {
             executable,
             arguments,
             working_directory: self.paths.instance_game_dir(&self.instance.id),
-            env: self.instance.env.clone(),
+            env: self.env(),
         }
+    }
+
+    fn env(&self) -> BTreeMap<String, String> {
+        let headless = self.options.headless.map(|_| headless::ENV);
+        let owned = |(key, value): (&String, &String)| (key.clone(), value.clone());
+        self.instance
+            .env
+            .iter()
+            .map(owned)
+            .chain(
+                headless
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| (key.to_owned(), value.to_owned())),
+            )
+            .chain(self.options.env.iter().map(owned))
+            .collect()
     }
 
     fn effective_options(&self) -> EffectiveOptions<'_> {

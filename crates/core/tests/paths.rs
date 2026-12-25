@@ -162,6 +162,14 @@ fn theme_paths_live_in_the_data_directory() {
 }
 
 #[test]
+fn the_headless_agent_lives_in_the_data_directory() {
+    assert_eq!(
+        Paths::new("/data/kiri").headless_agent(),
+        PathBuf::from("/data/kiri/headless.jar")
+    );
+}
+
+#[test]
 fn loader_and_forge_paths_delegate_to_loader_paths() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(paths.root(), PathBuf::from("/data/kiri"));

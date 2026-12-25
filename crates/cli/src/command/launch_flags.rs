@@ -3,25 +3,44 @@ use std::path::PathBuf;
 use kiri_command::{Argument, Reader, Suggestion};
 use kiri_core::{
     instance::{QuickPlay, Resolution},
-    launch::{LaunchOptions, ResolutionOverride},
+    launch::{LaunchOptions, ResolutionOverride, headless::HeadlessMode},
 };
 
-use crate::command::{Ctx, action::Action, candidates::Candidates, path_complete};
+use crate::command::{
+    Ctx, action::Action, candidates::Candidates, instance::parse_env_entry, path_complete,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ParsedLaunchFlags {
+pub struct LaunchFlags {
     pub dry_run: bool,
     pub offline: bool,
+    pub json: bool,
+    pub player: Option<String>,
     pub options: LaunchOptions,
 }
 
 pub struct LaunchFlagsArg;
 
-const FLAGS: [(&str, &str); 9] = [
+const OFFSCREEN: &str = "offscreen";
+const FLAGS: [(&str, &str); 14] = [
     ("--dry-run", "Print the full command instead of running it"),
     (
         "--offline",
         "Launch using local files without network access",
+    ),
+    (
+        "--json",
+        "Print the process as one line of JSON; the game logs to stderr",
+    ),
+    (
+        "--headless",
+        "Run without a window, sound or rendering (26.3 and newer)",
+    ),
+    ("--player", "Play offline under this name"),
+    ("--jvm-arg", "Add a JVM argument (repeatable)"),
+    (
+        "--env",
+        "Set an environment variable, KEY=VALUE (repeatable)",
     ),
     ("--demo", "Launch in demo mode"),
     ("--no-demo", "Disable demo mode"),
@@ -33,11 +52,11 @@ const FLAGS: [(&str, &str); 9] = [
 ];
 
 impl Argument<Candidates, Action> for LaunchFlagsArg {
-    type Value = ParsedLaunchFlags;
+    type Value = LaunchFlags;
     type Error = String;
 
     fn parse(&self, reader: &mut Reader, _: Ctx) -> Result<Self::Value, Self::Error> {
-        let mut parsed = ParsedLaunchFlags::default();
+        let mut parsed = LaunchFlags::default();
         while {
             reader.skip_whitespace();
             !reader.is_at_end()
@@ -55,6 +74,33 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                         return Err("duplicate flag --offline".to_owned());
                     }
                     parsed.offline = true;
+                }
+                "--json" => {
+                    if parsed.json {
+                        return Err("duplicate flag --json".to_owned());
+                    }
+                    parsed.json = true;
+                }
+                "--headless" => {
+                    if parsed.options.headless.is_some() {
+                        return Err("duplicate flag --headless".to_owned());
+                    }
+
+                    parsed.options.headless = Some(read_headless_mode(reader));
+                }
+                "--player" => {
+                    if parsed.player.is_some() {
+                        return Err("duplicate flag --player".to_owned());
+                    }
+                    parsed.player = Some(read_non_empty(reader, "--player")?);
+                }
+                "--jvm-arg" => {
+                    let argument = read_non_empty(reader, "--jvm-arg")?;
+                    parsed.options.jvm_args.push(argument);
+                }
+                "--env" => {
+                    let (key, value) = parse_env_entry(&read_value(reader, "--env")?)?;
+                    parsed.options.env.insert(key, value);
                 }
                 "--demo" => {
                     set_demo(&mut parsed.options, true)?;
@@ -99,18 +145,23 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                 other => return Err(format!("unknown launch flag: {other}")),
             }
         }
+        if parsed.json && parsed.dry_run {
+            return Err("--json and --dry-run cannot be used together".to_owned());
+        }
+
         Ok(parsed)
     }
 
     fn suggest(&self, typed: &str, _: Ctx, out: &mut Vec<Suggestion>) {
         let state = scan_state(typed);
         match state.expecting {
-            Expecting::Flag => {
-                for (name, description) in FLAGS {
-                    if state.can_suggest(name) {
-                        out.push(Suggestion::described(name, description));
-                    }
-                }
+            Expecting::Flag => suggest_flags(&state, out),
+            Expecting::HeadlessMode => {
+                out.push(Suggestion::described(
+                    OFFSCREEN,
+                    "Render without a window, for screenshots and mods that need it",
+                ));
+                suggest_flags(&state, out);
             }
             Expecting::ResolutionFirst => {
                 out.push(Suggestion::described(
@@ -127,6 +178,26 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
 
     fn is_greedy(&self) -> bool {
         true
+    }
+}
+
+fn suggest_flags(state: &ScanState<'_>, out: &mut Vec<Suggestion>) {
+    out.extend(
+        FLAGS
+            .into_iter()
+            .filter(|(name, _)| state.can_suggest(name))
+            .map(|(name, description)| Suggestion::described(name, description)),
+    );
+}
+
+fn read_headless_mode(reader: &mut Reader) -> HeadlessMode {
+    let start = reader.cursor();
+    reader.skip_whitespace();
+    if reader.read_word() == OFFSCREEN {
+        HeadlessMode::Offscreen
+    } else {
+        reader.set_cursor(start);
+        HeadlessMode::WithoutRendering
     }
 }
 
@@ -184,6 +255,7 @@ fn parse_dimension(raw: &str, name: &str) -> Result<u32, String> {
 #[derive(Clone, Copy)]
 enum Expecting {
     Flag,
+    HeadlessMode,
     ResolutionFirst,
     QuickPlayPath,
     Value,
@@ -194,6 +266,9 @@ struct ScanState<'a> {
     current_token: &'a str,
     dry_run: bool,
     offline: bool,
+    json: bool,
+    headless: bool,
+    player: bool,
     demo: bool,
     resolution: bool,
     quick_play: bool,
@@ -203,8 +278,12 @@ struct ScanState<'a> {
 impl ScanState<'_> {
     fn can_suggest(&self, flag: &str) -> bool {
         match flag {
-            "--dry-run" => !self.dry_run,
+            "--dry-run" => !self.dry_run && !self.json,
             "--offline" => !self.offline,
+            "--json" => !self.json && !self.dry_run,
+            "--headless" => !self.headless,
+            "--player" => !self.player,
+            "--jvm-arg" | "--env" => true,
             "--demo" | "--no-demo" => !self.demo,
             "--resolution" => !self.resolution,
             "--singleplayer" | "--multiplayer" | "--realms" => !self.quick_play,
@@ -242,6 +321,9 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         current_token,
         dry_run: false,
         offline: false,
+        json: false,
+        headless: false,
+        player: false,
         demo: false,
         resolution: false,
         quick_play: false,
@@ -258,6 +340,31 @@ fn scan_state(typed: &str) -> ScanState<'_> {
             "--offline" => {
                 state.offline = true;
                 index += 1;
+            }
+            "--json" => {
+                state.json = true;
+                index += 1;
+            }
+            "--headless" => {
+                state.headless = true;
+                if index + 1 >= complete.len() {
+                    state.expecting = Expecting::HeadlessMode;
+                    return state;
+                }
+
+                index += if complete[index + 1].0 == OFFSCREEN {
+                    2
+                } else {
+                    1
+                };
+            }
+            "--player" | "--jvm-arg" | "--env" => {
+                state.player |= complete[index].0 == "--player";
+                if index + 1 >= complete.len() {
+                    state.expecting = Expecting::Value;
+                    return state;
+                }
+                index += 2;
             }
             "--demo" | "--no-demo" => {
                 state.demo = true;

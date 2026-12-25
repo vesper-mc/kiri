@@ -32,7 +32,9 @@ use crate::{
         candidates::Candidates,
         content::{content_files, content_places},
         game_versions,
-        install::{install, install_loader, require_version, spawn_summary, verify_version},
+        install::{
+            StatusOutput, install, install_loader, require_version, spawn_summary, verify_version,
+        },
         instance_names,
         listed::loader_name,
         loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
@@ -56,7 +58,9 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
                 action,
                 true,
                 &theme,
-                async |registry, arguments| add(context, registry, arguments).await,
+                async |registry, arguments| {
+                    add(context, registry, arguments, StatusOutput::Stdout).await
+                },
             )
             .await
         }
@@ -223,10 +227,19 @@ pub async fn add(
     context: &Context,
     registry: &mut InstanceRegistry,
     arguments: InstanceAdd,
+    status: StatusOutput,
 ) -> Result<()> {
     let version = require_version(context, arguments.version).await?;
-    let vanilla = install(context, &version).await?;
-    let loader = install_loader(context, &version, &arguments.loader, Some(&vanilla), None).await?;
+    let vanilla = install(context, &version, status).await?;
+    let loader = install_loader(
+        context,
+        &version,
+        &arguments.loader,
+        Some(&vanilla),
+        None,
+        status,
+    )
+    .await?;
     let loader_summary = loader
         .as_ref()
         .map_or_else(String::new, |loader| format!(", {loader}"));
@@ -235,14 +248,14 @@ pub async fn add(
         ..Instance::new(&arguments.name, &version)
     })?;
     let theme = context.theme().current();
-    let style = Style::stdout(&theme);
+    let style = status.style(&theme);
     let detail = format!("({version}{loader_summary})");
-    println!(
+    status.print(&format!(
         "{} {} {}",
         style.info("created instance"),
         style.accent(&arguments.name),
         style.muted(&detail),
-    );
+    ));
     Ok(())
 }
 
@@ -264,11 +277,19 @@ async fn edit(
             })?;
         }
         InstanceSetting::Version(version) => {
-            let vanilla = install(context, &version).await?;
+            let vanilla = install(context, &version, StatusOutput::Stdout).await?;
             let loader = match &existing.loader {
                 Some(current) => {
                     let choice = choice_from_kind(current.kind);
-                    install_loader(context, &version, &choice, Some(&vanilla), java).await?
+                    install_loader(
+                        context,
+                        &version,
+                        &choice,
+                        Some(&vanilla),
+                        java,
+                        StatusOutput::Stdout,
+                    )
+                    .await?
                 }
                 None => None,
             };
@@ -280,10 +301,17 @@ async fn edit(
         InstanceSetting::Loader(choice) => {
             let vanilla = match choice {
                 LoaderChoice::Vanilla => None,
-                _ => Some(install(context, &existing.version).await?),
+                _ => Some(install(context, &existing.version, StatusOutput::Stdout).await?),
             };
-            let loader =
-                install_loader(context, &existing.version, &choice, vanilla.as_ref(), java).await?;
+            let loader = install_loader(
+                context,
+                &existing.version,
+                &choice,
+                vanilla.as_ref(),
+                java,
+                StatusOutput::Stdout,
+            )
+            .await?;
             registry.update(&existing.name, |instance| instance.loader = loader)?;
         }
         InstanceSetting::Memory(memory) => {
@@ -546,13 +574,14 @@ async fn migrate(
         }
     }
 
-    let vanilla = install(context, &args.version).await?;
+    let vanilla = install(context, &args.version, StatusOutput::Stdout).await?;
     let installed_loader = install_loader(
         context,
         &args.version,
         &loader_choice,
         Some(&vanilla),
         existing.java_path.as_deref(),
+        StatusOutput::Stdout,
     )
     .await?;
 
@@ -1590,7 +1619,7 @@ fn env_node() -> Node {
         )
 }
 
-fn parse_env_entry(raw: &str) -> std::result::Result<(String, String), String> {
+pub(crate) fn parse_env_entry(raw: &str) -> std::result::Result<(String, String), String> {
     let Some((key, value)) = raw.split_once('=') else {
         return Err(format!(
             "invalid environment variable '{raw}': expected KEY=VALUE"

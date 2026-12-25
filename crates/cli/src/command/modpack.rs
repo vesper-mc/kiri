@@ -32,7 +32,7 @@ use crate::{
         FilePath, Node,
         action::{Action, LoaderChoice, ModpackAction},
         content::adopt_unmanaged,
-        install::{install, install_loader, spawn_summary},
+        install::{StatusOutput, install, install_loader, spawn_summary},
         instance_names,
         registry::find,
         string,
@@ -76,7 +76,7 @@ async fn import_archive(
         .into());
     }
 
-    let vanilla = install(context, &info.mc_version).await?;
+    let vanilla = install(context, &info.mc_version, StatusOutput::Stdout).await?;
     let loader_choice = loader_choice(info.loader.as_ref());
     let loader = install_loader(
         context,
@@ -84,6 +84,7 @@ async fn import_archive(
         &loader_choice,
         Some(&vanilla),
         None,
+        StatusOutput::Stdout,
     )
     .await?;
     let instance = Instance {

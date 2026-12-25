@@ -4,11 +4,12 @@ use kiri_command::HelpPage;
 use kiri_core::{
     game_file::GameFileKind,
     instance::{QuickPlay, Resolution},
-    launch::LaunchOptions,
     other_launcher::OtherLauncher,
 };
 use kiri_meta::manifest::VersionKind;
 use kiri_mods::content::ContentKind;
+
+use crate::command::launch_flags::LaunchFlags;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -19,15 +20,11 @@ pub enum Action {
     },
     Run {
         version: Option<String>,
-        dry_run: bool,
-        offline: bool,
-        options: LaunchOptions,
+        flags: LaunchFlags,
     },
     Launch {
         instance: String,
-        dry_run: bool,
-        offline: bool,
-        options: LaunchOptions,
+        flags: LaunchFlags,
     },
     Instance(InstanceAction),
     Backup(BackupAction),

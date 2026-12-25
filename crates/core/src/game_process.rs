@@ -65,6 +65,11 @@ impl GameProcess {
         })
     }
 
+    /// The process kiri started: a wrapper when the instance has one. `None` once it has been waited for.
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.child.stdout.take()
     }

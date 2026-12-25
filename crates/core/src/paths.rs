@@ -232,6 +232,10 @@ impl Paths {
         self.root.get(["config.json"])
     }
 
+    pub fn headless_agent(&self) -> PathBuf {
+        self.root.get(["headless.jar"])
+    }
+
     pub fn cache(&self) -> PathBuf {
         self.root.get(["cache"])
     }

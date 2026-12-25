@@ -19,7 +19,7 @@ use crate::{
     error::{Error, Result},
     install::{Installer, assets, runtime::RuntimeInstaller, versions},
     instance::Instance,
-    launch::{Launch, LaunchCommand, LaunchOptions, java, profile},
+    launch::{Launch, LaunchCommand, LaunchOptions, headless, java, profile},
     paths::Paths,
     time::{StopWatch, truncate_to_millis},
 };
@@ -134,6 +134,11 @@ impl<'a> Launcher<'a> {
             "prepared Minecraft {}",
             base.id,
         );
+        if options.headless.is_some() {
+            headless::ensure_supported(&base)?;
+            headless::install_agent(&self.paths.headless_agent())?;
+        }
+
         stage.reset();
         let mut java_executable = self.java_executable(instance, &base, offline).await?;
         tracing::debug!(elapsed = ?truncate_to_millis(stage.elapsed()), "using Java at {}", java_executable.display());

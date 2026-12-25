@@ -22,6 +22,8 @@ mod install;
 mod instance;
 #[path = "command/launch_flags.rs"]
 mod launch_flags;
+#[path = "command/launch_info.rs"]
+mod launch_info;
 #[path = "command/listed.rs"]
 mod listed;
 #[path = "command/loader_tag.rs"]
@@ -57,6 +59,7 @@ use kiri_cli::{
         LoaderChoice, LoaderKindArg, LoginAction, RegistryAction, ThemeAction,
     },
     command::candidates::{AccountCandidate, Candidates},
+    command::launch_flags::LaunchFlags,
     command::{build, parse},
 };
 use kiri_core::{instance::Instance, paths::Paths};
@@ -184,30 +187,28 @@ fn run_takes_an_optional_version_and_launch_flags() {
         action("run"),
         Action::Run {
             version: None,
-            dry_run: false,
-            offline: false,
-            options: Default::default(),
+            flags: LaunchFlags::default(),
         }
     );
     assert_eq!(
         action("run 1.20.1"),
         Action::Run {
             version: Some("1.20.1".to_owned()),
-            dry_run: false,
-            offline: false,
-            options: Default::default(),
+            flags: LaunchFlags::default(),
         }
     );
     assert_eq!(
         action("run 1.20.1 --demo --resolution auto --dry-run"),
         Action::Run {
             version: Some("1.20.1".to_owned()),
-            dry_run: true,
-            offline: false,
-            options: kiri_core::launch::LaunchOptions {
-                demo: Some(true),
-                resolution: Some(kiri_core::launch::ResolutionOverride::Auto),
-                ..Default::default()
+            flags: LaunchFlags {
+                dry_run: true,
+                options: kiri_core::launch::LaunchOptions {
+                    demo: Some(true),
+                    resolution: Some(kiri_core::launch::ResolutionOverride::Auto),
+                    ..Default::default()
+                },
+                ..LaunchFlags::default()
             },
         }
     );
@@ -219,37 +220,38 @@ fn launch_takes_an_instance_and_prefixed_flags() {
         action("launch main"),
         Action::Launch {
             instance: "main".to_owned(),
-            dry_run: false,
-            offline: false,
-            options: Default::default(),
+            flags: LaunchFlags::default(),
         }
     );
     assert_eq!(
         action("launch main --dry-run"),
         Action::Launch {
             instance: "main".to_owned(),
-            dry_run: true,
-            offline: false,
-            options: Default::default(),
+            flags: LaunchFlags {
+                dry_run: true,
+                ..LaunchFlags::default()
+            },
         }
     );
     assert_eq!(
         action("launch main --resolution 1280 720 --multiplayer play.example.com --dry-run"),
         Action::Launch {
             instance: "main".to_owned(),
-            dry_run: true,
-            offline: false,
-            options: kiri_core::launch::LaunchOptions {
-                resolution: Some(kiri_core::launch::ResolutionOverride::Custom(
-                    kiri_core::instance::Resolution {
-                        width: 1280,
-                        height: 720,
-                    },
-                )),
-                quick_play: Some(kiri_core::instance::QuickPlay::Multiplayer(
-                    "play.example.com".to_owned(),
-                )),
-                ..Default::default()
+            flags: LaunchFlags {
+                dry_run: true,
+                options: kiri_core::launch::LaunchOptions {
+                    resolution: Some(kiri_core::launch::ResolutionOverride::Custom(
+                        kiri_core::instance::Resolution {
+                            width: 1280,
+                            height: 720,
+                        },
+                    )),
+                    quick_play: Some(kiri_core::instance::QuickPlay::Multiplayer(
+                        "play.example.com".to_owned(),
+                    )),
+                    ..Default::default()
+                },
+                ..LaunchFlags::default()
             },
         }
     );

@@ -51,6 +51,20 @@ async fn a_game_runs_in_its_directory_with_its_environment() {
 }
 
 #[tokio::test]
+async fn the_id_is_the_one_of_the_started_process() {
+    let dir = common::fresh_dir("game-process-id");
+    let mut game = spawn_script(&dir, "echo $$");
+    let id = game.id().unwrap();
+
+    assert_eq!(
+        first_line(game.take_stdout().unwrap()).await,
+        id.to_string()
+    );
+    game.wait().await.unwrap();
+    assert_eq!(game.id(), None);
+}
+
+#[tokio::test]
 async fn a_stopped_game_can_finish_saving() {
     let dir = common::fresh_dir("game-process-saves");
     let mut game = spawn_script(

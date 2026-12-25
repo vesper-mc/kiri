@@ -37,6 +37,28 @@ use crate::{
 const LEGACY_RUNTIME_COMPONENT: &str = "jre-legacy";
 const LEGACY_JAVA_MAJOR_VERSION: u32 = 8;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusOutput {
+    Stdout,
+    Stderr,
+}
+
+impl StatusOutput {
+    pub fn style(self, theme: &Theme) -> Style<'_> {
+        match self {
+            Self::Stdout => Style::stdout(theme),
+            Self::Stderr => Style::stderr(theme),
+        }
+    }
+
+    pub fn print(self, line: &str) {
+        match self {
+            Self::Stdout => println!("{line}"),
+            Self::Stderr => eprintln!("{line}"),
+        }
+    }
+}
+
 pub async fn require_version(context: &Context, version: Option<String>) -> Result<String> {
     match version {
         Some(version) => Ok(version),
@@ -53,7 +75,7 @@ pub async fn verify_version(context: &Context, version: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn install(context: &Context, version: &str) -> Result<Version> {
+pub async fn install(context: &Context, version: &str, status: StatusOutput) -> Result<Version> {
     let stopwatch = StopWatch::new();
     let client = context.client()?;
     let manifest = versions::fetch_manifest(client, context.paths()).await?;
@@ -69,7 +91,13 @@ pub async fn install(context: &Context, version: &str) -> Result<Version> {
     let installed = installed?;
 
     let summary = summary.await?;
-    print_installed(version, stopwatch.elapsed().as_secs_f64(), &summary, &theme);
+    print_installed(
+        version,
+        stopwatch.elapsed().as_secs_f64(),
+        &summary,
+        &theme,
+        status,
+    );
     Ok(installed)
 }
 
@@ -79,6 +107,7 @@ pub async fn install_loader(
     choice: &LoaderChoice,
     vanilla: Option<&Version>,
     java_path: Option<&Path>,
+    status: StatusOutput,
 ) -> Result<Option<Loader>> {
     let stopwatch = StopWatch::new();
     let client = context.client()?;
@@ -104,6 +133,7 @@ pub async fn install_loader(
                 stopwatch.elapsed().as_secs_f64(),
                 &summary,
                 &theme,
+                status,
             );
             Ok(Some(Loader::fabric(resolved.version.clone())))
         }
@@ -128,6 +158,7 @@ pub async fn install_loader(
                 stopwatch.elapsed().as_secs_f64(),
                 &summary,
                 &theme,
+                status,
             );
             Ok(Some(Loader::forge(resolved.version.clone())))
         }
@@ -150,6 +181,7 @@ pub async fn install_loader(
                 stopwatch.elapsed().as_secs_f64(),
                 &summary,
                 &theme,
+                status,
             );
             Ok(Some(Loader::quilt(resolved.version.clone())))
         }
@@ -174,6 +206,7 @@ pub async fn install_loader(
                 stopwatch.elapsed().as_secs_f64(),
                 &summary,
                 &theme,
+                status,
             );
             Ok(Some(Loader::neoforge(resolved.version.clone())))
         }
@@ -216,20 +249,26 @@ async fn resolve_java_executable(
     }
 }
 
-fn print_installed(what: &str, seconds: f64, summary: &DownloadSummary, theme: &Theme) {
-    let style = Style::stdout(theme);
+fn print_installed(
+    what: &str,
+    seconds: f64,
+    summary: &DownloadSummary,
+    theme: &Theme,
+    status: StatusOutput,
+) {
+    let style = status.style(theme);
     let stats = format!(
         " in {seconds:.1} s: {} files downloaded ({:.1} MiB), {} up to date",
         summary.downloaded_files,
         summary.downloaded_mib(),
         summary.skipped_files,
     );
-    println!(
+    status.print(&format!(
         "{} {}{}",
         style.info("installed"),
         style.accent(what),
         style.muted(&stats),
-    );
+    ));
 }
 
 pub fn spawn_summary(

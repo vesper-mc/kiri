@@ -25,7 +25,7 @@ impl GameFileKind {
         }
     }
 
-    fn directory(self) -> &'static str {
+    pub fn directory(self) -> &'static str {
         match self {
             Self::Log => "logs",
             Self::CrashReport => "crash-reports",

@@ -11,6 +11,7 @@ pub mod game_file;
 pub mod install;
 pub mod instance;
 pub mod launch_flags;
+pub mod launch_info;
 pub mod listed;
 pub mod loader_tag;
 pub mod login;
@@ -36,7 +37,7 @@ use kiri_command::{
 use self::{
     action::{Action, KindFilter, LoaderKindArg},
     candidates::Candidates,
-    launch_flags::{LaunchFlagsArg, ParsedLaunchFlags},
+    launch_flags::{LaunchFlags, LaunchFlagsArg},
     listed::loader_name,
 };
 use crate::{theme::Theme, ui::format};
@@ -256,12 +257,10 @@ fn loaders() -> Node {
 }
 
 fn run() -> Node {
-    let running = |ctx: Ctx, flags: ParsedLaunchFlags| {
+    let running = |ctx: Ctx, flags: LaunchFlags| {
         Ok(Action::Run {
             version: Some(string(ctx, "version")),
-            dry_run: flags.dry_run,
-            offline: flags.offline,
-            options: flags.options,
+            flags,
         })
     };
     Command::literal("run")
@@ -270,32 +269,26 @@ fn run() -> Node {
         .executes(|_| {
             Ok(Action::Run {
                 version: None,
-                dry_run: false,
-                offline: false,
-                options: Default::default(),
+                flags: LaunchFlags::default(),
             })
         })
         .then(
             Command::arg("version", game_versions())
                 .help("Minecraft version")
-                .executes(move |ctx| running(ctx, ParsedLaunchFlags::default()))
+                .executes(move |ctx| running(ctx, LaunchFlags::default()))
                 .then(
                     Command::arg("flags", LaunchFlagsArg)
-                        .help("Launch flags (--dry-run, --offline, --demo, --resolution, ...)")
-                        .executes(move |ctx| {
-                            running(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
-                        }),
+                        .help("Launch flags (--dry-run, --offline, --json, --player, ...)")
+                        .executes(move |ctx| running(ctx, ctx.get::<LaunchFlags>("flags").clone())),
                 ),
         )
 }
 
 fn launch() -> Node {
-    let launching = |ctx: Ctx, flags: ParsedLaunchFlags| {
+    let launching = |ctx: Ctx, flags: LaunchFlags| {
         Ok(Action::Launch {
             instance: string(ctx, "instance"),
-            dry_run: flags.dry_run,
-            offline: flags.offline,
-            options: flags.options,
+            flags,
         })
     };
     Command::literal("launch")
@@ -304,12 +297,12 @@ fn launch() -> Node {
         .then(
             Command::arg("instance", instance_names())
                 .help("Instance to launch")
-                .executes(move |ctx| launching(ctx, ParsedLaunchFlags::default()))
+                .executes(move |ctx| launching(ctx, LaunchFlags::default()))
                 .then(
                     Command::arg("flags", LaunchFlagsArg)
-                        .help("Launch flags (--dry-run, --offline, --demo, --resolution, ...)")
+                        .help("Launch flags (--dry-run, --offline, --json, --player, ...)")
                         .executes(move |ctx| {
-                            launching(ctx, ctx.get::<ParsedLaunchFlags>("flags").clone())
+                            launching(ctx, ctx.get::<LaunchFlags>("flags").clone())
                         }),
                 ),
         )
