@@ -15,6 +15,7 @@ use crate::{
     command::action::Action,
     command::candidates::Candidates,
     command::execute::execute,
+    command::launch_flags::LaunchFlags,
     command::{self, Commands},
     context::Context,
     shell::history::History,
@@ -143,6 +144,17 @@ fn print_styled_stderr(color: Color, message: &str) {
     }
 }
 
+fn print_error(context: &Context, message: &str) {
+    eprintln!(
+        "{}",
+        format::error_line(
+            message,
+            &context.theme().current(),
+            io::stderr().is_terminal()
+        )
+    );
+}
+
 async fn run_line(
     context: &Context,
     commands: &Commands,
@@ -153,19 +165,25 @@ async fn run_line(
     match command::parse(commands, candidates, input) {
         Ok(Action::Exit) => return Flow::Exit,
         Ok(Action::Clear) if interactive => print!("{CLEAR_SCREEN}"),
+        Ok(
+            Action::Launch {
+                flags: LaunchFlags { console: true, .. },
+                ..
+            }
+            | Action::Run {
+                flags: LaunchFlags { console: true, .. },
+                ..
+            },
+        ) => print_error(
+            context,
+            "--console needs stdin for itself; start it outside the shell with `kiri launch`",
+        ),
         Ok(action) => {
             run_action(context, action).await;
             *candidates = Candidates::load(context.paths().clone());
         }
         Err(message) => {
-            eprintln!(
-                "{}",
-                format::error_line(
-                    &message,
-                    &context.theme().current(),
-                    io::stderr().is_terminal()
-                )
-            );
+            print_error(context, &message);
         }
     }
 
@@ -190,14 +208,7 @@ async fn run_action(context: &Context, action: Action) {
             );
         }
         Err(error) => {
-            eprintln!(
-                "{}",
-                format::error_line(
-                    &error_message::describe(&error),
-                    &context.theme().current(),
-                    io::stderr().is_terminal()
-                )
-            );
+            print_error(context, &error_message::describe(&error));
         }
     }
 }

@@ -40,5 +40,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["net"] }
 sha1.workspace = true
 hex.workspace = true

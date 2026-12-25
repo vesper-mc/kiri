@@ -152,6 +152,10 @@ fn parses_headless_with_and_without_a_mode() {
         headless("launch main --headless offscreen --offline"),
         (Some(HeadlessMode::Offscreen), true)
     );
+    assert_eq!(
+        headless("launch main --headless full-rate"),
+        (Some(HeadlessMode::FullRate), false)
+    );
     assert!(parse_err("launch main --headless --headless offscreen").contains("duplicate"));
     assert!(parse_err("launch main --headless window").contains("unknown launch flag"));
 }
@@ -161,10 +165,12 @@ fn suggests_the_headless_mode_together_with_the_remaining_flags() {
     let after_headless = suggest("launch main --headless ");
 
     assert!(after_headless.contains(&"offscreen".to_owned()));
+    assert!(after_headless.contains(&"full-rate".to_owned()));
     assert!(after_headless.contains(&"--offline".to_owned()));
     assert!(!after_headless.contains(&"--headless".to_owned()));
     for line in [
         "launch main --headless offscreen --",
+        "launch main --headless full-rate --",
         "launch main --headless --offline --",
     ] {
         let remaining = suggest(line);
@@ -265,4 +271,32 @@ fn parses_instance_edit_launch_settings() {
         })
     );
     assert!(parse_err("instance edit main resolution 0 720").contains("greater than zero"));
+}
+
+#[test]
+fn a_console_needs_a_headless_game_that_really_starts() {
+    let Action::Launch { flags, .. } = parse("launch main --console --headless --json") else {
+        panic!("not a launch");
+    };
+
+    assert!(flags.console);
+    assert!(parse_err("launch main --console").contains("needs --headless"));
+    assert!(parse_err("launch main --headless --console --console").contains("duplicate"));
+    assert!(
+        parse_err("launch main --headless --console --dry-run").contains("cannot be used together")
+    );
+    assert!(suggest("launch main --headless --").contains(&"--console".to_owned()));
+    assert!(!suggest("launch main --headless --console --").contains(&"--console".to_owned()));
+}
+
+#[test]
+fn json_and_the_console_reserve_stdout() {
+    let reserves_stdout = |line| match parse(line) {
+        Action::Launch { flags, .. } => flags.reserves_stdout(),
+        other => panic!("not a launch: {other:?}"),
+    };
+
+    assert!(!reserves_stdout("launch main --headless"));
+    assert!(reserves_stdout("launch main --json"));
+    assert!(reserves_stdout("launch main --headless --console"));
 }

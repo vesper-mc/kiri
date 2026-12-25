@@ -17,6 +17,20 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  headless-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - run: java/test.sh
+      - run: java/build.sh "$RUNNER_TEMP/built.jar"
+      - run: unzip -q "$RUNNER_TEMP/built.jar" -d "$RUNNER_TEMP/built"
+      - run: unzip -q java/headless.jar -d "$RUNNER_TEMP/committed"
+      - run: diff -r "$RUNNER_TEMP/built" "$RUNNER_TEMP/committed"
+
   supply-chain:
     runs-on: ubuntu-latest
     permissions:

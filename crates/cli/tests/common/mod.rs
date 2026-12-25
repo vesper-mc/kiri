@@ -117,7 +117,7 @@ pub fn data_home_with_installable_version(test: &str) -> PathBuf {
                 "minecraftArguments": "--username ${{auth_player_name}} --uuid ${{auth_uuid}} --accessToken ${{auth_access_token}} --userType ${{user_type}}",
                 "assetIndex": {{"id": "1", "totalSize": 1, "sha1": "{}", "size": {}, "url": "{url}/index.json"}},
                 "downloads": {{"client": {{"sha1": "{}", "size": {}, "url": "{url}/client.jar"}}}},
-                "libraries": []}}"#,
+                "libraries": [{{"name": "org.lwjgl:lwjgl-sdl:3.4.3", "rules": [{{"action": "disallow"}}]}}]}}"#,
             sha1_hex(INDEX),
             INDEX.len(),
             sha1_hex(CLIENT),

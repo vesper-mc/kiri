@@ -15,14 +15,32 @@ pub struct LaunchFlags {
     pub dry_run: bool,
     pub offline: bool,
     pub json: bool,
+    pub console: bool,
     pub player: Option<String>,
     pub options: LaunchOptions,
 }
 
 pub struct LaunchFlagsArg;
 
-const OFFSCREEN: &str = "offscreen";
-const FLAGS: [(&str, &str); 14] = [
+impl LaunchFlags {
+    pub fn reserves_stdout(&self) -> bool {
+        self.json || self.console
+    }
+}
+
+const HEADLESS_MODES: [(&str, HeadlessMode, &str); 2] = [
+    (
+        "full-rate",
+        HeadlessMode::FullRate,
+        "Run frames between ticks like a visible game does, without drawing them",
+    ),
+    (
+        "offscreen",
+        HeadlessMode::Offscreen,
+        "Render without a window, for screenshots and mods that need it",
+    ),
+];
+const FLAGS: [(&str, &str); 15] = [
     ("--dry-run", "Print the full command instead of running it"),
     (
         "--offline",
@@ -35,6 +53,10 @@ const FLAGS: [(&str, &str); 14] = [
     (
         "--headless",
         "Run without a window, sound or rendering (26.3 and newer)",
+    ),
+    (
+        "--console",
+        "Control a headless game: commands on stdin, JSON on stdout; the game logs to stderr",
     ),
     ("--player", "Play offline under this name"),
     ("--jvm-arg", "Add a JVM argument (repeatable)"),
@@ -80,6 +102,13 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                         return Err("duplicate flag --json".to_owned());
                     }
                     parsed.json = true;
+                }
+                "--console" => {
+                    if parsed.console {
+                        return Err("duplicate flag --console".to_owned());
+                    }
+
+                    parsed.console = true;
                 }
                 "--headless" => {
                     if parsed.options.headless.is_some() {
@@ -149,6 +178,14 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
             return Err("--json and --dry-run cannot be used together".to_owned());
         }
 
+        if parsed.console && parsed.dry_run {
+            return Err("--console and --dry-run cannot be used together".to_owned());
+        }
+
+        if parsed.console && parsed.options.headless.is_none() {
+            return Err("--console needs --headless".to_owned());
+        }
+
         Ok(parsed)
     }
 
@@ -157,10 +194,11 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
         match state.expecting {
             Expecting::Flag => suggest_flags(&state, out),
             Expecting::HeadlessMode => {
-                out.push(Suggestion::described(
-                    OFFSCREEN,
-                    "Render without a window, for screenshots and mods that need it",
-                ));
+                out.extend(
+                    HEADLESS_MODES
+                        .into_iter()
+                        .map(|(name, _, description)| Suggestion::described(name, description)),
+                );
                 suggest_flags(&state, out);
             }
             Expecting::ResolutionFirst => {
@@ -193,12 +231,17 @@ fn suggest_flags(state: &ScanState<'_>, out: &mut Vec<Suggestion>) {
 fn read_headless_mode(reader: &mut Reader) -> HeadlessMode {
     let start = reader.cursor();
     reader.skip_whitespace();
-    if reader.read_word() == OFFSCREEN {
-        HeadlessMode::Offscreen
-    } else {
+    headless_mode(reader.read_word()).unwrap_or_else(|| {
         reader.set_cursor(start);
         HeadlessMode::WithoutRendering
-    }
+    })
+}
+
+fn headless_mode(word: &str) -> Option<HeadlessMode> {
+    HEADLESS_MODES
+        .into_iter()
+        .find(|(name, ..)| *name == word)
+        .map(|(_, mode, _)| mode)
 }
 
 fn set_demo(options: &mut LaunchOptions, demo: bool) -> Result<(), String> {
@@ -267,6 +310,7 @@ struct ScanState<'a> {
     dry_run: bool,
     offline: bool,
     json: bool,
+    console: bool,
     headless: bool,
     player: bool,
     demo: bool,
@@ -278,9 +322,10 @@ struct ScanState<'a> {
 impl ScanState<'_> {
     fn can_suggest(&self, flag: &str) -> bool {
         match flag {
-            "--dry-run" => !self.dry_run && !self.json,
+            "--dry-run" => !self.dry_run && !self.json && !self.console,
             "--offline" => !self.offline,
             "--json" => !self.json && !self.dry_run,
+            "--console" => !self.console && !self.dry_run,
             "--headless" => !self.headless,
             "--player" => !self.player,
             "--jvm-arg" | "--env" => true,
@@ -322,6 +367,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         dry_run: false,
         offline: false,
         json: false,
+        console: false,
         headless: false,
         player: false,
         demo: false,
@@ -345,6 +391,10 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                 state.json = true;
                 index += 1;
             }
+            "--console" => {
+                state.console = true;
+                index += 1;
+            }
             "--headless" => {
                 state.headless = true;
                 if index + 1 >= complete.len() {
@@ -352,7 +402,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                     return state;
                 }
 
-                index += if complete[index + 1].0 == OFFSCREEN {
+                index += if headless_mode(&complete[index + 1].0).is_some() {
                     2
                 } else {
                     1

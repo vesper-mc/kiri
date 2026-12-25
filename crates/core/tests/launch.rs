@@ -1,5 +1,8 @@
 mod common;
 
+#[cfg(unix)]
+#[path = "launch/console.rs"]
+mod console;
 #[path = "launch/headless.rs"]
 mod headless;
 #[path = "launch/java.rs"]
@@ -809,41 +812,87 @@ mod unix {
         assert_eq!(&wrapped.arguments[6..], base.arguments.as_slice());
     }
 
-    #[test]
-    fn headless_modes_put_the_agent_before_all_other_jvm_arguments() {
+    fn headless_jvm_arguments(
+        mode: HeadlessMode,
+        instance_args: &[&str],
+        launch_args: &[&str],
+    ) -> Vec<String> {
+        let owned = |arguments: &[&str]| arguments.iter().copied().map(str::to_owned).collect();
         let instance = Instance {
             max_memory_mib: Some(2048),
-            jvm_args: vec!["-javaagent:other.jar".to_owned()],
+            jvm_args: owned(instance_args),
             ..steve()
         };
-        let first_arguments = |mode| {
-            let options = LaunchOptions {
-                headless: Some(mode),
-                ..LaunchOptions::default()
-            };
-            launch_command_with_options(
-                &fixture("1.20.1"),
-                &asset_index(&json!({})),
-                &instance,
-                &steve_session(),
-                &LINUX,
-                &options,
-            )
-            .arguments[..3]
-                .to_vec()
+        let options = LaunchOptions {
+            headless: Some(mode),
+            jvm_args: owned(launch_args),
+            ..LaunchOptions::default()
         };
+        let arguments = launch_command_with_options(
+            &fixture("1.20.1"),
+            &asset_index(&json!({})),
+            &instance,
+            &steve_session(),
+            &LINUX,
+            &options,
+        )
+        .arguments;
+        let own_arguments = arguments
+            .iter()
+            .position(|argument| argument.starts_with("-Djava.library.path"))
+            .unwrap();
+        arguments[..own_arguments].to_vec()
+    }
 
+    #[test]
+    fn headless_puts_the_agent_and_light_jvm_options_before_all_others() {
         assert_eq!(
-            first_arguments(HeadlessMode::WithoutRendering),
+            headless_jvm_arguments(
+                HeadlessMode::WithoutRendering,
+                &["-javaagent:other.jar"],
+                &["-XX:TieredStopAtLevel=4"]
+            ),
             [
                 "-javaagent:/data/kiri/headless.jar=without-rendering",
+                "-XX:TieredStopAtLevel=1",
+                "-XX:+UseCompactObjectHeaders",
+                "-XX:+UseSerialGC",
                 "-Xmx2048M",
-                "-javaagent:other.jar"
+                "-javaagent:other.jar",
+                "-XX:TieredStopAtLevel=4"
             ]
         );
+    }
+
+    #[test]
+    fn headless_keeps_the_garbage_collector_of_the_instance_or_the_launch() {
+        let collector = "-XX:+UseShenandoahGC";
+        let has_serial_collector = |instance_args: &[&str], launch_args: &[&str]| {
+            headless_jvm_arguments(HeadlessMode::WithoutRendering, instance_args, launch_args)
+                .contains(&"-XX:+UseSerialGC".to_owned())
+        };
+
+        assert!(!has_serial_collector(&[collector], &[]));
+        assert!(!has_serial_collector(&[], &[collector]));
+        assert!(has_serial_collector(&["-XX:+UseStringDeduplication"], &[]));
+    }
+
+    #[test]
+    fn offscreen_leaves_the_jvm_tuned_for_rendering() {
         assert_eq!(
-            first_arguments(HeadlessMode::Offscreen)[0],
-            "-javaagent:/data/kiri/headless.jar=offscreen"
+            headless_jvm_arguments(HeadlessMode::Offscreen, &[], &[]),
+            ["-javaagent:/data/kiri/headless.jar=offscreen", "-Xmx2048M"]
+        );
+    }
+
+    #[test]
+    fn full_rate_uses_the_light_jvm_options_too() {
+        assert_eq!(
+            headless_jvm_arguments(HeadlessMode::FullRate, &[], &[])[..2],
+            [
+                "-javaagent:/data/kiri/headless.jar=full-rate",
+                "-XX:TieredStopAtLevel=1"
+            ]
         );
     }
 

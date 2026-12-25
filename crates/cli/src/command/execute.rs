@@ -7,6 +7,8 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use kiri_auth::account::Account;
+#[cfg(unix)]
+use kiri_core::launch::console::ConsoleSocket;
 use kiri_core::{
     game_lock::hold_while_running,
     game_process::GameProcess,
@@ -22,11 +24,13 @@ use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_registry::PersistedRegistry;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
-    sync::mpsc::unbounded_channel,
+    sync::{mpsc::unbounded_channel, oneshot},
     task::JoinSet,
     time::timeout,
 };
 
+#[cfg(unix)]
+use crate::console;
 use crate::{
     command::account,
     command::action::{Action, InstanceAdd, KindFilter, LoaderChoice, LoaderKindArg},
@@ -189,7 +193,7 @@ async fn run(context: &Context, version: Option<String>, flags: &LaunchFlags) ->
                 version: Some(version.clone()),
                 loader: LoaderChoice::Vanilla,
             };
-            let status = if flags.json {
+            let status = if flags.reserves_stdout() {
                 StatusOutput::Stderr
             } else {
                 StatusOutput::Stdout
@@ -279,7 +283,7 @@ async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Result<i3
         command.working_directory.display(),
     );
     let playtime = StopWatch::new();
-    let code = run_game(&command, running, instance, flags.json, &theme).await?;
+    let code = run_game(command, running, instance, flags, &theme).await?;
     let elapsed = truncate_to_millis(playtime.elapsed());
     match code {
         0 => tracing::debug!(?elapsed, "game exited with code 0"),
@@ -291,35 +295,53 @@ async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Result<i3
 }
 
 async fn run_game(
-    command: &LaunchCommand,
+    #[cfg_attr(not(unix), expect(unused_mut))] mut command: LaunchCommand,
     running: FileLock,
     instance: &Instance,
-    json: bool,
+    flags: &LaunchFlags,
     theme: &Theme,
 ) -> Result<i32> {
+    let reserves_stdout = flags.reserves_stdout();
     let color_stderr = io::stderr().is_terminal();
-    let (game_stdout, color_stdout): (Box<dyn Write + Send>, bool) = if json {
+    let (game_stdout, color_stdout): (Box<dyn Write + Send>, bool) = if reserves_stdout {
         (Box::new(io::stderr()), color_stderr)
     } else {
         (Box::new(io::stdout()), io::stdout().is_terminal())
     };
     let output = if color_stdout || color_stderr {
         Stdio::piped
-    } else if json {
+    } else if reserves_stdout {
         || Stdio::from(io::stderr())
     } else {
         Stdio::inherit
     };
     let mut requests = StopRequests::take_over().await?;
-    let mut game = GameProcess::spawn(command, running, output)
+    let mut forwarding = JoinSet::new();
+    let mut running_game: Option<oneshot::Sender<()>> = None;
+    if flags.console {
+        #[cfg(unix)]
+        {
+            let directory = &command.working_directory;
+            let socket = ConsoleSocket::open(directory)
+                .with_context(|| format!("cannot open a console in {}", directory.display()))?;
+            command.env.extend([socket.env()]);
+            let (running, game_ended) = oneshot::channel();
+            running_game = Some(running);
+            let commands = console::read_lines(io::BufReader::new(io::stdin()));
+            forwarding.spawn(console::connect(socket, commands, io::stdout(), game_ended));
+        }
+        #[cfg(not(unix))]
+        bail!("--console is not available on Windows");
+    }
+
+    let mut game = GameProcess::spawn(&command, running, output)
         .with_context(|| format!("cannot start {}", command.executable.display()))?;
-    if json {
+    if flags.json {
         let pid = game.id().expect("a game that was not waited for");
         let info = LaunchInfo::new(instance, pid, &command.working_directory);
         writeln!(io::stdout(), "{}", serde_json::to_string(&info)?)?;
     }
 
-    let mut forwarding = JoinSet::new();
     if let Some(stdout) = game.take_stdout() {
         let theme = theme.clone();
         forwarding.spawn(forward_stream(
@@ -344,6 +366,7 @@ async fn run_game(
 
     let finished = async {
         let status = game.wait().await?;
+        running_game.take();
         finish_forwarding(&mut forwarding).await?;
         Ok(exit_code(status))
     };
@@ -363,6 +386,7 @@ async fn run_game(
     );
     let stopped = async {
         game.stop(EXIT_PATIENCE).await?;
+        running_game.take();
         let _ = timeout(EXIT_PATIENCE, finish_forwarding(&mut forwarding)).await;
         io::Result::Ok(())
     };

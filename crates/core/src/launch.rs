@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod console;
 pub mod headless;
 pub mod java;
 pub mod profile;
@@ -77,7 +79,7 @@ struct EffectiveOptions<'a> {
 }
 
 impl Launch<'_> {
-    /// Memory and JVM arguments are passed through unchanged, those of `options` last. The headless agent comes before them because it cannot change classes that another agent has loaded.
+    /// Memory and JVM arguments are passed through unchanged, those of `options` last. The headless arguments come before them: the agent cannot change classes that another agent has loaded, and a later JVM option wins.
     pub fn command(&self) -> LaunchCommand {
         let effective = self.effective_options();
         let features = self.features(&effective);
@@ -87,10 +89,7 @@ impl Launch<'_> {
             template::substitute(argument, |key| find_placeholder(&placeholders, key))
         };
         let java_arguments: Vec<String> = self
-            .options
-            .headless
-            .map(|mode| mode.agent_argument(&self.paths.headless_agent()))
-            .into_iter()
+            .headless_jvm_arguments()
             .chain(
                 self.instance
                     .max_memory_mib
@@ -129,6 +128,14 @@ impl Launch<'_> {
             working_directory: self.paths.instance_game_dir(&self.instance.id),
             env: self.env(),
         }
+    }
+
+    fn headless_jvm_arguments(&self) -> impl Iterator<Item = String> {
+        self.options.headless.into_iter().flat_map(|mode| {
+            let chosen = self.instance.jvm_args.iter().chain(&self.options.jvm_args);
+            iter::once(mode.agent_argument(&self.paths.headless_agent()))
+                .chain(mode.light_jvm_arguments(chosen).map(str::to_owned))
+        })
     }
 
     fn env(&self) -> BTreeMap<String, String> {

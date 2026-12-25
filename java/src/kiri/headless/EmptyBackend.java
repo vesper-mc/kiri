@@ -7,6 +7,8 @@ import java.util.Arrays;
 import java.util.Map;
 
 public final class EmptyBackend {
+    static final String UNSUPPORTED = "this Minecraft version cannot run without rendering; try --headless offscreen";
+
     private static final String NAME = "None";
     private static final String FRONTEND_DEVICE = "com.mojang.renderpearl.frontend.FrontendGpuDevice";
     private static final String BACKEND_DEVICE = "com.mojang.renderpearl.backend.api.GpuDeviceBackend";
@@ -40,7 +42,7 @@ public final class EmptyBackend {
                     .map(type -> type == backendDevice ? device : firstOfType(type, arguments))
                     .toArray());
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            Agent.stopUnsupported(error);
+            Agent.stop(UNSUPPORTED, error);
             return null;
         }
     }
