@@ -11,6 +11,7 @@ use kiri_cli::{
     context::Context,
     global_flags::GlobalFlags,
     shell,
+    stop_request::{INTERRUPTED, exit_when_terminated_without_game, interrupted_without_game},
     theme::{self, SharedTheme, Style, Theme},
     ui::error_message,
     ui::format,
@@ -49,6 +50,7 @@ async fn run(
 
     tracing::debug!("started in {:?}", stopwatch.elapsed());
 
+    exit_when_terminated_without_game()?;
     let context = Context::with_theme(paths.clone(), theme).with_config(config);
     if arguments.is_empty() {
         shell::run(&context).await?;
@@ -61,20 +63,23 @@ async fn run(
         &quote_argv(arguments),
     )
     .map_err(|message| anyhow!(message))?;
-    tokio::select! {
-        result = execute(&context, action) => result,
-        _ = tokio::signal::ctrl_c() => {
-            eprintln!(
-                "{}",
-                context
-                    .theme()
-                    .current()
-                    .warning
-                    .paint("cancelled", io::stderr().is_terminal())
-            );
-            Ok(130)
-        }
+    let code = tokio::select! {
+        biased;
+        () = interrupted_without_game() => INTERRUPTED,
+        result = execute(&context, action) => result?,
+    };
+    if code == INTERRUPTED {
+        eprintln!(
+            "{}",
+            context
+                .theme()
+                .current()
+                .warning
+                .paint("cancelled", io::stderr().is_terminal())
+        );
     }
+
+    Ok(code)
 }
 
 #[tokio::main]

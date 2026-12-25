@@ -498,3 +498,23 @@ fn file_names_stay_readable_and_never_leave_the_directory() {
     .iter()
     .for_each(|(text, expected)| assert_eq!(kiri_fs::to_file_name(text), *expected));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_inheritable_lock_is_kept_by_a_child_process() {
+    use std::process::{Command, Stdio};
+
+    let lock_path = fresh_dir("file-lock-inheritable").join("state.lock");
+    let lock = kiri_fs::FileLock::exclusive(&lock_path).unwrap();
+    let inherited = lock.inheritable().unwrap();
+    let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+    drop(inherited);
+    drop(lock);
+
+    let while_running = kiri_fs::FileLock::try_exclusive(&lock_path).unwrap();
+    child.wait().unwrap();
+    let afterwards = kiri_fs::FileLock::try_exclusive(&lock_path).unwrap();
+
+    assert!(while_running.is_none());
+    assert!(afterwards.is_some());
+}

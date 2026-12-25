@@ -2,22 +2,27 @@ use std::{
     fmt::Display,
     io::{self, BufWriter, IsTerminal, Write},
     process::{ExitStatus, Stdio},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail};
 use kiri_core::{
     game_lock::hold_while_running,
+    game_process::GameProcess,
     install::versions,
-    launch::LaunchOptions,
+    launch::{LaunchCommand, LaunchOptions},
     launcher::Launcher,
     registry::instance::InstanceRegistry,
     time::{StopWatch, truncate_to_millis},
 };
+use kiri_fs::FileLock;
 use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_registry::PersistedRegistry;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     sync::mpsc::unbounded_channel,
+    task::JoinSet,
+    time::timeout,
 };
 
 use crate::{
@@ -40,13 +45,18 @@ use crate::{
     command::version_row::VersionRow,
     command::world,
     context::Context,
+    stop_request::{self, INTERRUPTED, StopRequest, StopRequests},
     theme::{Style, Theme},
     ui::format,
     ui::game_log::GameLogFormatter,
     ui::render::{render_redacted, render_styled},
 };
 
-/// Returns the game's exit code for launch/run, else 0.
+#[cfg(unix)]
+const SIGNAL_EXIT_BASE: i32 = 128;
+const EXIT_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Returns the game's exit code for launch/run (`INTERRUPTED` after Ctrl-C), else 0.
 pub async fn execute(context: &Context, action: Action) -> Result<i32> {
     match action {
         Action::Versions(kind) => list_versions(context, kind).await.map(|()| 0),
@@ -214,7 +224,7 @@ async fn launch(
     }
 
     let session = login::session(context, dry_run, offline).await?;
-    let _running = (!dry_run)
+    let running = (!dry_run)
         .then(|| hold_while_running(context.paths(), instance))
         .transpose()?;
     let theme = context.theme().current();
@@ -241,13 +251,13 @@ async fn launch(
         );
     }
 
-    if dry_run {
+    let Some(running) = running else {
         println!(
             "{}",
             render_styled(&command, &theme, io::stdout().is_terminal())
         );
         return Ok(0);
-    }
+    };
 
     if tracing::enabled!(tracing::Level::TRACE) {
         let secret = (session.user_type == "msa").then_some(session.access_token.as_str());
@@ -279,57 +289,120 @@ async fn launch(
         command.working_directory.display(),
     );
     let playtime = StopWatch::new();
-    let status = run_game(&command, &theme)
-        .await
-        .with_context(|| format!("cannot start {}", command.executable.display()))?;
-    let code = status.code().unwrap_or(1);
-    if code == 0 {
-        tracing::debug!(elapsed = ?truncate_to_millis(playtime.elapsed()), "game exited with code 0");
-    } else {
-        tracing::warn!(elapsed = ?truncate_to_millis(playtime.elapsed()), "game exited with code {code}");
+    let code = run_game(&command, running, &theme).await?;
+    let elapsed = truncate_to_millis(playtime.elapsed());
+    match code {
+        0 => tracing::debug!(?elapsed, "game exited with code 0"),
+        INTERRUPTED => tracing::debug!(?elapsed, "game interrupted"),
+        _ => tracing::warn!(?elapsed, "game exited with code {code}"),
     }
 
     Ok(code)
 }
 
-async fn run_game(
-    command: &kiri_core::launch::LaunchCommand,
-    theme: &Theme,
-) -> io::Result<ExitStatus> {
+async fn run_game(command: &LaunchCommand, running: FileLock, theme: &Theme) -> Result<i32> {
     let color_stdout = io::stdout().is_terminal();
     let color_stderr = io::stderr().is_terminal();
-    let mut process = tokio::process::Command::new(&command.executable);
-    process
-        .args(&command.arguments)
-        .envs(&command.env)
-        .current_dir(&command.working_directory)
-        .kill_on_drop(true);
-    if !color_stdout && !color_stderr {
-        return process.status().await;
+    let output = if color_stdout || color_stderr {
+        Stdio::piped
+    } else {
+        Stdio::inherit
+    };
+    let mut requests = StopRequests::take_over().await?;
+    let mut game = GameProcess::spawn(command, running, output)
+        .with_context(|| format!("cannot start {}", command.executable.display()))?;
+    let mut forwarding = JoinSet::new();
+    if let Some(stdout) = game.take_stdout() {
+        let theme = theme.clone();
+        forwarding.spawn(forward_stream(
+            stdout,
+            io::stdout(),
+            theme,
+            color_stdout,
+            false,
+        ));
     }
 
-    let mut child = process
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    if let Some(stderr) = game.take_stderr() {
+        let theme = theme.clone();
+        forwarding.spawn(forward_stream(
+            stderr,
+            io::stderr(),
+            theme,
+            color_stderr,
+            true,
+        ));
+    }
 
-    let forward_out = forward_stream(stdout, io::stdout(), theme, color_stdout, false);
-    let forward_err = forward_stream(stderr, io::stderr(), theme, color_stderr, true);
-    let ((), (), status) = tokio::try_join!(forward_out, forward_err, child.wait())?;
-    Ok(status)
+    let finished = async {
+        let status = game.wait().await?;
+        finish_forwarding(&mut forwarding).await?;
+        Ok(exit_code(status))
+    };
+    let request = tokio::select! {
+        biased;
+        request = requests.next() => request,
+        code = finished => return code,
+    };
+
+    let style = Style::stderr(theme);
+    eprintln!(
+        "{}",
+        style.warning(match request {
+            StopRequest::Interrupt => "stopping the game, press Ctrl-C again to kill it",
+            StopRequest::Terminate => "stopping the game",
+        })
+    );
+    let stopped = async {
+        game.stop(EXIT_PATIENCE).await?;
+        let _ = timeout(EXIT_PATIENCE, finish_forwarding(&mut forwarding)).await;
+        io::Result::Ok(())
+    };
+    tokio::select! {
+        result = stopped => result?,
+        _ = requests.next() => {
+            game.kill().await?;
+        }
+    }
+
+    match request {
+        StopRequest::Interrupt => Ok(INTERRUPTED),
+        StopRequest::Terminate => stop_request::exit_terminated(),
+    }
+}
+
+#[cfg(unix)]
+fn exit_code(status: ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| SIGNAL_EXIT_BASE + signal))
+        .unwrap_or(1)
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
+}
+
+async fn finish_forwarding(forwarding: &mut JoinSet<io::Result<()>>) -> Result<()> {
+    while let Some(forwarded) = forwarding.join_next().await {
+        forwarded??;
+    }
+
+    Ok(())
 }
 
 async fn forward_stream<R: AsyncRead + Unpin, W: Write>(
     stream: R,
     mut sink: W,
-    theme: &Theme,
+    theme: Theme,
     colored: bool,
     is_stderr: bool,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
-    let mut formatter = GameLogFormatter::new(theme, colored, is_stderr);
+    let mut formatter = GameLogFormatter::new(&theme, colored, is_stderr);
     let mut buffer = Vec::new();
     loop {
         buffer.clear();

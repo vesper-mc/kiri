@@ -20,6 +20,7 @@ use crate::{
     shell::history::History,
     shell::line_reader::{LineReader, Outcome},
     shell::terminal::RawGuard,
+    stop_request::{INTERRUPTED, interrupted_without_game},
     theme::ansi::CLEAR_SCREEN,
     theme::{Color, Theme},
     ui::error_message,
@@ -172,29 +173,31 @@ async fn run_line(
 }
 
 async fn run_action(context: &Context, action: Action) {
-    tokio::select! {
+    let result = tokio::select! {
         biased;
-        _ = tokio::signal::ctrl_c() => {
+        () = interrupted_without_game() => Ok(INTERRUPTED),
+        result = execute(context, action) => result,
+    };
+    match result {
+        Ok(0) => {}
+        Ok(INTERRUPTED) => {
             print_styled_stderr(context.theme().current().warning, "cancelled");
         }
-        result = execute(context, action) => match result {
-            Ok(0) => {}
-            Ok(code) => {
-                print_styled_stderr(
-                    context.theme().current().warning,
-                    &format!("exited with code {code}"),
-                );
-            }
-            Err(error) => {
-                eprintln!(
-                    "{}",
-                    format::error_line(
-                        &error_message::describe(&error),
-                        &context.theme().current(),
-                        io::stderr().is_terminal()
-                    )
-                );
-            }
-        },
+        Ok(code) => {
+            print_styled_stderr(
+                context.theme().current().warning,
+                &format!("exited with code {code}"),
+            );
+        }
+        Err(error) => {
+            eprintln!(
+                "{}",
+                format::error_line(
+                    &error_message::describe(&error),
+                    &context.theme().current(),
+                    io::stderr().is_terminal()
+                )
+            );
+        }
     }
 }

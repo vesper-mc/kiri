@@ -662,6 +662,7 @@ dependencies = [
  "kiri-net",
  "kiri-registry",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",
@@ -674,6 +675,9 @@ dependencies = [
 [[package]]
 name = "kiri-fs"
 version = "0.1.1"
+dependencies = [
+ "rustix",
+]
 
 [[package]]
 name = "kiri-loader"

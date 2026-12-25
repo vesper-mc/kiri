@@ -338,7 +338,7 @@ send(b"\x04")
     #[test]
     fn ctrl_c_cancels_a_running_command_and_returns_to_prompt() {
         let data_home = data_home_with_installable_version("cli-pty-ctrl-c");
-        let java = write_script(&data_home, "java", "echo started\nsleep 30");
+        let java = write_script(&data_home, "java", "echo started\nexec sleep 30");
         create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
         let (_, output) = run_pty(
             &data_home,
@@ -354,5 +354,32 @@ send(b"exit\r")
         );
 
         assert!(output.contains("cancelled"), "{output}");
+    }
+
+    #[test]
+    fn ctrl_c_lets_the_game_finish_saving() {
+        let data_home = data_home_with_installable_version("cli-pty-ctrl-c-saves");
+        let java = write_script(
+            &data_home,
+            "java",
+            "trap 'sleep 0.3; echo saved; exit 0' INT TERM\necho started\nwhile :; do sleep 0.05; done",
+        );
+        create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
+        let (_, output) = run_pty(
+            &data_home,
+            r#"
+pos = wait_for("kiri> ")
+send(b"launch main\r")
+pos = wait_for("started", pos)
+send(b"\x03")
+pos = wait_for("stopping the game", pos)
+pos = wait_for("saved", pos)
+pos = wait_for("cancelled", pos)
+pos = wait_for("kiri> ", pos)
+send(b"exit\r")
+"#,
+        );
+
+        assert!(output.contains("saved"), "{output}");
     }
 }

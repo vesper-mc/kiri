@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
 use std::{
     error, fmt,
     fs::{self, File, OpenOptions, TryLockError},
@@ -288,20 +290,21 @@ fn leaves_root(root: &Path, directory: &Path, link: &Path) -> bool {
 }
 
 pub struct FileLock {
-    _file: File,
+    #[cfg_attr(not(unix), expect(dead_code))]
+    file: File,
 }
 
 impl FileLock {
     pub fn exclusive(path: impl AsRef<Path>) -> io::Result<Self> {
         let file = open_lock_file(path.as_ref())?;
         file.lock()?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 
     pub fn shared(path: impl AsRef<Path>) -> io::Result<Self> {
         let file = open_lock_file(path.as_ref())?;
         file.lock_shared()?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 
     pub fn try_exclusive(path: impl AsRef<Path>) -> io::Result<Option<Self>> {
@@ -312,12 +315,18 @@ impl FileLock {
         Self::acquired(open_lock_file(path.as_ref())?, File::try_lock_shared)
     }
 
+    /// Processes started while the descriptor is open keep the lock until they exit.
+    #[cfg(unix)]
+    pub fn inheritable(&self) -> io::Result<OwnedFd> {
+        Ok(rustix::io::dup(&self.file)?)
+    }
+
     fn acquired(
         file: File,
         try_lock: fn(&File) -> Result<(), TryLockError>,
     ) -> io::Result<Option<Self>> {
         match try_lock(&file) {
-            Ok(()) => Ok(Some(Self { _file: file })),
+            Ok(()) => Ok(Some(Self { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(source)) => Err(source),
         }

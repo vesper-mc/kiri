@@ -58,7 +58,7 @@ impl RawGuard {
         PANIC_HOOK_INSTALLED.call_once(|| {
             let previous = panic::take_hook();
             panic::set_hook(Box::new(move |info| {
-                restore_terminal();
+                restore();
                 previous(info);
             }));
         });
@@ -71,11 +71,11 @@ impl RawGuard {
 
 impl Drop for RawGuard {
     fn drop(&mut self) {
-        restore_terminal();
+        restore();
     }
 }
 
-fn restore_terminal() {
+pub fn restore() {
     if RAW_MODE_ACTIVE.swap(false, Ordering::AcqRel) {
         let _ = execute!(io::stdout(), DisableBracketedPaste);
         let _ = terminal::disable_raw_mode();

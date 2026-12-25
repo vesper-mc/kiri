@@ -473,6 +473,18 @@ fn launch_exits_with_the_exit_code_of_the_game() {
     assert_eq!(output.status.code(), Some(3));
 }
 
+#[cfg(unix)]
+#[test]
+fn launch_reports_the_signal_that_killed_the_game() {
+    let data_home = data_home_with_installable_version("cli-launch-killed-game");
+    let java = write_script(&data_home, "java", "kill -KILL $$");
+    create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
+
+    let output = kiri_in(&data_home, &["launch", "main"]);
+
+    assert_eq!(output.status.code(), Some(137));
+}
+
 #[test]
 fn launch_reports_a_java_that_cannot_be_started() {
     let data_home = data_home_with_installable_version("cli-launch-no-java");
