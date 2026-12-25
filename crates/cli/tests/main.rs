@@ -867,3 +867,78 @@ fn instances_can_be_copied_from_prism() {
     );
     assert!(stderr(&missing).contains("instance not found in the other launcher"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_running_game_keeps_its_files_from_being_changed() {
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let data_home = data_home_with_installable_version("cli-running-game");
+    let started = data_home.join("started");
+    let finish = data_home.join("finish");
+    let java = write_script(
+        &data_home,
+        "java",
+        &format!(
+            "touch '{}'\ntries=0\nwhile [ ! -e '{}' ] && [ $tries -lt 600 ]; do sleep 0.05; tries=$((tries + 1)); done",
+            started.display(),
+            finish.display(),
+        ),
+    );
+    create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
+    let jar = data_home.join("a.jar");
+    let pack = data_home.join("a.zip");
+    fs::write(&jar, "jar").unwrap();
+    fs::write(&pack, "zip").unwrap();
+    let mut game = Command::new(env!("CARGO_BIN_EXE_kiri"))
+        .args(["launch", "main"])
+        .env("KIRI_DATA_DIR", data_home.join("kiri"))
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !started.is_file() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let refused = [
+        &["instance", "remove", "main", "--yes"][..],
+        &["options", "set", "main", "fov", "1"],
+        &["server", "add", "main", "Home", "localhost"],
+        &["mod", "add", "main", jar.to_str().unwrap()],
+        &["instance", "migrate", "main", "1.0"],
+    ]
+    .map(|args| kiri_in(&data_home, args));
+    let allowed = [
+        &["resourcepack", "add", "main", pack.to_str().unwrap()][..],
+        &["instance", "edit", "main", "memory", "2048"],
+        &["options", "list", "main"],
+    ]
+    .map(|args| kiri_in(&data_home, args));
+    fs::write(&finish, "").unwrap();
+    let game = game.wait().unwrap();
+    let after = kiri_in(&data_home, &["options", "set", "main", "fov", "1"]);
+
+    assert!(started.is_file());
+    for output in &refused {
+        assert!(!output.status.success());
+        assert!(
+            stderr(output).contains("instance main is running; close the game first"),
+            "{}",
+            stderr(output)
+        );
+    }
+
+    for output in &allowed {
+        assert!(output.status.success(), "{}", stderr(output));
+    }
+
+    assert!(game.success());
+    assert!(after.status.success(), "{}", stderr(&after));
+}

@@ -7,15 +7,15 @@ use anyhow::Result;
 use kiri_command::{Argument, Command, Many, Reader, Suggestion, U32, Word, quote_argv};
 use kiri_core::{
     Error as CoreError, backup,
+    game_lock::require_stopped,
     instance::{Instance, QuickPlay, Resolution},
-    paths::Paths,
     registry::instance::{self, InstanceRegistry},
     world,
 };
 use kiri_loader::{fabric, forge, neoforge, quilt};
 use kiri_meta::loader::LoaderKind;
 use kiri_mods::{
-    content::{ContentFiles, ContentKind},
+    content::ContentKind,
     manager::ModManager,
     migrate::{IncompatibleAction, MigrationPlan},
 };
@@ -30,7 +30,7 @@ use crate::{
             LoaderChoice, RegistryAction,
         },
         candidates::Candidates,
-        content::content_files,
+        content::{content_files, content_places},
         game_versions,
         install::{install, install_loader, require_version, spawn_summary, verify_version},
         instance_names,
@@ -483,37 +483,29 @@ async fn migrate(
             })
     });
     let target_loader_kind = loader_kind_of(&loader_choice);
-    let incompatible_action = if args.remove_incompatible {
-        IncompatibleAction::Remove
-    } else {
-        IncompatibleAction::Disable
-    };
-
-    let (plan_events, _plan_receiver) = unbounded_channel();
-    let plan = ModManager::new(
-        context.client()?,
-        mod_files(context.paths(), &existing)?,
-        &plan_events,
+    let plans = plan_content_migrations(
+        context,
+        &existing,
+        &args.version,
+        target_loader_kind,
+        args.remove_incompatible,
     )
-    .plan_migration(&args.version, target_loader_kind)
     .await?;
 
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
-    print_migration_report(
-        &existing,
-        &args,
-        target_loader_kind,
-        &plan,
-        incompatible_action,
-        &style,
-    );
+    print_migration_report(&existing, &args, target_loader_kind, &plans, &style);
 
     if args.dry_run {
         println!("{}", style.muted("dry run: no changes made"));
         return Ok(());
     }
 
+    let _stopped = args
+        .to
+        .is_none()
+        .then(|| require_stopped(context.paths(), &existing))
+        .transpose()?;
     if args.backup {
         let paths = context.paths().clone();
         let source = existing.clone();
@@ -582,8 +574,8 @@ async fn migrate(
     } else {
         (registry, existing.clone())
     };
-    if !plan.is_empty() {
-        apply_mod_migration(context, &target, &plan, incompatible_action, &theme).await?;
+    for migration in &plans {
+        apply_content_migration(context, &target, migration, &theme).await?;
     }
 
     registry.update(&target.name, |instance| {
@@ -603,42 +595,82 @@ async fn migrate(
     Ok(())
 }
 
-fn mod_files(paths: &Paths, instance: &Instance) -> kiri_core::Result<ContentFiles> {
-    let place = ContentPlace {
-        kind: ContentKind::Mod,
-        world: None,
-    };
-    content_files(paths, &instance.id, &place)
+struct ContentMigration {
+    place: ContentPlace,
+    plan: MigrationPlan,
+    incompatible_action: IncompatibleAction,
 }
 
-async fn apply_mod_migration(
+impl ContentMigration {
+    fn label(&self) -> String {
+        match &self.place.world {
+            Some(world) => format!("{}s of {world}:", self.place.kind.name()),
+            None => format!("{}s:", self.place.kind.name()),
+        }
+    }
+}
+
+async fn plan_content_migrations(
     context: &Context,
     instance: &Instance,
-    plan: &MigrationPlan,
-    incompatible_action: IncompatibleAction,
+    version: &str,
+    loader: Option<LoaderKind>,
+    remove_incompatible: bool,
+) -> Result<Vec<ContentMigration>> {
+    let (events, _receiver) = unbounded_channel();
+    let mut migrations = Vec::new();
+    for place in content_places(context.paths(), &instance.id)? {
+        let files = content_files(context.paths(), &instance.id, &place)?;
+        let plan = ModManager::new(context.client()?, files, &events)
+            .plan_migration(version, loader)
+            .await?;
+        if plan.is_empty() {
+            continue;
+        }
+
+        let incompatible_action = match place.kind {
+            ContentKind::Mod if remove_incompatible => IncompatibleAction::Remove,
+            ContentKind::Mod => IncompatibleAction::Disable,
+            _ => IncompatibleAction::Keep,
+        };
+        migrations.push(ContentMigration {
+            place,
+            plan,
+            incompatible_action,
+        });
+    }
+
+    Ok(migrations)
+}
+
+async fn apply_content_migration(
+    context: &Context,
+    instance: &Instance,
+    migration: &ContentMigration,
     theme: &Theme,
 ) -> Result<()> {
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
     let result = ModManager::new(
         context.client()?,
-        mod_files(context.paths(), instance)?,
+        content_files(context.paths(), &instance.id, &migration.place)?,
         &events,
     )
-    .apply_migration(plan, incompatible_action)
+    .apply_migration(&migration.plan, migration.incompatible_action)
     .await;
     drop(events);
     let outcome = result?;
     let _ = summary.await?;
     let style = Style::stdout(theme);
     println!(
-        "{} {} upgraded, {} unchanged, {} new deps, {} disabled, {} removed, {} orphans removed, {} unmanaged",
-        style.info("mods:"),
+        "{} {} upgraded, {} unchanged, {} new deps, {} disabled, {} removed, {} kept, {} orphans removed, {} unmanaged",
+        style.info(&migration.label()),
         outcome.upgraded,
         outcome.unchanged,
         outcome.new_dependencies,
         outcome.disabled,
         outcome.removed,
+        outcome.kept,
         outcome.orphaned_removed,
         outcome.unmanaged,
     );
@@ -649,8 +681,7 @@ fn print_migration_report(
     existing: &Instance,
     args: &MigrateArgs,
     target_loader: Option<LoaderKind>,
-    plan: &MigrationPlan,
-    incompatible_action: IncompatibleAction,
+    migrations: &[ContentMigration],
     style: &Style,
 ) {
     let from_loader = loader_name(existing.loader.as_ref());
@@ -669,11 +700,21 @@ fn print_migration_report(
         args.version,
         to_loader,
     );
-    if plan.is_empty() {
-        println!("{}", style.muted("no mods to migrate"));
-        return;
+    if migrations.is_empty() {
+        println!("{}", style.muted("no mods or packs to migrate"));
     }
 
+    for migration in migrations {
+        println!("{}", style.prompt(&migration.label()));
+        print_migration_plan(&migration.plan, migration.incompatible_action, style);
+    }
+}
+
+fn print_migration_plan(
+    plan: &MigrationPlan,
+    incompatible_action: IncompatibleAction,
+    style: &Style,
+) {
     if !plan.upgrades.is_empty() {
         println!("{}", style.info("upgrade:"));
         for upgrade in &plan.upgrades {
@@ -717,6 +758,7 @@ fn print_migration_report(
         let action_label = match incompatible_action {
             IncompatibleAction::Disable => "will disable",
             IncompatibleAction::Remove => "will remove",
+            IncompatibleAction::Keep => "will keep as is",
         };
         println!("{} ({action_label}):", style.warning("incompatible"));
         for item in &plan.incompatible {

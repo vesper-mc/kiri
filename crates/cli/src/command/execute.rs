@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use kiri_core::{
+    game_lock::hold_while_running,
     install::versions,
     launch::LaunchOptions,
     launcher::Launcher,
@@ -213,6 +214,9 @@ async fn launch(
     }
 
     let session = login::session(context, dry_run, offline).await?;
+    let _running = (!dry_run)
+        .then(|| hold_while_running(context.paths(), instance))
+        .transpose()?;
     let theme = context.theme().current();
 
     let (events, receiver) = unbounded_channel();

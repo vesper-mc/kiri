@@ -1,10 +1,10 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use kiri_meta::{
     loader::LoaderKind,
     modrinth::{Project, ProjectVersion, SearchResponse, loader_filters},
 };
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
 };
 
 const DEFAULT_BASE_URL: &str = "https://api.modrinth.com/v2";
+const PROJECTS_PER_REQUEST: usize = 100;
 
 pub struct ModrinthClient<'a> {
     http: &'a Client,
@@ -74,22 +75,12 @@ impl<'a> ModrinthClient<'a> {
         let facets_json = serde_json::to_string(&facets)?;
         let limit_text = limit.to_string();
         let url = format!("{}/search", self.base_url.trim_end_matches('/'));
-        let response = self
-            .http
-            .get(&url)
-            .query(&[
-                ("query", query),
-                ("facets", &facets_json),
-                ("limit", &limit_text),
-            ])
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|source| Error::http(&url, source))?;
-        response
-            .json()
-            .await
-            .map_err(|source| Error::http(&url, source))
+        let request = self.http.get(&url).query(&[
+            ("query", query),
+            ("facets", &facets_json),
+            ("limit", &limit_text),
+        ]);
+        send_for_json(request, &url).await
     }
 
     pub async fn project(&self, id_or_slug: &str) -> Result<Project> {
@@ -98,6 +89,20 @@ impl<'a> ModrinthClient<'a> {
             self.base_url.trim_end_matches('/')
         );
         self.get_json(&url, "mod", id_or_slug).await
+    }
+
+    pub async fn projects(&self, ids: &[&str]) -> Result<Vec<Project>> {
+        let url = format!("{}/projects", self.base_url.trim_end_matches('/'));
+        let mut projects = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(PROJECTS_PER_REQUEST) {
+            let request = self
+                .http
+                .get(&url)
+                .query(&[("ids", serde_json::to_string(chunk)?)]);
+            projects.extend(send_for_json::<Vec<Project>>(request, &url).await?);
+        }
+
+        Ok(projects)
     }
 
     pub async fn project_versions(
@@ -165,6 +170,16 @@ impl<'a> ModrinthClient<'a> {
         }
     }
 
+    /// The keys are the hashes; files Modrinth does not know are left out.
+    pub async fn versions_by_hash(
+        &self,
+        sha1_hashes: &[&str],
+    ) -> Result<HashMap<String, ProjectVersion>> {
+        let url = format!("{}/version_files", self.base_url.trim_end_matches('/'));
+        let body = serde_json::json!({ "hashes": sha1_hashes, "algorithm": "sha1" });
+        send_for_json(self.http.post(&url).json(&body), &url).await
+    }
+
     async fn get_json<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -191,4 +206,15 @@ impl<'a> ModrinthClient<'a> {
             .await
             .map_err(|source| Error::http(url, source))
     }
+}
+
+async fn send_for_json<T: DeserializeOwned>(request: RequestBuilder, url: &str) -> Result<T> {
+    request
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|source| Error::http(url, source))?
+        .json()
+        .await
+        .map_err(|source| Error::http(url, source))
 }

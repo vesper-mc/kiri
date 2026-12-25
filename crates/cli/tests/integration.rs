@@ -295,6 +295,10 @@ mod lifecycle {
         let world_dir = source_dir.join(".minecraft/saves/myworld");
         fs::create_dir_all(&world_dir).unwrap();
         fs::write(world_dir.join("level.dat"), b"world-bytes").unwrap();
+        fs::create_dir_all(world_dir.join("datapacks")).unwrap();
+        fs::write(world_dir.join("datapacks/loot.zip"), b"loot").unwrap();
+        fs::create_dir_all(source_dir.join(".minecraft/resourcepacks")).unwrap();
+        fs::write(source_dir.join(".minecraft/resourcepacks/own.zip"), b"pack").unwrap();
         fs::write(
             source_dir.join(".minecraft/options.txt"),
             b"renderDistance:12\n",
@@ -309,6 +313,14 @@ mod lifecycle {
         assert!(dry.status.success(), "{}", stderr(&dry));
         let dry_out = stdout(&dry);
         assert!(dry_out.contains("dry run: no changes made"), "{dry_out}");
+        assert!(
+            dry_out.contains("resource packs:\nunmanaged (left untouched):\n  own.zip\n"),
+            "{dry_out}"
+        );
+        assert!(
+            dry_out.contains("datapacks of myworld:\nunmanaged (left untouched):\n  loot.zip\n"),
+            "{dry_out}"
+        );
         assert!(
             fs::read_to_string(source_dir.join("instance.json"))
                 .unwrap()

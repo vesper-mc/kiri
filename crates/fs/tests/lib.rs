@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kiri_fs::{self, FileManager, UnsafePath, safe_join, safe_segment};
+use kiri_fs::{self, FileLock, FileManager, UnsafePath, safe_join, safe_segment};
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -402,7 +402,10 @@ fn copy_dir_with_uses_the_given_copy_for_files_at_every_depth() {
     fs::write(source.join("a.txt"), "a").unwrap();
     fs::write(source.join("nested/b.txt"), "b").unwrap();
 
-    kiri_fs::copy_dir_with(&source, &target, &|_, to| fs::write(to, "replaced")).unwrap();
+    kiri_fs::copy_dir_with(&source, &target, &|_| false, &|_, to| {
+        fs::write(to, "replaced")
+    })
+    .unwrap();
 
     assert_eq!(
         fs::read_to_string(target.join("a.txt")).unwrap(),
@@ -412,6 +415,65 @@ fn copy_dir_with_uses_the_given_copy_for_files_at_every_depth() {
         fs::read_to_string(target.join("nested/b.txt")).unwrap(),
         "replaced"
     );
+}
+
+#[test]
+fn copy_dir_with_skips_by_the_path_below_the_source() {
+    let dir = fresh_dir("copy-dir-skip");
+    let source = dir.join("source");
+    let target = dir.join("target");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    fs::write(source.join("a.txt"), "a").unwrap();
+    fs::write(source.join("nested/a.txt"), "a").unwrap();
+
+    kiri_fs::copy_dir_with(&source, &target, &|path| path == "a.txt", &|from, to| {
+        fs::copy(from, to).map(|_| ())
+    })
+    .unwrap();
+
+    assert!(!target.join("a.txt").exists());
+    assert!(target.join("nested/a.txt").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn copied_relative_symlinks_still_reach_their_target() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fresh_dir("copy-dir-relative-symlinks");
+    let source = dir.join("source");
+    let target = dir.join("elsewhere/deeper/target");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    fs::write(dir.join("outside.txt"), "outside").unwrap();
+    fs::write(source.join("inside.txt"), "inside").unwrap();
+    symlink("../inside.txt", source.join("nested/inside-link")).unwrap();
+    symlink("../../outside.txt", source.join("nested/outside-link")).unwrap();
+
+    kiri_fs::copy_dir(&source, &target).unwrap();
+
+    assert_eq!(
+        fs::read_link(target.join("nested/inside-link")).unwrap(),
+        Path::new("../inside.txt")
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("nested/outside-link")).unwrap(),
+        "outside"
+    );
+}
+
+#[test]
+fn try_locks_report_a_held_lock_instead_of_waiting() {
+    let path = fresh_dir("file-lock-try").join("state.lock");
+
+    let shared = FileLock::try_shared(&path).unwrap();
+    assert!(shared.is_some());
+    assert!(FileLock::try_shared(&path).unwrap().is_some());
+    assert!(FileLock::try_exclusive(&path).unwrap().is_none());
+
+    drop(shared);
+    let exclusive = FileLock::try_exclusive(&path).unwrap();
+    assert!(exclusive.is_some());
+    assert!(FileLock::try_shared(&path).unwrap().is_none());
 }
 
 #[test]
@@ -425,6 +487,13 @@ fn file_names_stay_readable_and_never_leave_the_directory() {
         (".hidden. ", "hidden"),
         ("...", "_"),
         ("", "_"),
+        ("con", "con_"),
+        ("NUL.tar.gz", "NUL_.tar.gz"),
+        ("com1", "com1_"),
+        ("LPT²", "LPT²_"),
+        ("com10", "com10"),
+        ("COM", "COM"),
+        ("console", "console"),
     ]
     .iter()
     .for_each(|(text, expected)| assert_eq!(kiri_fs::to_file_name(text), *expected));

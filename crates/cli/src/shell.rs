@@ -173,6 +173,10 @@ async fn run_line(
 
 async fn run_action(context: &Context, action: Action) {
     tokio::select! {
+        biased;
+        _ = tokio::signal::ctrl_c() => {
+            print_styled_stderr(context.theme().current().warning, "cancelled");
+        }
         result = execute(context, action) => match result {
             Ok(0) => {}
             Ok(code) => {
@@ -192,8 +196,5 @@ async fn run_action(context: &Context, action: Action) {
                 );
             }
         },
-        _ = tokio::signal::ctrl_c() => {
-            print_styled_stderr(context.theme().current().warning, "cancelled");
-        }
     }
 }

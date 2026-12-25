@@ -2,15 +2,15 @@ use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::Result;
 use kiri_command::Command;
-use kiri_core::{instance::InstanceId, paths::Paths, registry::instance::InstanceRegistry, world};
-use kiri_mods::{content::ContentKind, manifest::ModManifest, store::Store};
+use kiri_core::{instance::InstanceId, paths::Paths, registry::instance::InstanceRegistry};
+use kiri_mods::{manifest::ModManifest, store::Store};
 use kiri_registry::PersistedRegistry;
 
 use crate::{
     command::{
         Node,
-        action::{Action, ContentPlace},
-        content::content_files,
+        action::Action,
+        content::{content_files, content_places},
     },
     context::Context,
     theme::Style,
@@ -50,22 +50,9 @@ pub fn execute(context: &Context) -> Result<()> {
 }
 
 fn manifests(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<PathBuf>> {
-    let shared = [
-        ContentKind::Mod,
-        ContentKind::ResourcePack,
-        ContentKind::ShaderPack,
-    ]
-    .map(|kind| ContentPlace { kind, world: None });
-    let datapacks = world::list(paths, id)?
-        .into_iter()
-        .map(|world| ContentPlace {
-            kind: ContentKind::DataPack,
-            world: Some(world.directory),
-        });
-    shared
-        .into_iter()
-        .chain(datapacks)
-        .map(|place| content_files(paths, id, &place).map(|files| files.manifest))
+    content_places(paths, id)?
+        .iter()
+        .map(|place| content_files(paths, id, place).map(|files| files.manifest))
         .collect()
 }
 

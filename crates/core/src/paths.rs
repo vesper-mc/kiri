@@ -135,6 +135,10 @@ impl Paths {
         self.root.get(["instances", id.as_str()])
     }
 
+    pub fn instance_running_lock(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["instances", &format!(".running.{id}")])
+    }
+
     pub fn instance_json(&self, id: &InstanceId) -> PathBuf {
         self.root.get(["instances", id.as_str(), "instance.json"])
     }

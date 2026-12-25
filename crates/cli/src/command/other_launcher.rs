@@ -12,6 +12,7 @@ use crate::{
     command::{
         Ctx, Node, Words,
         action::{Action, InstanceAction},
+        content::adopt_unmanaged,
         install::verify_version,
         listed::loader_name,
         print_listing, string,
@@ -78,7 +79,7 @@ pub async fn import(
             loader_name(imported.loader.as_ref())
         )),
     );
-    Ok(())
+    adopt_unmanaged(context, &imported.id).await
 }
 
 async fn resolve_version(context: &Context, version: String) -> Result<String> {

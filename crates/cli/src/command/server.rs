@@ -1,6 +1,7 @@
 use anyhow::Result;
 use kiri_command::{Command, Suggestion, Word};
 use kiri_core::{
+    game_lock::require_stopped,
     registry::instance::InstanceRegistry,
     server::{self, Server},
 };
@@ -21,15 +22,14 @@ pub fn execute(context: &Context, action: ServerAction) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
-    let file = |instance: &str| {
-        find(&instances, instance).map(|stored| context.paths().instance_servers(&stored.id))
-    };
+    let paths = context.paths();
     match action {
         ServerAction::List { instance } => {
-            let rows: Vec<Vec<String>> = server::list(&file(&instance)?)?
-                .into_iter()
-                .map(|server| vec![server.name, server.address])
-                .collect();
+            let rows: Vec<Vec<String>> =
+                server::list(&paths.instance_servers(&find(&instances, &instance)?.id))?
+                    .into_iter()
+                    .map(|server| vec![server.name, server.address])
+                    .collect();
             print_listing(&rows, "no servers", &theme)?;
         }
         ServerAction::Add {
@@ -37,8 +37,10 @@ pub fn execute(context: &Context, action: ServerAction) -> Result<()> {
             name,
             address,
         } => {
+            let stored = find(&instances, &instance)?;
+            let _stopped = require_stopped(paths, stored)?;
             let added = Server { name, address };
-            server::add(&file(&instance)?, &added)?;
+            server::add(&paths.instance_servers(&stored.id), &added)?;
             println!(
                 "{} {} {}",
                 style.info("added server"),
@@ -47,7 +49,9 @@ pub fn execute(context: &Context, action: ServerAction) -> Result<()> {
             );
         }
         ServerAction::Remove { instance, name } => {
-            server::remove(&file(&instance)?, &name)?;
+            let stored = find(&instances, &instance)?;
+            let _stopped = require_stopped(paths, stored)?;
+            server::remove(&paths.instance_servers(&stored.id), &name)?;
             println!(
                 "{} {}",
                 style.warning("removed server"),

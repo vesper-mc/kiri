@@ -13,6 +13,7 @@ use crate::{
         validate_archive_entries, write_archive,
     },
     error::{Error, Result},
+    game_lock::require_stopped,
     instance::{Instance, InstanceId},
     paths::Paths,
     time::{unix_seconds, utc_timestamp},
@@ -187,6 +188,7 @@ pub fn restore_world(
     let mut archive = open_archive(&archive_path, "world backup", backup)?;
 
     let lock_path = instance_dir.join(".lock");
+    let _stopped = require_stopped(paths, instance)?;
     let _lock = FileLock::exclusive(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
     let saves_dir = paths.instance_saves_dir(&instance.id);
@@ -432,6 +434,7 @@ pub fn restore_config(paths: &Paths, backup: &str, instance: &Instance) -> Resul
     let mut archive = open_archive(&archive_path, "config backup", backup)?;
 
     let lock_path = instance_dir.join(".lock");
+    let _stopped = require_stopped(paths, instance)?;
     let _lock = FileLock::exclusive(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
     let game_dir = paths.instance_game_dir(&instance.id);

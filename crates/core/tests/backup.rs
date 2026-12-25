@@ -9,6 +9,7 @@ use kiri_core::{
         list_world_backups, remove_config_backup, remove_world_backup, restore_config,
         restore_world, validate_backup_name,
     },
+    game_lock::hold_while_running,
     instance::Instance,
     paths::Paths,
     registry::instance::InstanceRegistry,
@@ -324,4 +325,21 @@ fn config_restore_rejects_path_traversal_archive() {
             .join("escape.txt")
             .exists()
     );
+}
+
+#[test]
+fn config_is_not_restored_into_a_running_instance() {
+    let paths = Paths::new(common::fresh_dir("backup_config_running"));
+    seed_instance(&paths, "main");
+    let instance = common::stored(&paths, "main");
+    let options = paths.instance_options(&instance.id);
+    fs::write(&options, "fov:1").unwrap();
+    backup_config(&paths, &instance, Some("saved")).unwrap();
+    fs::write(&options, "fov:2").unwrap();
+    let _running = hold_while_running(&paths, &instance).unwrap();
+
+    let restored = restore_config(&paths, "saved", &instance);
+
+    assert!(matches!(restored, Err(Error::InstanceRunning { .. })));
+    assert_eq!(fs::read_to_string(options).unwrap(), "fov:2");
 }

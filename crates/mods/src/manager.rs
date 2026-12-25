@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -359,15 +359,7 @@ impl<'a> ModManager<'a> {
                     });
                 }
 
-                skipped.push((
-                    current.slug,
-                    match loader {
-                        Some(loader) => {
-                            format!("no version for Minecraft {game_version} ({loader})")
-                        }
-                        None => format!("no version for Minecraft {game_version}"),
-                    },
-                ));
+                skipped.push((current.slug, no_version_reason(game_version, loader)));
                 continue;
             };
 
@@ -538,7 +530,7 @@ impl<'a> ModManager<'a> {
         Ok(())
     }
 
-    fn required_dependencies<'v>(
+    pub(crate) fn required_dependencies<'v>(
         &self,
         version: &'v ProjectVersion,
     ) -> impl Iterator<Item = &'v Dependency> + use<'v> {
@@ -622,16 +614,82 @@ impl<'a> ModManager<'a> {
         let Some(version) = self.api.version_by_hash(sha1).await? else {
             return Ok(None);
         };
-        let Some(file) = version
-            .files
-            .iter()
-            .find(|file| file.hashes.sha1.eq_ignore_ascii_case(sha1))
-        else {
+        let Some(source) = source_with_hash(&version, sha1) else {
             return Ok(None);
         };
 
         let project = self.api.project(&version.project_id).await?;
-        Ok(Some((project, ModrinthSource::new(&version, file))))
+        Ok(Some((project, source)))
+    }
+
+    /// Files Modrinth does not know stay unmanaged.
+    pub async fn adopt_unmanaged(&self) -> Result<Vec<InstalledMod>> {
+        let mut hashed = Vec::new();
+        for item in self.list()?.unmanaged {
+            if kiri_fs::safe_segment(&item.filename).is_err() {
+                continue;
+            }
+
+            let path = self.files.directory.join(if item.enabled {
+                item.filename.clone()
+            } else {
+                disabled_filename(&item.filename)
+            });
+            hashed.push((item.filename, hash_file(&path)?));
+        }
+
+        if hashed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let hashes: Vec<&str> = hashed.iter().map(|(_, hash)| hash.sha1.as_str()).collect();
+        let versions = self.api.versions_by_hash(&hashes).await?;
+        let project_ids: BTreeSet<&str> = versions
+            .values()
+            .map(|version| version.project_id.as_str())
+            .collect();
+        let projects = self
+            .api
+            .projects(&project_ids.into_iter().collect::<Vec<_>>())
+            .await?;
+
+        let mut manifest = ModManifest::load(&self.files.manifest)?;
+        let mut adopted = Vec::new();
+        for (filename, hash) in hashed {
+            let known = versions.get(&hash.sha1).and_then(|version| {
+                let source = source_with_hash(version, &hash.sha1)?;
+                let project = projects
+                    .iter()
+                    .find(|project| project.id == version.project_id)?;
+                Some((project, source))
+            });
+            let Some((project, source)) = known else {
+                continue;
+            };
+            let is_managed = manifest.get(&project.slug).is_some()
+                || manifest.get_by_project_id(&project.id).is_some();
+            if is_managed {
+                continue;
+            }
+
+            let entry = InstalledMod {
+                slug: project.slug.clone(),
+                title: project.title.clone(),
+                filename,
+                sha1: hash.sha1,
+                size: hash.size,
+                dependency: false,
+                modrinth: Some(source),
+            };
+            manifest.upsert(entry.clone());
+            adopted.push(entry);
+        }
+
+        if !adopted.is_empty() {
+            manifest.save(&self.files.manifest)?;
+        }
+
+        Ok(adopted)
     }
 
     pub(crate) async fn download_planned(&self, planned: &[PlannedInstall]) -> Result<()> {
@@ -773,6 +831,21 @@ pub(crate) fn require_file<'a>(slug: &str, version: &'a ProjectVersion) -> Resul
         slug: slug.to_owned(),
         version: version.version_number.clone(),
     })
+}
+
+pub(crate) fn no_version_reason(game_version: &str, loader: Option<LoaderKind>) -> String {
+    match loader {
+        Some(loader) => format!("no version for Minecraft {game_version} ({loader})"),
+        None => format!("no version for Minecraft {game_version}"),
+    }
+}
+
+fn source_with_hash(version: &ProjectVersion, sha1: &str) -> Option<ModrinthSource> {
+    version
+        .files
+        .iter()
+        .find(|file| file.hashes.sha1.eq_ignore_ascii_case(sha1))
+        .map(|file| ModrinthSource::new(version, file))
 }
 
 pub(crate) fn installed_entry(

@@ -5,12 +5,12 @@ use kiri_cli::{
         action::{Action, ContentAction, ContentPlace},
         build,
         candidates::Candidates,
-        content::toggle_message,
+        content::{content_places, toggle_message},
         parse,
     },
     theme::palettes,
 };
-use kiri_core::paths::Paths;
+use kiri_core::{instance::InstanceId, paths::Paths};
 use kiri_mods::{
     content::ContentKind,
     manifest::{InstalledMod, ModManifest, ModrinthSource},
@@ -24,6 +24,32 @@ fn on_mods(action: ContentAction) -> Action {
         world: None,
     };
     Action::Content(place, action)
+}
+
+#[test]
+fn an_instance_has_a_place_for_each_kind_and_one_for_datapacks_per_world() {
+    let paths = Paths::new(data_home_with_manifest("cli-content-places").join("kiri"));
+    let id = InstanceId::parse("main").unwrap();
+    ["a", "b"]
+        .iter()
+        .for_each(|world| fs::create_dir_all(paths.instance_saves_dir(&id).join(world)).unwrap());
+
+    let places: Vec<_> = content_places(&paths, &id)
+        .unwrap()
+        .into_iter()
+        .map(|place| (place.kind, place.world))
+        .collect();
+
+    assert_eq!(
+        places,
+        [
+            (ContentKind::Mod, None),
+            (ContentKind::ResourcePack, None),
+            (ContentKind::ShaderPack, None),
+            (ContentKind::DataPack, Some("a".to_owned())),
+            (ContentKind::DataPack, Some("b".to_owned())),
+        ]
+    );
 }
 
 #[test]

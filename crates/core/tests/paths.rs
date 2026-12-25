@@ -129,6 +129,10 @@ fn shell_history_is_a_file_in_the_data_directory() {
 fn instance_files_live_in_the_instance_directory() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(
+        paths.instance_running_lock(&id("main")),
+        PathBuf::from("/data/kiri/instances/.running.main")
+    );
+    assert_eq!(
         paths.instance_json(&id("main")),
         PathBuf::from("/data/kiri/instances/main/instance.json")
     );

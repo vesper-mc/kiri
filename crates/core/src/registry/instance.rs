@@ -1,17 +1,22 @@
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     mem::DropGuard,
     path::{Path, PathBuf},
 };
 
 use kiri_fs::FileLock;
 use kiri_registry::{PersistedRegistry, Registry};
-use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
+use zip::{ZipArchive, result::ZipError};
 
 use crate::{
+    archive::{
+        ArchiveEntries, collect_directory, extract_archive_entries, open_archive,
+        validate_archive_entries, write_archive,
+    },
     backup,
     error::{Error, Result},
+    game_lock::require_stopped,
     instance::{Instance, InstanceId},
     other_launcher::is_launcher_file,
     paths::Paths,
@@ -105,8 +110,9 @@ impl InstanceRegistry {
             ..read(&self.paths, &source.id)?
         };
         self.create(duplicate, |staging| {
-            let skip = |name: &str| matches!(name, ".lock" | "instance.json");
-            copy_contents(&source_dir, staging, skip, link_or_copy_file)
+            let skip = |path: &Path| path == ".lock" || path == "instance.json";
+            kiri_fs::copy_dir_with(&source_dir, staging, &skip, &link_or_copy_file)
+                .map_err(|source| Error::io(&source_dir, source))
         })
     }
 
@@ -114,67 +120,20 @@ impl InstanceRegistry {
         let source = self.stored(source)?;
         let source_dir = self.paths.instance_dir(&source.id);
         let _lock = lock_instance(&self.paths, source, FileLock::shared)?;
-        let stored = read(&self.paths, &source.id)?;
         let mut entries = ArchiveEntries::default();
-        collect_archive_entries(&source_dir, &source_dir, &mut entries)?;
-
-        if let Some(parent) = output.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
-        }
-
-        let tmp_path = kiri_fs::temp_path(output, "tmp");
-        let tmp = DropGuard::new(tmp_path, |path| {
-            let _ = fs::remove_file(path);
-        });
-        let file = File::create(&*tmp).map_err(|source| Error::io(&*tmp, source))?;
-        let mut writer = ZipWriter::new(file);
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        let zip_error = |source| Error::Zip {
-            path: output.to_path_buf(),
-            source,
-        };
-
-        let json_bytes = serde_json::to_vec_pretty(&stored)?;
-        writer
-            .start_file("instance.json", options)
-            .map_err(zip_error)?;
-        writer
-            .write_all(&json_bytes)
-            .map_err(|source| Error::io(&*tmp, source))?;
-
-        for directory in &entries.empty_dirs {
-            writer
-                .add_directory(format!("{directory}/"), options)
-                .map_err(zip_error)?;
-        }
-
-        for relative in &entries.files {
-            let source_path = source_dir.join(relative);
-            writer.start_file(relative, options).map_err(zip_error)?;
-            let mut input =
-                File::open(&source_path).map_err(|source| Error::io(&source_path, source))?;
-            io::copy(&mut input, &mut writer).map_err(|source| Error::io(&*tmp, source))?;
-        }
-
-        let file = writer.finish().map_err(zip_error)?;
-        file.sync_all().map_err(|source| Error::io(&*tmp, source))?;
-        drop(file);
-        fs::rename(&*tmp, output).map_err(|source| Error::io(output, source))?;
-        DropGuard::dismiss(tmp);
-        let _ = kiri_fs::sync_parent_dir(output);
-        Ok(1 + entries.files.len())
+        collect_directory(&source_dir, &source_dir, &mut entries)?;
+        entries.files.retain(|file| file != ".lock");
+        write_archive(&source_dir, &entries, output)?;
+        Ok(entries.files.len())
     }
 
     pub fn import(&mut self, archive_path: &Path, name: &str) -> Result<Instance> {
         self.require_free_name(name)?;
-        let archive_file =
-            File::open(archive_path).map_err(|source| Error::io(archive_path, source))?;
-        let mut archive = ZipArchive::new(archive_file).map_err(|source| Error::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
+        let mut archive = open_archive(
+            archive_path,
+            "instance archive",
+            &archive_path.to_string_lossy(),
+        )?;
         let instance = read_archive_instance(&mut archive, archive_path, name)?;
         validate_archive_entries(
             &mut archive,
@@ -182,7 +141,9 @@ impl InstanceRegistry {
             &self.paths.instance_dir(&instance.id),
         )?;
         self.create(instance, |staging| {
-            extract_archive_entries(&mut archive, archive_path, staging)
+            extract_archive_entries(&mut archive, archive_path, "", staging)?;
+            let _ = fs::remove_file(staging.join(".lock"));
+            Ok(())
         })
     }
 
@@ -194,10 +155,11 @@ impl InstanceRegistry {
             }
 
             let target = staging.join(".minecraft");
-            fs::create_dir(&target).map_err(|source| Error::io(&target, source))?;
-            copy_contents(game_dir, &target, is_launcher_file, |from, to| {
+            let skip = |path: &Path| path.to_str().is_some_and(is_launcher_file);
+            kiri_fs::copy_dir_with(game_dir, &target, &skip, &|from, to| {
                 fs::copy(from, to).map(|_| ())
             })
+            .map_err(|source| Error::io(game_dir, source))
         })
     }
 
@@ -271,6 +233,7 @@ impl InstanceRegistry {
 
     fn delete(&mut self, instance: &Instance) -> Result<()> {
         delete_directory(&self.paths, instance)?;
+        let _ = fs::remove_file(self.paths.instance_running_lock(&instance.id));
         self.entries.unregister(&instance.name);
         backup::mark_removed(&self.paths, instance)
     }
@@ -302,12 +265,17 @@ impl PersistedRegistry for InstanceRegistry {
 
     fn remove(&mut self, name: &str) -> Result<Instance> {
         let instance = self.stored(name)?.clone();
+        let _stopped = require_stopped(&self.paths, &instance)?;
         self.delete(&instance)?;
         Ok(instance)
     }
 
     fn clear(&mut self) -> Result<usize> {
         let instances: Vec<Instance> = self.entries.iter().cloned().collect();
+        let _stopped = instances
+            .iter()
+            .map(|instance| require_stopped(&self.paths, instance))
+            .collect::<Result<Vec<_>>>()?;
         for instance in &instances {
             self.delete(instance)?;
         }
@@ -358,37 +326,6 @@ fn write_json(file: &Path, instance: &Instance) -> Result<()> {
         .map_err(|source| Error::io(file, source))
 }
 
-fn copy_contents(
-    source_dir: &Path,
-    target_dir: &Path,
-    skip: fn(&str) -> bool,
-    copy_file: fn(&Path, &Path) -> io::Result<()>,
-) -> Result<()> {
-    for entry in fs::read_dir(source_dir).map_err(|source| Error::io(source_dir, source))? {
-        let entry = entry.map_err(|source| Error::io(source_dir, source))?;
-        let file_name = entry.file_name();
-        if file_name.to_str().is_some_and(skip) {
-            continue;
-        }
-
-        let file_type = entry
-            .file_type()
-            .map_err(|source| Error::io(entry.path(), source))?;
-        let from = entry.path();
-        let to = target_dir.join(file_name);
-        if file_type.is_dir() {
-            kiri_fs::copy_dir_with(&from, &to, &copy_file)
-                .map_err(|source| Error::io(&to, source))?;
-        } else if file_type.is_symlink() {
-            copy_symlink(&from, &to).map_err(|source| Error::io(&to, source))?;
-        } else {
-            fs::copy(&from, &to).map_err(|source| Error::io(&to, source))?;
-        }
-    }
-
-    Ok(())
-}
-
 fn link_or_copy_file(from: &Path, to: &Path) -> io::Result<()> {
     let is_linked = matches!(
         (from.parent().and_then(Path::file_name), from.extension()),
@@ -401,76 +338,6 @@ fn link_or_copy_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 
     fs::copy(from, to).map(|_| ())
-}
-
-fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(fs::read_link(from)?, to)
-    }
-
-    #[cfg(not(unix))]
-    {
-        if from.is_file() {
-            fs::copy(from, to).map(|_| ())
-        } else {
-            Ok(())
-        }
-    }
-}
-
-#[derive(Default)]
-struct ArchiveEntries {
-    files: Vec<String>,
-    empty_dirs: Vec<String>,
-}
-
-fn collect_archive_entries(root: &Path, dir: &Path, out: &mut ArchiveEntries) -> Result<()> {
-    let mut entries = fs::read_dir(dir)
-        .map_err(|source| Error::io(dir, source))?
-        .collect::<io::Result<Vec<_>>>()
-        .map_err(|source| Error::io(dir, source))?;
-    entries.sort_by_key(fs::DirEntry::file_name);
-
-    let at_root = dir == root;
-    let mut has_children = false;
-    for entry in entries {
-        let file_name = entry.file_name();
-        if at_root && (file_name == ".lock" || file_name == "instance.json") {
-            continue;
-        }
-
-        let file_type = entry
-            .file_type()
-            .map_err(|source| Error::io(entry.path(), source))?;
-        if file_type.is_symlink() {
-            continue;
-        }
-
-        let path = entry.path();
-        if file_type.is_dir() {
-            has_children = true;
-            collect_archive_entries(root, &path, out)?;
-        } else if file_type.is_file() {
-            has_children = true;
-            out.files.push(normalized_relative(root, &path));
-        }
-    }
-
-    if !at_root && !has_children {
-        out.empty_dirs.push(normalized_relative(root, dir));
-    }
-
-    Ok(())
-}
-
-fn normalized_relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn read_archive_instance(
@@ -512,86 +379,6 @@ fn read_archive_instance(
         name: name.to_owned(),
         ..stored
     })
-}
-
-fn validate_archive_entries(
-    archive: &mut ZipArchive<File>,
-    archive_path: &Path,
-    target_dir: &Path,
-) -> Result<()> {
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|source| Error::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-        if entry.is_symlink() {
-            continue;
-        }
-
-        let name = entry.name().map_err(|source| Error::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-        let relative = if entry.is_dir() {
-            name.trim_end_matches('/')
-        } else {
-            &*name
-        };
-        if relative.is_empty() {
-            continue;
-        }
-
-        kiri_fs::safe_join(target_dir, relative)?;
-    }
-
-    Ok(())
-}
-
-fn extract_archive_entries(
-    archive: &mut ZipArchive<File>,
-    archive_path: &Path,
-    staging_dir: &Path,
-) -> Result<()> {
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|source| Error::Zip {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-        if entry.is_symlink() {
-            continue;
-        }
-
-        let name = entry
-            .name()
-            .map_err(|source| Error::Zip {
-                path: archive_path.to_path_buf(),
-                source,
-            })?
-            .into_owned();
-        if entry.is_dir() {
-            let trimmed = name.trim_end_matches('/');
-            if !trimmed.is_empty() {
-                let target = kiri_fs::safe_join(staging_dir, trimmed)?;
-                fs::create_dir_all(&target).map_err(|source| Error::io(target, source))?;
-            }
-
-            continue;
-        }
-
-        if name == ".lock" || name == "instance.json" {
-            continue;
-        }
-
-        let target = kiri_fs::safe_join(staging_dir, &name)?;
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
-        }
-
-        let mut out = File::create(&target).map_err(|source| Error::io(&target, source))?;
-        io::copy(&mut entry, &mut out).map_err(|source| Error::io(&target, source))?;
-    }
-
-    Ok(())
 }
 
 pub fn validate_name(name: &str) -> Result<()> {

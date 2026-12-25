@@ -75,6 +75,12 @@ pub enum Error {
     #[error("{what} already exists: {name}")]
     AlreadyExists { what: &'static str, name: String },
 
+    #[error("instance {name} is running; close the game first")]
+    InstanceRunning { name: String },
+
+    #[error("instance {name} is being changed by another command; try again when it is done")]
+    InstanceBusy { name: String },
+
     #[error("no working Java found; install one or set JAVA_HOME")]
     JavaNotFound,
 

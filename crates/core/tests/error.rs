@@ -48,6 +48,20 @@ fn messages_carry_their_context() {
         .starts_with("invalid instance name: \"a\\nb\"")
     );
     assert_eq!(
+        Error::InstanceRunning {
+            name: "main".into()
+        }
+        .to_string(),
+        "instance main is running; close the game first"
+    );
+    assert_eq!(
+        Error::InstanceBusy {
+            name: "main".into()
+        }
+        .to_string(),
+        "instance main is being changed by another command; try again when it is done"
+    );
+    assert_eq!(
         Error::JavaNotFound.to_string(),
         "no working Java found; install one or set JAVA_HOME"
     );

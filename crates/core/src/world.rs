@@ -18,6 +18,7 @@ use crate::{
     },
     backup::require_instance_dir,
     error::{Error, Result},
+    game_lock::require_stopped,
     instance::{Instance, InstanceId},
     paths::Paths,
 };
@@ -125,6 +126,7 @@ pub fn copy(
 
 /// Changes the name shown in the game; the directory stays, so backups still belong to the world.
 pub fn rename(paths: &Paths, instance: &Instance, world: &World, name: &str) -> Result<()> {
+    let _stopped = require_stopped(paths, instance)?;
     let _lock = lock(paths, instance, FileLock::exclusive)?;
     write_name(
         &paths
@@ -135,6 +137,7 @@ pub fn rename(paths: &Paths, instance: &Instance, world: &World, name: &str) -> 
 }
 
 pub fn remove(paths: &Paths, instance: &Instance, world: &World) -> Result<()> {
+    let _stopped = require_stopped(paths, instance)?;
     let _lock = lock(paths, instance, FileLock::exclusive)?;
     let saves_dir = paths.instance_saves_dir(&instance.id);
     let directory = saves_dir.join(&world.directory);

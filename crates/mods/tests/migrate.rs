@@ -7,6 +7,7 @@ use std::{
 
 use kiri_meta::loader::LoaderKind;
 use kiri_mods::{
+    content::{ContentFiles, ContentKind},
     manager::{ModManager, UnmanagedMod},
     manifest::{InstalledMod, ModManifest, ModrinthSource},
     migrate::IncompatibleAction,
@@ -528,4 +529,88 @@ async fn dry_run_plan_does_not_modify_disk() {
     assert!(mods_dir.join("only-1.0.0.jar").is_file());
     assert!(!mods_dir.join("only-1.0.0.jar.disabled").exists());
     assert_eq!(fs::read_to_string(&manifest_path).unwrap(), manifest_before);
+}
+
+#[tokio::test]
+async fn packs_migrate_without_a_loader_and_incompatible_ones_can_be_kept() {
+    let dir = common::fresh_dir("packs_migrate");
+    let packs_dir = dir.join("resourcepacks");
+    let manifest_path = dir.join("resourcepacks.json");
+    let mut manifest = ModManifest::default();
+    let pack = SeedMod {
+        project_id: "p-faithful",
+        slug: "faithful",
+        version_id: "v-old",
+        version_number: "1.0.0",
+        filename: "faithful-1.zip",
+        bytes: b"old",
+        dependency: false,
+        enabled: true,
+    };
+    seed_mod(&packs_dir, &mut manifest, pack);
+    seed_mod(
+        &packs_dir,
+        &mut manifest,
+        SeedMod {
+            project_id: "p-abandoned",
+            slug: "abandoned",
+            filename: "abandoned.zip",
+            ..pack
+        },
+    );
+    manifest.save(&manifest_path).unwrap();
+
+    let base_url = Arc::new(Mutex::new(String::new()));
+    let server = {
+        let base_url = Arc::clone(&base_url);
+        common::Server::serve(move |path| {
+            let base = base_url.lock().unwrap().clone();
+            match path.split('?').next().unwrap_or(path) {
+                "/project/p-faithful/version" => {
+                    let version = version_entry(VersionSpec {
+                        id: "v-new",
+                        project_id: "p-faithful",
+                        number: "2.0.0",
+                        filename: "faithful-2.zip",
+                        url: &format!("{base}/faithful-2.zip"),
+                        bytes: b"new",
+                        dependencies: r#"[{"project_id":"p-mod","dependency_type":"required"}]"#,
+                    });
+                    (200, format!("[{version}]").into_bytes())
+                }
+                "/project/p-abandoned/version" => (200, b"[]".to_vec()),
+                "/faithful-2.zip" => (200, b"new".to_vec()),
+                _ => (404, b"missing".to_vec()),
+            }
+        })
+        .await
+    };
+    *base_url.lock().unwrap() = server.url.clone();
+    let files = ContentFiles {
+        kind: ContentKind::ResourcePack,
+        ..common::mod_files(packs_dir.clone(), manifest_path.clone())
+    };
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, files, &events).with_base_url(&server.url);
+
+    let plan = manager.plan_migration("1.21.1", None).await.unwrap();
+    let outcome = manager
+        .apply_migration(&plan, IncompatibleAction::Keep)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plan.incompatible[0].reason,
+        "no version for Minecraft 1.21.1"
+    );
+    assert!(plan.new_dependencies.is_empty());
+    assert_eq!((outcome.upgraded, outcome.kept), (1, 1));
+    assert_eq!((outcome.disabled, outcome.removed), (0, 0));
+    assert!(packs_dir.join("faithful-2.zip").is_file());
+    assert!(!packs_dir.join("faithful-1.zip").exists());
+    assert!(packs_dir.join("abandoned.zip").is_file());
+    let migrated = ModManifest::load(&manifest_path).unwrap();
+    assert_eq!(migrated.get("faithful").unwrap().version(), "2.0.0");
+    assert!(migrated.get("abandoned").is_some());
 }

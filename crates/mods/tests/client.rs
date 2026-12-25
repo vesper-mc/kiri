@@ -245,3 +245,49 @@ async fn version_by_hash_returns_none_for_unknown_files() {
     );
     assert!(client.version_by_hash("def").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn versions_by_hash_asks_for_every_file_at_once() {
+    let server = common::Server::serve(|_| {
+        let body = r#"{"abc": {
+            "id": "v1",
+            "project_id": "p1",
+            "name": "Mod 1.0",
+            "version_number": "1.0.0",
+            "version_type": "release",
+            "date_published": "2024-01-01T00:00:00Z"
+        }}"#;
+        (200, body.as_bytes().to_vec())
+    })
+    .await;
+    let http = kiri_net::http::client().unwrap();
+    let client = ModrinthClient::new(&http).with_base_url(&server.url);
+
+    let versions = client.versions_by_hash(&["abc", "def"]).await.unwrap();
+
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions["abc"].id, "v1");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /version_files "));
+    assert!(requests[0].contains(r#""hashes":["abc","def"]"#));
+    assert!(requests[0].contains(r#""algorithm":"sha1""#));
+}
+
+#[tokio::test]
+async fn projects_are_requested_in_batches() {
+    let server = common::Server::serve(|_| {
+        let body = r#"[{"id":"p","slug":"s","title":"t","description":"d","project_type":"mod"}]"#;
+        (200, body.as_bytes().to_vec())
+    })
+    .await;
+    let http = kiri_net::http::client().unwrap();
+    let client = ModrinthClient::new(&http).with_base_url(&server.url);
+
+    let projects = client.projects(&["p"; 101]).await.unwrap();
+
+    assert_eq!(projects.len(), 2);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].starts_with("GET /projects?ids=%5B%22p%22%5D "));
+}

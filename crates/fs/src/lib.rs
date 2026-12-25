@@ -1,6 +1,6 @@
 use std::{
     error, fmt,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
     mem::DropGuard,
     path::{Component, Path, PathBuf},
@@ -10,6 +10,8 @@ use std::{
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_TEMP_ATTEMPTS: usize = 16;
+const WINDOWS_DEVICES: &[&str] = &["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+const NUMBERED_WINDOWS_DEVICES: &[&str] = &["COM", "LPT"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsafePath {
@@ -56,10 +58,29 @@ pub fn safe_segment(segment: &str) -> Result<&str, UnsafePath> {
 /// Keeps the text readable while making it a valid file name on every platform.
 pub fn to_file_name(text: &str) -> String {
     let replaced = text.replace(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c), "-");
-    match replaced.trim_matches(['.', ' ']) {
-        "" => "_".to_owned(),
-        name => name.to_owned(),
+    let name = replaced.trim_matches(['.', ' ']);
+    let stem = name.split('.').next().unwrap_or(name);
+    if name.is_empty() || is_windows_device(stem.trim_end()) {
+        format!("{stem}_{}", &name[stem.len()..])
+    } else {
+        name.to_owned()
     }
+}
+
+fn is_windows_device(stem: &str) -> bool {
+    let is_numbered = |device: &&str| {
+        stem.split_at_checked(device.len())
+            .is_some_and(|(prefix, number)| {
+                let mut digits = number.chars();
+                prefix.eq_ignore_ascii_case(device)
+                    && matches!(digits.next(), Some('0'..='9' | '¹' | '²' | '³'))
+                    && digits.next().is_none()
+            })
+    };
+    WINDOWS_DEVICES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+        || NUMBERED_WINDOWS_DEVICES.iter().any(is_numbered)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,26 +208,42 @@ pub fn link_or_copy(source: impl AsRef<Path>, target: impl AsRef<Path>) -> io::R
 }
 
 pub fn copy_dir(source: impl AsRef<Path>, target: impl AsRef<Path>) -> io::Result<()> {
-    copy_dir_with(source.as_ref(), target.as_ref(), &|from, to| {
+    copy_dir_with(source.as_ref(), target.as_ref(), &|_| false, &|from, to| {
         fs::copy(from, to).map(|_| ())
     })
 }
 
+/// `skip` gets paths relative to `source`.
 pub fn copy_dir_with(
     source: &Path,
     target: &Path,
+    skip: &impl Fn(&Path) -> bool,
+    copy_file: &impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    copy_tree(source, source, target, skip, copy_file)
+}
+
+fn copy_tree(
+    root: &Path,
+    source: &Path,
+    target: &Path,
+    skip: &impl Fn(&Path) -> bool,
     copy_file: &impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
-        let file_type = entry.file_type()?;
         let from = entry.path();
+        if skip(from.strip_prefix(root).unwrap_or(&from)) {
+            continue;
+        }
+
+        let file_type = entry.file_type()?;
         let to = target.join(entry.file_name());
         if file_type.is_dir() {
-            copy_dir_with(&from, &to, copy_file)?;
+            copy_tree(root, &from, &to, skip, copy_file)?;
         } else if file_type.is_symlink() {
-            copy_symlink(&from, &to)?;
+            copy_symlink(root, &from, &to)?;
         } else {
             copy_file(&from, &to)?;
         }
@@ -215,20 +252,39 @@ pub fn copy_dir_with(
     Ok(())
 }
 
-fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(fs::read_link(from)?, to)
-    }
+#[cfg(unix)]
+fn copy_symlink(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
+    let link = fs::read_link(from)?;
+    let directory = from.parent().unwrap_or(root);
+    let link = if link.is_relative() && leaves_root(root, directory, &link) {
+        std::path::absolute(directory.join(link))?
+    } else {
+        link
+    };
+    std::os::unix::fs::symlink(link, to)
+}
 
-    #[cfg(not(unix))]
-    {
-        if from.is_file() {
-            fs::copy(from, to).map(|_| ())
-        } else {
-            Ok(())
-        }
+#[cfg(not(unix))]
+fn copy_symlink(_: &Path, from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_file() {
+        fs::copy(from, to).map(|_| ())
+    } else {
+        Ok(())
     }
+}
+
+#[cfg(unix)]
+fn leaves_root(root: &Path, directory: &Path, link: &Path) -> bool {
+    let depth = directory
+        .strip_prefix(root)
+        .map_or(0, |inside| inside.components().count());
+    link.components()
+        .try_fold(depth, |depth, component| match component {
+            Component::ParentDir => depth.checked_sub(1),
+            Component::Normal(_) => Some(depth + 1),
+            _ => Some(depth),
+        })
+        .is_none()
 }
 
 pub struct FileLock {
@@ -246,6 +302,25 @@ impl FileLock {
         let file = open_lock_file(path.as_ref())?;
         file.lock_shared()?;
         Ok(Self { _file: file })
+    }
+
+    pub fn try_exclusive(path: impl AsRef<Path>) -> io::Result<Option<Self>> {
+        Self::acquired(open_lock_file(path.as_ref())?, File::try_lock)
+    }
+
+    pub fn try_shared(path: impl AsRef<Path>) -> io::Result<Option<Self>> {
+        Self::acquired(open_lock_file(path.as_ref())?, File::try_lock_shared)
+    }
+
+    fn acquired(
+        file: File,
+        try_lock: fn(&File) -> Result<(), TryLockError>,
+    ) -> io::Result<Option<Self>> {
+        match try_lock(&file) {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(source)) => Err(source),
+        }
     }
 }
 

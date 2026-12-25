@@ -836,3 +836,65 @@ async fn datapacks_install_from_mod_projects_without_their_dependencies() {
             .any(|request| request.contains("loaders=%5B%22datapack%22%5D"))
     );
 }
+
+#[tokio::test]
+async fn adopting_manages_known_files_and_leaves_the_others_alone() {
+    let dir = common::fresh_dir("mods_adopt");
+    let files = common::mod_files(dir.join("mods"), dir.join("mods.json"));
+    fs::create_dir_all(&files.directory).unwrap();
+    fs::write(files.directory.join("renamed.jar.disabled"), b"sodium").unwrap();
+    fs::write(files.directory.join("sodium-copy.jar"), b"sodium").unwrap();
+    fs::write(files.directory.join("custom.jar"), b"custom").unwrap();
+    let server = common::Server::serve(|path| {
+        if path == "/version_files" {
+            let version = version_entry(
+                "v1",
+                "p-sod",
+                "1.0.0",
+                "sodium-1.0.0.jar",
+                "http://unused/sodium.jar",
+                b"sodium",
+                "[]",
+            );
+            let body = format!(r#"{{"{}": {version}}}"#, common::sha1_hex(b"sodium"));
+            (200, body.into_bytes())
+        } else if path.starts_with("/projects?") {
+            (
+                200,
+                br#"[{"id":"p-sod","slug":"sodium","title":"Sodium","description":"d","project_type":"mod"}]"#.to_vec(),
+            )
+        } else {
+            (404, b"missing".to_vec())
+        }
+    })
+    .await;
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, files, &events).with_base_url(&server.url);
+
+    let adopted = manager.adopt_unmanaged().await.unwrap();
+
+    assert_eq!(adopted.len(), 1);
+    let listed = manager.list().unwrap();
+    assert_eq!(listed.managed.len(), 1);
+    assert_eq!(listed.managed[0].entry.filename, "renamed.jar");
+    assert_eq!(listed.managed[0].entry.version(), "1.0.0");
+    assert!(!listed.managed[0].enabled);
+    let unmanaged: Vec<_> = listed
+        .unmanaged
+        .iter()
+        .map(|item| item.filename.as_str())
+        .collect();
+    assert_eq!(unmanaged, ["custom.jar", "sodium-copy.jar"]);
+}
+
+#[tokio::test]
+async fn adopting_without_unmanaged_files_asks_nobody() {
+    let dir = common::fresh_dir("mods_adopt_nothing");
+    let files = common::mod_files(dir.join("mods"), dir.join("mods.json"));
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let manager = ModManager::new(&http, files, &events).with_base_url("http://127.0.0.1:1");
+
+    assert!(manager.adopt_unmanaged().await.unwrap().is_empty());
+}

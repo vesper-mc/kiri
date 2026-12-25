@@ -6,14 +6,15 @@ use std::{
 use futures_util::stream::{self, StreamExt};
 use kiri_meta::{
     loader::LoaderKind,
-    modrinth::{Dependency, DependencyType, select_version},
+    modrinth::{Dependency, select_version},
 };
 
 use crate::{
+    content::ContentKind,
     error::{Error, Result},
     manager::{
         ManagedMod, ModManager, PlannedInstall, UnmanagedMod, disabled_filename, installed_entry,
-        remove_if_present, require_file,
+        no_version_reason, remove_if_present, require_file,
     },
     manifest::{InstalledMod, ModManifest},
 };
@@ -25,6 +26,7 @@ pub enum IncompatibleAction {
     #[default]
     Disable,
     Remove,
+    Keep,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +71,7 @@ pub struct MigrationOutcome {
     pub new_dependencies: usize,
     pub disabled: usize,
     pub removed: usize,
+    pub kept: usize,
     pub orphaned_removed: usize,
     pub unmanaged: usize,
 }
@@ -96,7 +99,9 @@ impl ModManager<'_> {
             ..MigrationPlan::default()
         };
 
-        let Some(loader_kind) = loader else {
+        let is_mod = self.files.kind == ContentKind::Mod;
+        let loader = loader.filter(|_| is_mod);
+        if is_mod && loader.is_none() {
             for item in managed {
                 if item.entry.dependency {
                     plan.orphaned_dependencies.push(item);
@@ -110,7 +115,7 @@ impl ModManager<'_> {
             }
 
             return Ok(plan);
-        };
+        }
 
         let loaders = self.files.kind.loader_filters(loader);
         let mut top_level = Vec::new();
@@ -155,19 +160,13 @@ impl ModManager<'_> {
                 plan.incompatible.push(IncompatibleMod {
                     entry: item.entry.clone(),
                     enabled: item.enabled,
-                    reason: format!("no version for Minecraft {game_version} ({loader_kind})"),
+                    reason: no_version_reason(game_version, loader),
                 });
                 continue;
             };
 
             needed_project_ids.insert(source.project_id.clone());
-            queue.extend(
-                latest
-                    .dependencies
-                    .iter()
-                    .filter(|dependency| dependency.dependency_type == DependencyType::Required)
-                    .cloned(),
-            );
+            queue.extend(self.required_dependencies(latest).cloned());
             if latest.id == source.version_id {
                 plan.unchanged.push(item.entry.clone());
             } else {
@@ -191,7 +190,7 @@ impl ModManager<'_> {
             &mut queue,
             &mut plan,
             game_version,
-            loader_kind,
+            loader,
         )
         .await?;
 
@@ -215,7 +214,7 @@ impl ModManager<'_> {
         queue: &mut VecDeque<Dependency>,
         plan: &mut MigrationPlan,
         game_version: &str,
-        loader: LoaderKind,
+        loader: Option<LoaderKind>,
     ) -> Result<()> {
         while let Some(dependency) = queue.pop_front() {
             let (project, version) = match (dependency.version_id, dependency.project_id) {
@@ -245,14 +244,14 @@ impl ModManager<'_> {
                         .project_versions(
                             &project.id,
                             game_version,
-                            self.files.kind.loader_filters(Some(loader)),
+                            self.files.kind.loader_filters(loader),
                         )
                         .await?;
                     let version = select_version(&versions, None).cloned().ok_or_else(|| {
                         Error::NoCompatibleVersion {
                             slug: project.slug.clone(),
                             game_version: game_version.to_owned(),
-                            loader: Some(loader),
+                            loader,
                         }
                     })?;
                     (project, version)
@@ -263,13 +262,7 @@ impl ModManager<'_> {
             needed_project_ids.insert(project.id.clone());
             plan.incompatible
                 .retain(|item| item.entry.project_id() != Some(&project.id));
-            queue.extend(
-                version
-                    .dependencies
-                    .iter()
-                    .filter(|next| next.dependency_type == DependencyType::Required)
-                    .cloned(),
-            );
+            queue.extend(self.required_dependencies(&version).cloned());
             let file = require_file(&project.slug, &version)?;
             kiri_fs::safe_segment(&file.filename)?;
             if let Some(existing) = existing_by_id.get(project.id.as_str()) {
@@ -365,6 +358,7 @@ impl ModManager<'_> {
                     outcome.removed += 1;
                 }
             }
+            IncompatibleAction::Keep => outcome.kept = plan.incompatible.len(),
         }
 
         for orphan in &plan.orphaned_dependencies {

@@ -31,6 +31,7 @@ use crate::{
     command::{
         FilePath, Node,
         action::{Action, LoaderChoice, ModpackAction},
+        content::adopt_unmanaged,
         install::{install, install_loader, spawn_summary},
         instance_names,
         registry::find,
@@ -89,7 +90,8 @@ async fn import_archive(
         loader,
         ..Instance::new(&instance_name, info.mc_version)
     };
-    let game_dir = context.paths().instance_game_dir(&instance.id);
+    let id = instance.id.clone();
+    let game_dir = context.paths().instance_game_dir(&id);
     registry.add(instance)?;
 
     let theme = context.theme().current();
@@ -123,7 +125,7 @@ async fn import_archive(
         outcome.override_files,
         stopwatch.elapsed().as_secs_f64(),
     );
-    Ok(())
+    adopt_unmanaged(context, &id).await
 }
 
 async fn export_instance(

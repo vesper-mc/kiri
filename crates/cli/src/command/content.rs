@@ -6,11 +6,13 @@ use std::{
 use anyhow::Result;
 use kiri_command::{Command, Many, Suggestion, Word};
 use kiri_core::{
+    game_lock::require_stopped,
     instance::{Instance, InstanceId},
     paths::Paths,
     registry::instance::InstanceRegistry,
     world,
 };
+use kiri_fs::FileLock;
 use kiri_meta::loader::LoaderKind;
 use kiri_mods::{
     Error as ModError,
@@ -92,6 +94,64 @@ pub fn content_files(
         manifest,
         store: Store::new(paths.store()),
     })
+}
+
+pub fn content_places(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<ContentPlace>> {
+    let shared = [
+        ContentKind::Mod,
+        ContentKind::ResourcePack,
+        ContentKind::ShaderPack,
+    ]
+    .map(|kind| ContentPlace { kind, world: None });
+    let datapacks = world::list(paths, id)?
+        .into_iter()
+        .map(|world| ContentPlace {
+            kind: ContentKind::DataPack,
+            world: Some(world.directory),
+        });
+    Ok(shared.into_iter().chain(datapacks).collect())
+}
+
+/// Only warns when Modrinth cannot be asked, because the files work without it.
+pub async fn adopt_unmanaged(context: &Context, id: &InstanceId) -> Result<()> {
+    let theme = context.theme().current();
+    let style = Style::stdout(&theme);
+    let (events, _receiver) = unbounded_channel();
+    for place in content_places(context.paths(), id)? {
+        let files = content_files(context.paths(), id, &place)?;
+        let adopted = ModManager::new(context.client()?, files, &events)
+            .adopt_unmanaged()
+            .await;
+        match adopted {
+            Ok(adopted) if adopted.is_empty() => {}
+            Ok(adopted) => println!(
+                "{} {}",
+                style.info(&format!(
+                    "recognized {} {}(s)",
+                    adopted.len(),
+                    place.kind.name()
+                )),
+                style.muted("(they can be updated)"),
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "could not look up the imported files, they will not get updates");
+                return Ok(());
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The game can pick up new packs while it runs, but not new mods.
+fn require_stopped_for_mods(
+    paths: &Paths,
+    kind: ContentKind,
+    instance: &Instance,
+) -> kiri_core::Result<Option<FileLock>> {
+    (kind == ContentKind::Mod)
+        .then(|| require_stopped(paths, instance))
+        .transpose()
 }
 
 fn mod_loader(kind: ContentKind, instance: &Instance) -> Result<Option<LoaderKind>, ModError> {
@@ -190,6 +250,7 @@ async fn install(
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
     let loader = mod_loader(place.kind, instance)?;
+    let _stopped = require_stopped_for_mods(context.paths(), place.kind, instance)?;
     let theme = context.theme().current();
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
@@ -216,6 +277,7 @@ async fn add(
 ) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
+    let _stopped = require_stopped_for_mods(context.paths(), place.kind, instance)?;
     let (events, _receiver) = unbounded_channel();
     let outcome = ModManager::new(
         context.client()?,
@@ -254,6 +316,7 @@ async fn update(
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
     let loader = mod_loader(place.kind, instance)?;
+    let _stopped = require_stopped(context.paths(), instance)?;
     let theme = context.theme().current();
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
@@ -333,6 +396,7 @@ fn toggle(
 ) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
+    let _stopped = require_stopped(context.paths(), instance)?;
     let (events, _receiver) = unbounded_channel();
     let manager = ModManager::new(
         context.client()?,
@@ -366,6 +430,7 @@ fn remove(
 ) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
+    let _stopped = require_stopped(context.paths(), instance)?;
     let (events, _receiver) = unbounded_channel();
     let removed = ModManager::new(
         context.client()?,

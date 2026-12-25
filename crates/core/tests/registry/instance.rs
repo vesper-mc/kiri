@@ -3,6 +3,7 @@ use std::fs;
 use kiri_core::{
     Error,
     backup::{adopt_world_backups, list_removed_instances, list_world_backups},
+    game_lock::hold_while_running,
     instance::{Instance, InstanceId},
     paths::Paths,
     registry::instance::InstanceRegistry,
@@ -936,7 +937,10 @@ fn import_rejects_invalid_archives_and_conflicts_without_leaving_temp_dirs() {
 
     assert!(matches!(
         registry.import(&paths.root().join("nope.zip"), "copy"),
-        Err(Error::Io { .. })
+        Err(Error::NotFound {
+            what: "instance archive",
+            ..
+        })
     ));
 
     let corrupt = paths.root().join("corrupt.zip");
@@ -1066,4 +1070,48 @@ fn a_game_dir_is_copied_without_the_files_of_its_launcher() {
     fs::write(game_dir.join("mods/a.jar"), "changed").unwrap();
     assert_eq!(fs::read_to_string(foreign.join("mods/a.jar")).unwrap(), "a");
     assert!(paths.instance_game_dir(&empty.id).is_dir());
+}
+
+#[test]
+fn a_running_instance_is_neither_removed_nor_cleared() {
+    let paths = paths("instance-remove-running");
+    let mut registry = registry_with(&paths, &["idle", "played"]);
+    let played = stored(&paths, "played");
+    let running = hold_while_running(&paths, &played).unwrap();
+
+    assert!(matches!(
+        registry.remove("played"),
+        Err(Error::InstanceRunning { .. })
+    ));
+    assert!(matches!(
+        registry.clear(),
+        Err(Error::InstanceRunning { .. })
+    ));
+    assert_eq!(names(&registry), ["idle", "played"]);
+    assert!(paths.instance_dir(&played.id).is_dir());
+
+    drop(running);
+    assert_eq!(registry.clear().unwrap(), 2);
+    assert!(!paths.instance_running_lock(&played.id).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_out_of_an_imported_game_dir_still_reach_their_target() {
+    use std::os::unix::fs::symlink;
+
+    let paths = paths("instance-import-links");
+    let foreign = paths.root().join("launcher/pack/.minecraft");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::create_dir_all(paths.root().join("launcher/shared")).unwrap();
+    fs::write(paths.root().join("launcher/shared/a.txt"), "shared").unwrap();
+    symlink("../../shared", foreign.join("saves")).unwrap();
+    let mut registry = registry_with(&paths, &[]);
+
+    let imported = registry
+        .add_with_game_dir(Instance::new("Copy", "1.20.1"), &foreign)
+        .unwrap();
+
+    let linked = paths.instance_saves_dir(&imported.id).join("a.txt");
+    assert_eq!(fs::read_to_string(linked).unwrap(), "shared");
 }

@@ -9,6 +9,7 @@ use std::{
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use kiri_core::{
     Error, backup,
+    game_lock::hold_while_running,
     instance::Instance,
     paths::Paths,
     registry::instance::InstanceRegistry,
@@ -307,4 +308,26 @@ fn remove_deletes_the_world_but_not_its_backups() {
         world::find(&paths, &instance.id, "Wald").unwrap().directory,
         "w"
     );
+}
+
+#[test]
+fn worlds_of_a_running_instance_can_be_added_but_not_changed() {
+    let paths = paths_with_instances("world_running", &["main"]);
+    let instance = common::stored(&paths, "main");
+    let saves = paths.instance_saves_dir(&instance.id);
+    write_world(&saves.join("base"), "Base");
+    let found = world::find(&paths, &instance.id, "base").unwrap();
+    let backup = backup::backup_world(&paths, &instance, "base", None).unwrap();
+    let _running = hold_while_running(&paths, &instance).unwrap();
+
+    let renamed = world::rename(&paths, &instance, &found, "New");
+    let removed = world::remove(&paths, &instance, &found);
+    let restored = backup::restore_world(&paths, &instance, "base", &backup.name);
+    let copied = world::copy(&paths, &instance, &found, &instance, Some("copy"));
+
+    assert!(matches!(renamed, Err(Error::InstanceRunning { .. })));
+    assert!(matches!(removed, Err(Error::InstanceRunning { .. })));
+    assert!(matches!(restored, Err(Error::InstanceRunning { .. })));
+    assert!(copied.is_ok());
+    assert_eq!(world::find(&paths, &instance.id, "base").unwrap(), found);
 }

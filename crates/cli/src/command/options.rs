@@ -2,7 +2,9 @@ use std::{fs, io};
 
 use anyhow::{Context as _, Result, bail};
 use kiri_command::{Command, Suggestion, Word};
-use kiri_core::{options::Options, registry::instance::InstanceRegistry};
+use kiri_core::{
+    game_lock::require_stopped, options::Options, registry::instance::InstanceRegistry,
+};
 
 use crate::{
     command::{
@@ -36,7 +38,9 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
             key,
             value,
         } => {
-            let file = paths.instance_options(&find(&instances, &instance)?.id);
+            let stored = find(&instances, &instance)?;
+            let _stopped = require_stopped(paths, stored)?;
+            let file = paths.instance_options(&stored.id);
             let mut options = Options::load(&file)?;
             options.set(&key, &value)?;
             options.save(&file)?;
