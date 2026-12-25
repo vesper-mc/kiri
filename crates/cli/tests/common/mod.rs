@@ -345,3 +345,92 @@ pub fn is_instance(data_home: &std::path::Path, name: &str) -> bool {
         .get(name)
         .is_some()
 }
+
+#[cfg(target_os = "linux")]
+const PTY_EXIT_BASE: i32 = 100;
+#[cfg(target_os = "linux")]
+const PTY_HARNESS: &str = r#"
+import errno
+import fcntl
+import os
+import pty
+import select
+import struct
+import sys
+import termios
+import time
+
+binary, data_home, script = sys.argv[1], sys.argv[2], sys.argv[3]
+pid, master_fd = pty.fork()
+if pid == 0:
+    os.environ["KIRI_DATA_DIR"] = os.path.join(data_home, "kiri")
+    os.environ["TERM"] = "xterm-256color"
+    os.execv(binary, [binary, *sys.argv[4:]])
+
+fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+buf = bytearray()
+
+def read_available(timeout=0.05):
+    ready, _, _ = select.select([master_fd], [], [], timeout)
+    if not ready:
+        return False
+    try:
+        chunk = os.read(master_fd, 4096)
+    except OSError as error:
+        if error.errno == errno.EIO:
+            return False
+        raise
+    if not chunk:
+        return False
+    buf.extend(chunk)
+    return True
+
+def wait_for(needle, start=0, timeout=5.0):
+    target = needle.encode("utf-8") if isinstance(needle, str) else needle
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pos = buf.find(target, start)
+        if pos != -1:
+            return pos + len(target)
+        read_available(0.05)
+    raise AssertionError(f"timed out waiting for {needle!r} in:\n{buf[start:].decode('utf-8', 'replace')}")
+
+def send(data):
+    os.write(master_fd, data)
+
+exec(script, globals())
+
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    finished_pid, status = os.waitpid(pid, os.WNOHANG)
+    if finished_pid == pid:
+        break
+    read_available(0.05)
+else:
+    os.kill(pid, 9)
+    _, status = os.waitpid(pid, 0)
+
+os.close(master_fd)
+sys.stdout.buffer.write(buf)
+sys.exit(100 + os.waitstatus_to_exitcode(status))
+"#;
+
+/// Runs `kiri` in a terminal and `script` (Python, with `wait_for` and `send`) against it.
+#[cfg(target_os = "linux")]
+pub fn run_pty(data_home: &std::path::Path, args: &[&str], script: &str) -> (i32, String) {
+    let output = Command::new("python3")
+        .args(["-c", PTY_HARNESS, env!("CARGO_BIN_EXE_kiri")])
+        .arg(data_home)
+        .arg(script)
+        .args(args)
+        .output()
+        .expect("python3 is required for PTY tests");
+    let code = output.status.code().unwrap_or(-1);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        code >= PTY_EXIT_BASE,
+        "PTY harness failed (code {code})\nstdout:\n{text}\nstderr:\n{}",
+        stderr(&output)
+    );
+    (code - PTY_EXIT_BASE, text)
+}

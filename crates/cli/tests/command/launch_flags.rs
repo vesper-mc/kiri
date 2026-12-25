@@ -273,22 +273,22 @@ fn parses_instance_edit_launch_settings() {
     assert!(parse_err("instance edit main resolution 0 720").contains("greater than zero"));
 }
 
+#[cfg(unix)]
 #[test]
-fn a_console_needs_a_headless_game_that_really_starts() {
-    let Action::Launch { flags, .. } = parse("launch main --console --headless --json") else {
-        panic!("not a launch");
+fn a_headless_game_that_really_starts_has_a_console() {
+    let flags = |line| match parse(line) {
+        Action::Launch { flags, .. } => flags,
+        other => panic!("not a launch: {other:?}"),
     };
 
-    assert!(flags.console);
-    assert!(parse_err("launch main --console").contains("needs --headless"));
-    assert!(parse_err("launch main --headless --console --console").contains("duplicate"));
-    assert!(
-        parse_err("launch main --headless --console --dry-run").contains("cannot be used together")
-    );
-    assert!(suggest("launch main --headless --").contains(&"--console".to_owned()));
-    assert!(!suggest("launch main --headless --console --").contains(&"--console".to_owned()));
+    assert!(flags("launch main --headless").has_console());
+    assert!(flags("launch main --headless offscreen --json").has_console());
+    assert!(!flags("launch main --headless --dry-run").has_console());
+    assert!(!flags("launch main").has_console());
+    assert!(parse_err("launch main --headless --console").contains("unknown launch flag"));
 }
 
+#[cfg(unix)]
 #[test]
 fn json_and_the_console_reserve_stdout() {
     let reserves_stdout = |line| match parse(line) {
@@ -296,7 +296,7 @@ fn json_and_the_console_reserve_stdout() {
         other => panic!("not a launch: {other:?}"),
     };
 
-    assert!(!reserves_stdout("launch main --headless"));
+    assert!(!reserves_stdout("launch main"));
     assert!(reserves_stdout("launch main --json"));
-    assert!(reserves_stdout("launch main --headless --console"));
+    assert!(reserves_stdout("launch main --headless"));
 }

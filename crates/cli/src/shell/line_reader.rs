@@ -1,9 +1,8 @@
 use kiri_command::{Completion, quote};
 
 use crate::{
-    command::Commands,
-    command::candidates::Candidates,
     shell::cells,
+    shell::completer::Completer,
     shell::editor::Editor,
     shell::history::{self, Direction, History},
     shell::menu::{self, Menu},
@@ -24,9 +23,9 @@ pub enum Outcome {
     ClearScreen,
 }
 
-pub struct LineReader<'a> {
-    commands: &'a Commands,
-    candidates: &'a Candidates,
+pub struct LineReader<'a, C> {
+    completer: C,
+    prompt: &'a str,
     history: &'a mut History,
     theme: &'a Theme,
     editor: Editor,
@@ -35,17 +34,12 @@ pub struct LineReader<'a> {
     painted: Painted,
 }
 
-impl<'a> LineReader<'a> {
-    pub fn new(
-        commands: &'a Commands,
-        candidates: &'a Candidates,
-        history: &'a mut History,
-        theme: &'a Theme,
-    ) -> Self {
+impl<'a, C: Completer> LineReader<'a, C> {
+    pub fn new(completer: C, prompt: &'a str, history: &'a mut History, theme: &'a Theme) -> Self {
         history.reset();
         Self {
-            commands,
-            candidates,
+            completer,
+            prompt,
             history,
             theme,
             editor: Editor::default(),
@@ -75,8 +69,9 @@ impl<'a> LineReader<'a> {
         let text = self.editor.text();
         let completion = self.suggest();
         let hint = hint(&self.menu, &self.editor, self.history);
-        let used_rows =
-            (paint::PROMPT.len() + cells::width(text) + cells::width(hint)) / columns.max(1) + 1;
+        let used_rows = (cells::width(self.prompt) + cells::width(text) + cells::width(hint))
+            / columns.max(1)
+            + 1;
         let free_rows = rows.saturating_sub(used_rows + 1);
         let popup = match &mut self.menu {
             Some(menu) => menu.lines(columns, free_rows.min(menu::MAX_ROWS), self.theme),
@@ -105,8 +100,20 @@ impl<'a> LineReader<'a> {
         output
     }
 
+    pub fn erase(&mut self, columns: usize) -> String {
+        paint::erase(columns, &mut self.painted)
+    }
+
     pub fn forget_painted(&mut self) {
         self.painted = Painted::default();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.editor.text().is_empty()
+    }
+
+    pub fn remember(&mut self, line: &str) {
+        self.history.add(line);
     }
 
     pub fn start_over(&mut self) {
@@ -123,11 +130,12 @@ impl<'a> LineReader<'a> {
         popup: &'f [String],
     ) -> Frame<'f> {
         let text = self.editor.text();
-        let matched = self.commands.matched(self.candidates, text);
+        let matched = self.completer.matched(text);
         let is_rejected = matched < text.trim_end().len()
             && completion.items.is_empty()
             && completion.expected.is_empty();
         Frame {
+            prompt: self.prompt,
             text,
             cursor: self.editor.cursor(),
             matched,
@@ -143,7 +151,7 @@ impl<'a> LineReader<'a> {
         match key {
             Key::Enter => return self.enter(),
             Key::Interrupt => return Some(Outcome::Interrupted),
-            Key::EndOfInput if self.editor.text().is_empty() => return Some(Outcome::EndOfInput),
+            Key::EndOfInput if self.is_empty() => return Some(Outcome::EndOfInput),
             Key::ClearScreen => return Some(Outcome::ClearScreen),
             Key::Tab => self.tab(),
             Key::BackTab => self.navigate_menu(Menu::previous),
@@ -274,8 +282,8 @@ impl<'a> LineReader<'a> {
     }
 
     fn suggest(&self) -> Completion {
-        self.commands
-            .suggest(self.candidates, self.editor.text(), self.editor.cursor())
+        self.completer
+            .suggest(self.editor.text(), self.editor.cursor())
     }
 }
 

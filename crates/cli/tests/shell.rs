@@ -2,6 +2,8 @@ mod common;
 
 #[path = "shell/cells.rs"]
 mod cells;
+#[path = "shell/completer.rs"]
+mod completer;
 #[path = "shell/editor.rs"]
 mod editor;
 #[path = "shell/history.rs"]
@@ -180,103 +182,14 @@ mod session {
 
 #[cfg(target_os = "linux")]
 mod pty {
-    use std::{path::Path, process::Command};
-
     use super::common::*;
-
-    const HARNESS: &str = r#"
-import errno
-import fcntl
-import os
-import pty
-import select
-import struct
-import sys
-import termios
-import time
-
-binary, data_home, script = sys.argv[1], sys.argv[2], sys.argv[3]
-pid, master_fd = pty.fork()
-if pid == 0:
-    os.environ["KIRI_DATA_DIR"] = os.path.join(data_home, "kiri")
-    os.environ["TERM"] = "xterm-256color"
-    os.execv(binary, [binary])
-
-fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-buf = bytearray()
-
-def read_available(timeout=0.05):
-    ready, _, _ = select.select([master_fd], [], [], timeout)
-    if not ready:
-        return False
-    try:
-        chunk = os.read(master_fd, 4096)
-    except OSError as error:
-        if error.errno == errno.EIO:
-            return False
-        raise
-    if not chunk:
-        return False
-    buf.extend(chunk)
-    return True
-
-def wait_for(needle, start=0, timeout=5.0):
-    target = needle.encode("utf-8") if isinstance(needle, str) else needle
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        pos = buf.find(target, start)
-        if pos != -1:
-            return pos + len(target)
-        read_available(0.05)
-    raise AssertionError(f"timed out waiting for {needle!r} in:\n{buf[start:].decode('utf-8', 'replace')}")
-
-def send(data):
-    os.write(master_fd, data)
-
-exec(script, {"wait_for": wait_for, "send": send, "buf": buf})
-
-deadline = time.monotonic() + 5.0
-while time.monotonic() < deadline:
-    finished_pid, status = os.waitpid(pid, os.WNOHANG)
-    if finished_pid == pid:
-        break
-    read_available(0.05)
-else:
-    os.kill(pid, 9)
-    _, status = os.waitpid(pid, 0)
-
-os.close(master_fd)
-sys.stdout.buffer.write(buf)
-sys.exit(os.waitstatus_to_exitcode(status))
-"#;
-
-    fn run_pty(data_home: &Path, script: &str) -> (i32, String) {
-        let output = Command::new("python3")
-            .args([
-                "-c",
-                HARNESS,
-                env!("CARGO_BIN_EXE_kiri"),
-                data_home.to_str().unwrap(),
-                script,
-            ])
-            .output()
-            .expect("python3 is required for PTY tests");
-        let code = output.status.code().unwrap_or(-1);
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert_eq!(
-            code,
-            0,
-            "PTY harness failed (code {code})\nstdout:\n{text}\nstderr:\n{}",
-            stderr(&output)
-        );
-        (code, text)
-    }
 
     #[test]
     fn interactive_editing_tab_completion_and_ctrl_d_exit() {
         let data_home = data_home_with_manifest("cli-pty-edit-tab");
-        let (_, output) = run_pty(
+        let (code, output) = run_pty(
             &data_home,
+            &[],
             r#"
 pos = wait_for("kiri> ")
 send(b"ver\t\r")
@@ -286,6 +199,7 @@ send(b"\x04")
 "#,
         );
 
+        assert_eq!(code, 0, "{output}");
         assert!(output.contains("kiri "), "{output}");
         assert!(output.contains("1.20.1"), "{output}");
     }
@@ -293,8 +207,9 @@ send(b"\x04")
     #[test]
     fn tab_menu_opens_and_accepts_selection() {
         let data_home = data_home_with_manifest("cli-pty-tab-menu");
-        let (_, output) = run_pty(
+        let (code, output) = run_pty(
             &data_home,
+            &[],
             r#"
 pos = wait_for("kiri> ")
 send(b"versions \t")
@@ -307,6 +222,7 @@ send(b"\x04")
 "#,
         );
 
+        assert_eq!(code, 0, "{output}");
         assert!(
             output.contains("1.20.1") || output.contains("24w14a"),
             "{output}"
@@ -316,8 +232,9 @@ send(b"\x04")
     #[test]
     fn history_ghost_hint_is_accepted_with_right_arrow() {
         let data_home = data_home_with_manifest("cli-pty-history-hint");
-        let (_, output) = run_pty(
+        let (code, output) = run_pty(
             &data_home,
+            &[],
             r#"
 pos = wait_for("kiri> ")
 send(b"versions snapshot\r")
@@ -332,6 +249,7 @@ send(b"\x04")
 "#,
         );
 
+        assert_eq!(code, 0, "{output}");
         assert!(output.matches("24w14a").count() >= 2, "{output}");
     }
 
@@ -340,8 +258,9 @@ send(b"\x04")
         let data_home = data_home_with_installable_version("cli-pty-ctrl-c");
         let java = write_script(&data_home, "java", "echo started\nexec sleep 30");
         create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
-        let (_, output) = run_pty(
+        let (code, output) = run_pty(
             &data_home,
+            &[],
             r#"
 pos = wait_for("kiri> ")
 send(b"launch main\r")
@@ -353,6 +272,7 @@ send(b"exit\r")
 "#,
         );
 
+        assert_eq!(code, 0, "{output}");
         assert!(output.contains("cancelled"), "{output}");
     }
 
@@ -365,8 +285,9 @@ send(b"exit\r")
             "trap 'sleep 0.3; echo saved; exit 0' INT TERM\necho started\nwhile :; do sleep 0.05; done",
         );
         create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
-        let (_, output) = run_pty(
+        let (code, output) = run_pty(
             &data_home,
+            &[],
             r#"
 pos = wait_for("kiri> ")
 send(b"launch main\r")
@@ -380,6 +301,7 @@ send(b"exit\r")
 "#,
         );
 
+        assert_eq!(code, 0, "{output}");
         assert!(output.contains("saved"), "{output}");
     }
 }

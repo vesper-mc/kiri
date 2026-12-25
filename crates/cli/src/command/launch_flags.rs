@@ -15,7 +15,6 @@ pub struct LaunchFlags {
     pub dry_run: bool,
     pub offline: bool,
     pub json: bool,
-    pub console: bool,
     pub player: Option<String>,
     pub options: LaunchOptions,
 }
@@ -24,7 +23,11 @@ pub struct LaunchFlagsArg;
 
 impl LaunchFlags {
     pub fn reserves_stdout(&self) -> bool {
-        self.json || self.console
+        self.json || self.has_console()
+    }
+
+    pub fn has_console(&self) -> bool {
+        cfg!(unix) && self.options.headless.is_some() && !self.dry_run
     }
 }
 
@@ -40,7 +43,7 @@ const HEADLESS_MODES: [(&str, HeadlessMode, &str); 2] = [
         "Render without a window, for screenshots and mods that need it",
     ),
 ];
-const FLAGS: [(&str, &str); 15] = [
+const FLAGS: [(&str, &str); 14] = [
     ("--dry-run", "Print the full command instead of running it"),
     (
         "--offline",
@@ -52,11 +55,7 @@ const FLAGS: [(&str, &str); 15] = [
     ),
     (
         "--headless",
-        "Run without a window, sound or rendering (26.3 and newer)",
-    ),
-    (
-        "--console",
-        "Control a headless game: commands on stdin, JSON on stdout; the game logs to stderr",
+        "Run without a window, sound or rendering, controlled by commands (26.3 and newer)",
     ),
     ("--player", "Play offline under this name"),
     ("--jvm-arg", "Add a JVM argument (repeatable)"),
@@ -102,13 +101,6 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                         return Err("duplicate flag --json".to_owned());
                     }
                     parsed.json = true;
-                }
-                "--console" => {
-                    if parsed.console {
-                        return Err("duplicate flag --console".to_owned());
-                    }
-
-                    parsed.console = true;
                 }
                 "--headless" => {
                     if parsed.options.headless.is_some() {
@@ -176,14 +168,6 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
         }
         if parsed.json && parsed.dry_run {
             return Err("--json and --dry-run cannot be used together".to_owned());
-        }
-
-        if parsed.console && parsed.dry_run {
-            return Err("--console and --dry-run cannot be used together".to_owned());
-        }
-
-        if parsed.console && parsed.options.headless.is_none() {
-            return Err("--console needs --headless".to_owned());
         }
 
         Ok(parsed)
@@ -310,7 +294,6 @@ struct ScanState<'a> {
     dry_run: bool,
     offline: bool,
     json: bool,
-    console: bool,
     headless: bool,
     player: bool,
     demo: bool,
@@ -322,10 +305,9 @@ struct ScanState<'a> {
 impl ScanState<'_> {
     fn can_suggest(&self, flag: &str) -> bool {
         match flag {
-            "--dry-run" => !self.dry_run && !self.json && !self.console,
+            "--dry-run" => !self.dry_run && !self.json,
             "--offline" => !self.offline,
             "--json" => !self.json && !self.dry_run,
-            "--console" => !self.console && !self.dry_run,
             "--headless" => !self.headless,
             "--player" => !self.player,
             "--jvm-arg" | "--env" => true,
@@ -367,7 +349,6 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         dry_run: false,
         offline: false,
         json: false,
-        console: false,
         headless: false,
         player: false,
         demo: false,
@@ -389,10 +370,6 @@ fn scan_state(typed: &str) -> ScanState<'_> {
             }
             "--json" => {
                 state.json = true;
-                index += 1;
-            }
-            "--console" => {
-                state.console = true;
                 index += 1;
             }
             "--headless" => {

@@ -1,6 +1,15 @@
 #![cfg(unix)]
 
+#[path = "console/answer.rs"]
+mod answer;
+#[path = "console/commands.rs"]
+mod commands;
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "console/prompt.rs"]
+mod prompt;
+#[path = "console/view.rs"]
+mod view;
 
 use std::{
     fs,
@@ -100,7 +109,7 @@ fn a_console_launch_reserves_stdout_and_ends_with_the_game() {
     );
     create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
     let mut kiri = Command::new(env!("CARGO_BIN_EXE_kiri"))
-        .args(["launch", "main", "--headless", "--console"])
+        .args(["launch", "main", "--headless"])
         .env("KIRI_DATA_DIR", data_home.join("kiri"))
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .stdin(Stdio::piped())
@@ -119,12 +128,12 @@ fn a_console_launch_reserves_stdout_and_ends_with_the_game() {
 }
 
 #[test]
-fn the_shell_refuses_a_console() {
+fn a_shell_without_a_terminal_refuses_a_headless_game() {
     let data_home = data_home_with_manifest("cli-console-shell");
 
     let output = kiri_with_input(
         &data_home,
-        "launch main --headless --console\nrun 1.20.1 --headless --console\nversions\n",
+        "launch main --headless\nrun 1.20.1 --headless\nversions\n",
     );
 
     assert_eq!(stderr(&output).matches("outside the shell").count(), 2);

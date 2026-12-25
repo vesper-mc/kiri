@@ -1,6 +1,8 @@
 use kiri_cli::{
     command::candidates::Candidates,
     command::{self, Commands},
+    shell::PROMPT,
+    shell::completer::{CommandCompleter, Completer},
     shell::history::History,
     shell::line_reader::{LineReader, Outcome},
     shell::terminal::{Input, Key},
@@ -26,17 +28,17 @@ fn fixture() -> Fixture {
     }
 }
 
-fn type_text(reader: &mut LineReader, text: &str) {
+fn type_text(reader: &mut LineReader<impl Completer>, text: &str) {
     for character in text.chars() {
         reader.handle(Input::Char(character));
     }
 }
 
-fn press(reader: &mut LineReader, key: Key) -> Outcome {
+fn press(reader: &mut LineReader<impl Completer>, key: Key) -> Outcome {
     reader.handle(Input::Key(key))
 }
 
-fn submitted(reader: &mut LineReader) -> String {
+fn submitted(reader: &mut LineReader<impl Completer>) -> String {
     match press(reader, Key::Enter) {
         Outcome::Submitted(line) => line,
         other => panic!("expected a submitted line, got {other:?}"),
@@ -47,8 +49,8 @@ fn submitted(reader: &mut LineReader) -> String {
 fn typed_characters_are_submitted_on_enter() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -62,8 +64,8 @@ fn typed_characters_are_submitted_on_enter() {
 fn a_paste_becomes_a_single_line() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -77,8 +79,8 @@ fn a_paste_becomes_a_single_line() {
 fn control_keys_end_the_prompt() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -92,8 +94,8 @@ fn control_keys_end_the_prompt() {
 fn end_of_input_with_text_deletes_a_character_instead() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -108,8 +110,8 @@ fn end_of_input_with_text_deletes_a_character_instead() {
 fn start_over_forgets_the_line() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -124,8 +126,8 @@ fn start_over_forgets_the_line() {
 fn tab_with_one_match_completes_it_with_a_trailing_space() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -140,8 +142,8 @@ fn tab_with_one_match_completes_it_with_a_trailing_space() {
 fn tab_with_several_matches_completes_the_common_prefix_and_opens_the_menu() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -159,8 +161,8 @@ fn tab_with_several_matches_completes_the_common_prefix_and_opens_the_menu() {
 fn enter_with_an_open_menu_accepts_the_selected_item() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -177,8 +179,8 @@ fn enter_with_an_open_menu_accepts_the_selected_item() {
 fn back_tab_selects_the_previous_item() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -195,8 +197,8 @@ fn back_tab_selects_the_previous_item() {
 fn escape_closes_the_menu_without_completing() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -212,8 +214,8 @@ fn escape_closes_the_menu_without_completing() {
 fn typing_while_the_menu_is_open_narrows_it() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -230,8 +232,8 @@ fn a_word_with_spaces_is_quoted_when_accepted() {
     let mut fixture = fixture();
     fixture.candidates.instances = vec![kiri_core::instance::Instance::new("my pack", "1.20.1")];
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -248,8 +250,8 @@ fn up_walks_back_through_the_history_and_down_returns_to_the_empty_prompt() {
     fixture.history.add("versions");
     fixture.history.add("run 1.20");
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -269,8 +271,8 @@ fn right_at_the_end_accepts_the_history_hint() {
     let mut fixture = fixture();
     fixture.history.add("versions snapshot");
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -286,8 +288,8 @@ fn word_right_at_the_end_accepts_one_word_of_the_hint() {
     let mut fixture = fixture();
     fixture.history.add("instance edit main memory 4096");
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -303,8 +305,8 @@ fn the_hint_is_drawn_only_with_the_cursor_at_the_end() {
     let mut fixture = fixture();
     fixture.history.add("versions snapshot");
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -320,8 +322,8 @@ fn the_hint_is_drawn_only_with_the_cursor_at_the_end() {
 fn live_suggestions_appear_below_the_prompt_while_typing() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -337,8 +339,8 @@ fn live_suggestions_appear_below_the_prompt_while_typing() {
 fn an_empty_prompt_shows_no_popup() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -350,8 +352,8 @@ fn an_empty_prompt_shows_no_popup() {
 fn a_terminal_without_spare_rows_shows_no_popup() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -364,8 +366,8 @@ fn a_terminal_without_spare_rows_shows_no_popup() {
 fn text_that_cannot_be_parsed_is_drawn_in_the_error_color() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -378,8 +380,8 @@ fn text_that_cannot_be_parsed_is_drawn_in_the_error_color() {
 fn text_that_is_still_being_typed_is_not_drawn_in_the_error_color() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -392,8 +394,8 @@ fn text_that_is_still_being_typed_is_not_drawn_in_the_error_color() {
 fn settling_ends_with_a_line_break() {
     let mut fixture = fixture();
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -407,8 +409,8 @@ fn word_right_mid_line_moves_cursor_without_accepting_hint_until_at_end() {
     let mut fixture = fixture();
     fixture.history.add("instance edit main memory 4096");
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -430,8 +432,8 @@ fn word_right_with_menu_open_does_not_accept_hidden_hint() {
     let mut fixture = fixture();
     fixture.history.add("run 1.20 extra");
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -452,8 +454,8 @@ fn completing_a_directory_does_not_append_a_trailing_space() {
     let mut fixture = fixture();
     fixture.candidates.instances = vec![kiri_core::instance::Instance::new("main", "1.20.1")];
     let mut reader = LineReader::new(
-        &fixture.commands,
-        &fixture.candidates,
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
         &mut fixture.history,
         &fixture.theme,
     );
@@ -466,4 +468,37 @@ fn completing_a_directory_does_not_append_a_trailing_space() {
         submitted(&mut reader),
         format!("instance edit main java {}/sub/", dir.display())
     );
+}
+
+#[test]
+fn a_remembered_line_can_be_recalled() {
+    let mut fixture = fixture();
+    let mut reader = LineReader::new(
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        PROMPT,
+        &mut fixture.history,
+        &fixture.theme,
+    );
+    assert!(reader.is_empty());
+
+    reader.remember("versions all");
+    press(&mut reader, Key::Up);
+
+    assert!(!reader.is_empty());
+    assert_eq!(submitted(&mut reader), "versions all");
+}
+
+#[test]
+fn an_erased_prompt_is_painted_again_from_its_start() {
+    let mut fixture = fixture();
+    let mut reader = LineReader::new(
+        CommandCompleter::new(&fixture.commands, &fixture.candidates),
+        "main> ",
+        &mut fixture.history,
+        &fixture.theme,
+    );
+    reader.paint((80, 24));
+
+    assert_eq!(reader.erase(80), "\r\x1b[J");
+    assert!(reader.paint((80, 24)).starts_with("\r\x1b[Jmain> "));
 }

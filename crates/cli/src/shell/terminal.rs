@@ -4,6 +4,7 @@ use std::{
         Once,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use crossterm::{
@@ -87,6 +88,14 @@ pub fn read_input() -> io::Result<Input> {
         if let Some(input) = normalize(event::read()?) {
             return Ok(input);
         }
+    }
+}
+
+pub fn poll_input(patience: Duration) -> io::Result<Option<Input>> {
+    if event::poll(patience)? {
+        event::read().map(normalize)
+    } else {
+        Ok(None)
     }
 }
 

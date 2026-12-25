@@ -1,5 +1,6 @@
 use std::{
     fmt::Display,
+    future,
     io::{self, BufWriter, IsTerminal, Write},
     process::{ExitStatus, Stdio},
     time::Duration,
@@ -52,6 +53,8 @@ use crate::{
     command::theme,
     command::version_row::VersionRow,
     command::world,
+    console::commands::InstanceFiles,
+    console::prompt::ConsolePrompt,
     context::Context,
     stop_request::{self, INTERRUPTED, StopRequest, StopRequests},
     theme::{Style, Theme},
@@ -283,7 +286,7 @@ async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Result<i3
         command.working_directory.display(),
     );
     let playtime = StopWatch::new();
-    let code = run_game(command, running, instance, flags, &theme).await?;
+    let code = run_game(command, running, instance, flags, context).await?;
     let elapsed = truncate_to_millis(playtime.elapsed());
     match code {
         0 => tracing::debug!(?elapsed, "game exited with code 0"),
@@ -299,14 +302,15 @@ async fn run_game(
     running: FileLock,
     instance: &Instance,
     flags: &LaunchFlags,
-    theme: &Theme,
+    context: &Context,
 ) -> Result<i32> {
+    let theme = context.theme().current();
     let reserves_stdout = flags.reserves_stdout();
     let color_stderr = io::stderr().is_terminal();
-    let (game_stdout, color_stdout): (Box<dyn Write + Send>, bool) = if reserves_stdout {
-        (Box::new(io::stderr()), color_stderr)
+    let color_stdout = if reserves_stdout {
+        color_stderr
     } else {
-        (Box::new(io::stdout()), io::stdout().is_terminal())
+        io::stdout().is_terminal()
     };
     let output = if color_stdout || color_stderr {
         Stdio::piped
@@ -318,21 +322,16 @@ async fn run_game(
     let mut requests = StopRequests::take_over().await?;
     let mut forwarding = JoinSet::new();
     let mut running_game: Option<oneshot::Sender<()>> = None;
-    if flags.console {
-        #[cfg(unix)]
-        {
-            let directory = &command.working_directory;
-            let socket = ConsoleSocket::open(directory)
-                .with_context(|| format!("cannot open a console in {}", directory.display()))?;
-            command.env.extend([socket.env()]);
-            let (running, game_ended) = oneshot::channel();
-            running_game = Some(running);
-            let commands = console::read_lines(io::BufReader::new(io::stdin()));
-            forwarding.spawn(console::connect(socket, commands, io::stdout(), game_ended));
-        }
-        #[cfg(not(unix))]
-        bail!("--console is not available on Windows");
-    }
+    #[cfg(unix)]
+    let socket = if flags.has_console() {
+        let directory = &command.working_directory;
+        let socket = ConsoleSocket::open(directory)
+            .with_context(|| format!("cannot open a console in {}", directory.display()))?;
+        command.env.extend([socket.env()]);
+        Some(socket)
+    } else {
+        None
+    };
 
     let mut game = GameProcess::spawn(&command, running, output)
         .with_context(|| format!("cannot start {}", command.executable.display()))?;
@@ -342,23 +341,51 @@ async fn run_game(
         writeln!(io::stdout(), "{}", serde_json::to_string(&info)?)?;
     }
 
+    #[cfg_attr(not(unix), expect(unused_variables))]
+    let (mut prompt, commands) = if shows_prompt(flags) {
+        let files = InstanceFiles::new(context.paths(), instance);
+        let (prompt, commands) = ConsolePrompt::open(&instance.name, files, theme.clone())?;
+        (Some(prompt), Some(commands))
+    } else {
+        (None, None)
+    };
+    #[cfg(unix)]
+    if let Some(socket) = socket {
+        let (running, game_ended) = oneshot::channel();
+        running_game = Some(running);
+        let commands =
+            commands.unwrap_or_else(|| console::read_lines(io::BufReader::new(io::stdin())));
+        let answers: Box<dyn Write + Send> = match &prompt {
+            Some(prompt) => Box::new(prompt.answer_writer()),
+            None => Box::new(io::stdout()),
+        };
+        forwarding.spawn(console::connect(socket, commands, answers, game_ended));
+    }
+
+    let log_to = |sink: fn() -> Box<dyn Write + Send>| match &prompt {
+        Some(prompt) => Box::new(prompt.text_writer()),
+        None => sink(),
+    };
     if let Some(stdout) = game.take_stdout() {
-        let theme = theme.clone();
+        let sink = log_to(if reserves_stdout {
+            || Box::new(io::stderr())
+        } else {
+            || Box::new(io::stdout())
+        });
         forwarding.spawn(forward_stream(
             stdout,
-            game_stdout,
-            theme,
+            sink,
+            theme.clone(),
             color_stdout,
             false,
         ));
     }
 
     if let Some(stderr) = game.take_stderr() {
-        let theme = theme.clone();
         forwarding.spawn(forward_stream(
             stderr,
-            io::stderr(),
-            theme,
+            log_to(|| Box::new(io::stderr())),
+            theme.clone(),
             color_stderr,
             true,
         ));
@@ -372,18 +399,19 @@ async fn run_game(
     };
     let request = tokio::select! {
         biased;
-        request = requests.next() => request,
+        request = next_request(&mut requests, &mut prompt) => request,
         code = finished => return code,
     };
 
-    let style = Style::stderr(theme);
-    eprintln!(
-        "{}",
-        style.warning(match request {
-            StopRequest::Interrupt => "stopping the game, press Ctrl-C again to kill it",
-            StopRequest::Terminate => "stopping the game",
-        })
-    );
+    let notice = match request {
+        StopRequest::Interrupt => "stopping the game, press Ctrl-C again to kill it",
+        StopRequest::Terminate => "stopping the game",
+    };
+    match &prompt {
+        Some(prompt) => prompt.print(theme.warning.wrap(notice)),
+        None => eprintln!("{}", Style::stderr(&theme).warning(notice)),
+    }
+
     let stopped = async {
         game.stop(EXIT_PATIENCE).await?;
         running_game.take();
@@ -392,14 +420,36 @@ async fn run_game(
     };
     tokio::select! {
         result = stopped => result?,
-        _ = requests.next() => {
+        _ = next_request(&mut requests, &mut prompt) => {
             game.kill().await?;
         }
     }
 
+    drop(prompt);
     match request {
         StopRequest::Interrupt => Ok(INTERRUPTED),
         StopRequest::Terminate => stop_request::exit_terminated(),
+    }
+}
+
+fn shows_prompt(flags: &LaunchFlags) -> bool {
+    flags.has_console() && !flags.json && io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+async fn next_request(
+    requests: &mut StopRequests,
+    prompt: &mut Option<ConsolePrompt>,
+) -> StopRequest {
+    let interrupted = async {
+        match prompt {
+            Some(prompt) => prompt.interrupted().await,
+            None => future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        request = requests.next() => request,
+        () = interrupted => StopRequest::Interrupt,
     }
 }
 

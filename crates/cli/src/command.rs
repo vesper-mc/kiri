@@ -93,17 +93,17 @@ pub fn parse(commands: &Commands, candidates: &Candidates, input: &str) -> Resul
     }
 }
 
-struct CommandInput;
+pub(crate) struct CommandInput;
 
-impl Argument<Candidates, Action> for CommandInput {
+impl<S: 'static, O: 'static> Argument<S, O> for CommandInput {
     type Value = String;
     type Error = std::convert::Infallible;
 
-    fn parse(&self, reader: &mut Reader, _: Ctx) -> Result<String, Self::Error> {
+    fn parse(&self, reader: &mut Reader, _: &Context<'_, S, O>) -> Result<String, Self::Error> {
         Ok(reader.read_rest().to_string())
     }
 
-    fn suggest(&self, typed: &str, ctx: Ctx, out: &mut Vec<Suggestion>) {
+    fn suggest(&self, typed: &str, ctx: &Context<'_, S, O>, out: &mut Vec<Suggestion>) {
         out.extend(ctx.commands().suggest(ctx.source, typed, typed.len()).items);
     }
 

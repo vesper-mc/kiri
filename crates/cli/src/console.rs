@@ -1,17 +1,23 @@
+pub mod answer;
+pub mod commands;
+pub mod prompt;
+pub mod view;
+
+#[cfg(unix)]
 use std::{
     future,
-    io::{self, BufRead, Write},
-    thread,
+    io::{self, Write},
 };
+use std::{io::BufRead, thread};
 
+#[cfg(unix)]
 use kiri_core::launch::console::ConsoleSocket;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+#[cfg(unix)]
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::unix::{OwnedReadHalf, OwnedWriteHalf},
-    sync::{
-        mpsc::{UnboundedReceiver, unbounded_channel},
-        oneshot,
-    },
+    sync::oneshot,
 };
 
 /// Uses a thread of its own because reading from a terminal cannot be cancelled: it must not keep kiri from exiting.
@@ -30,6 +36,7 @@ pub fn read_lines(mut input: impl BufRead + Send + 'static) -> UnboundedReceiver
 }
 
 /// Ends when the game closes the connection, or when `game_ended` resolves before the game has connected.
+#[cfg(unix)]
 pub async fn connect(
     socket: ConsoleSocket,
     commands: UnboundedReceiver<Vec<u8>>,
@@ -52,6 +59,7 @@ pub async fn connect(
     }
 }
 
+#[cfg(unix)]
 async fn send(
     mut commands: UnboundedReceiver<Vec<u8>>,
     mut to_game: OwnedWriteHalf,
@@ -67,6 +75,7 @@ async fn send(
     Ok(())
 }
 
+#[cfg(unix)]
 async fn receive(from_game: OwnedReadHalf, mut answers: impl Write) -> io::Result<()> {
     let mut reader = BufReader::new(from_game);
     let mut line = Vec::new();

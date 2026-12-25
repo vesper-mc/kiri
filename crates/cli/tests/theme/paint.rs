@@ -1,6 +1,7 @@
 use kiri_cli::{
+    shell::PROMPT,
     theme::Theme,
-    theme::paint::{Frame, PROMPT, Painted, paint, settle},
+    theme::paint::{Frame, Painted, erase, paint, settle},
     theme::palettes,
 };
 
@@ -12,6 +13,7 @@ fn frame<'a>(
     theme: &'a Theme,
 ) -> Frame<'a> {
     Frame {
+        prompt: PROMPT,
         text,
         cursor,
         matched: text.len(),
@@ -182,4 +184,35 @@ fn resize_recomputes_the_previous_row_from_the_new_width() {
 
     let grown = paint(&frame("abcdefgh", 8, &[], 80, &default), &mut painted);
     assert!(grown.starts_with("\r\x1b[J"), "{grown:?}");
+}
+
+#[test]
+fn erasing_clears_from_the_start_of_the_prompt() {
+    let default = Theme::default();
+    let mut painted = Painted::default();
+    let text = "a".repeat(30);
+    paint(&frame(&text, 30, &[], 20, &default), &mut painted);
+
+    assert_eq!(erase(20, &mut painted), "\r\x1b[1A\x1b[J");
+}
+
+#[test]
+fn erasing_does_nothing_when_nothing_is_painted() {
+    let default = Theme::default();
+    let mut painted = Painted::default();
+
+    assert_eq!(erase(80, &mut painted), "");
+    paint(&frame("run", 3, &[], 80, &default), &mut painted);
+    erase(80, &mut painted);
+    assert_eq!(erase(80, &mut painted), "");
+}
+
+#[test]
+fn a_paint_after_settling_starts_on_its_own_row() {
+    let default = Theme::default();
+    let mut painted = Painted::default();
+    let text = "a".repeat(30);
+    settle(&frame(&text, 30, &[], 20, &default), &mut painted);
+
+    assert!(paint(&frame("", 0, &[], 20, &default), &mut painted).starts_with("\r\x1b[J"));
 }

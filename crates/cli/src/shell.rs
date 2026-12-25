@@ -1,4 +1,5 @@
 pub mod cells;
+pub mod completer;
 pub mod editor;
 pub mod history;
 pub mod line_reader;
@@ -15,9 +16,9 @@ use crate::{
     command::action::Action,
     command::candidates::Candidates,
     command::execute::execute,
-    command::launch_flags::LaunchFlags,
     command::{self, Commands},
     context::Context,
+    shell::completer::{CommandCompleter, Completer},
     shell::history::History,
     shell::line_reader::{LineReader, Outcome},
     shell::terminal::RawGuard,
@@ -27,6 +28,8 @@ use crate::{
     ui::error_message,
     ui::format,
 };
+
+pub const PROMPT: &str = "kiri> ";
 
 enum Flow {
     Continue,
@@ -104,7 +107,12 @@ fn read_line(
     theme: &Theme,
 ) -> Result<Option<String>> {
     let _raw = RawGuard::enter()?;
-    let mut reader = LineReader::new(commands, candidates, history, theme);
+    let mut reader = LineReader::new(
+        CommandCompleter::new(commands, candidates),
+        PROMPT,
+        history,
+        theme,
+    );
     let mut stdout = io::stdout();
     loop {
         stdout.write_all(reader.paint(terminal::size()).as_bytes())?;
@@ -131,7 +139,7 @@ fn read_line(
     }
 }
 
-fn settle(reader: &mut LineReader, stdout: &mut io::Stdout) -> io::Result<()> {
+fn settle(reader: &mut LineReader<impl Completer>, stdout: &mut io::Stdout) -> io::Result<()> {
     stdout.write_all(reader.settle(terminal::size().0).as_bytes())?;
     stdout.flush()
 }
@@ -165,19 +173,14 @@ async fn run_line(
     match command::parse(commands, candidates, input) {
         Ok(Action::Exit) => return Flow::Exit,
         Ok(Action::Clear) if interactive => print!("{CLEAR_SCREEN}"),
-        Ok(
-            Action::Launch {
-                flags: LaunchFlags { console: true, .. },
-                ..
-            }
-            | Action::Run {
-                flags: LaunchFlags { console: true, .. },
-                ..
-            },
-        ) => print_error(
-            context,
-            "--console needs stdin for itself; start it outside the shell with `kiri launch`",
-        ),
+        Ok(Action::Launch { flags, .. } | Action::Run { flags, .. })
+            if flags.has_console() && (flags.json || !interactive) =>
+        {
+            print_error(
+                context,
+                "this headless game would need stdin for its commands; start it outside the shell with `kiri launch`",
+            );
+        }
         Ok(action) => {
             run_action(context, action).await;
             *candidates = Candidates::load(context.paths().clone());
