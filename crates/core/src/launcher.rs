@@ -10,12 +10,15 @@ use kiri_loader::{
 use kiri_meta::{
     assets::AssetIndex,
     loader::{Loader, LoaderKind},
+    profile::VersionProfile,
     rules::Environment,
+    side::Side,
     version::Version,
 };
 use kiri_net::event::EventSender;
 
 use crate::{
+    dedicated_server::{self, ServerLaunch},
     error::{Error, Result},
     install::{Installer, assets, runtime::RuntimeInstaller, versions},
     instance::Instance,
@@ -127,7 +130,7 @@ impl<'a> Launcher<'a> {
             "preparing instance {}",
             instance.name,
         );
-        let (base, offline) = self.prepare_base(&instance.version).await?;
+        let (base, offline) = self.prepare_base(&instance.version, Side::Client).await?;
         tracing::debug!(
             elapsed = ?truncate_to_millis(stage.elapsed()),
             offline,
@@ -156,7 +159,9 @@ impl<'a> Launcher<'a> {
         }
         stage.reset();
 
-        let asset_index = self.ready_asset_index(instance, &version).await?;
+        let asset_index = self
+            .ready_asset_index(&version, options.resources(instance, self.paths))
+            .await?;
         let natives = self.paths.natives(&version.id);
         fs::create_dir_all(&natives).map_err(|source| Error::io(natives, source))?;
         tracing::debug!(elapsed = ?truncate_to_millis(stage.elapsed()), "prepared assets and natives");
@@ -174,11 +179,37 @@ impl<'a> Launcher<'a> {
         .command())
     }
 
-    async fn ready_asset_index(
+    pub async fn prepare_server(
         &self,
         instance: &Instance,
-        version: &Version,
-    ) -> Result<AssetIndex> {
+        options: &LaunchOptions,
+    ) -> Result<LaunchCommand> {
+        if let Some(loader) = &instance.loader {
+            dedicated_server::ensure_loader_supported(loader.kind)?;
+        }
+
+        let (version, offline) = self.prepare_base(&instance.version, Side::Server).await?;
+        let java_executable = self.java_executable(instance, &version, offline).await?;
+        let loader_profile = match &instance.loader {
+            Some(loader) => Some(
+                self.loader_profile(&version.id, loader, Side::Server, &java_executable, offline)
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(ServerLaunch {
+            version: &version,
+            loader_profile: loader_profile.as_ref(),
+            instance,
+            paths: self.paths,
+            environment: &Environment::host(),
+            java_executable: &java_executable,
+            options,
+        }
+        .command())
+    }
+
+    async fn ready_asset_index(&self, version: &Version, resources: PathBuf) -> Result<AssetIndex> {
         let file = self.paths.asset_index(&version.asset_index.id);
         let contents = tokio::fs::read(&file)
             .await
@@ -189,16 +220,15 @@ impl<'a> Launcher<'a> {
         }
 
         let paths = self.paths.clone();
-        let directory = paths.instance_resources(&instance.id);
         tokio::task::spawn_blocking(move || {
-            assets::lay_out_by_name(&index, &paths, &directory)?;
+            assets::lay_out_by_name(&index, &paths, &resources)?;
             Ok(index)
         })
         .await?
     }
 
-    async fn prepare_base(&self, version_id: &str) -> Result<(Version, bool)> {
-        let installer = Installer::new(self.client, self.paths, self.events);
+    async fn prepare_base(&self, version_id: &str, side: Side) -> Result<(Version, bool)> {
+        let installer = Installer::new(self.client, self.paths, self.events).with_side(side);
         if self.offline {
             let base = installer.verify_installed(version_id).await?;
             return Ok((base, true));
@@ -238,28 +268,45 @@ impl<'a> Launcher<'a> {
         let Some(loader) = loader else {
             return Ok(base.clone());
         };
+        let loader_profile = self
+            .loader_profile(&base.id, loader, Side::Client, java_executable, offline)
+            .await?;
+        Ok(profile::merge(base, &loader_profile))
+    }
+
+    async fn loader_profile(
+        &self,
+        game_version: &str,
+        loader: &Loader,
+        side: Side,
+        java_executable: &std::path::Path,
+        offline: bool,
+    ) -> Result<VersionProfile> {
         let loader_paths = self.paths.loader();
-        if offline {
-            let loader_profile = kiri_loader::load_installed(
+        let load_installed = || {
+            kiri_loader::load_installed(
                 &loader_paths,
                 self.events,
+                side,
                 loader.kind,
-                &base.id,
+                game_version,
                 &loader.version,
             )
-            .await?;
-            return Ok(profile::merge(base, &loader_profile));
+        };
+        if offline {
+            return Ok(load_installed().await?);
         }
 
         let result = match loader.kind {
             LoaderKind::Fabric => {
-                let mut installer = FabricInstaller::new(self.client, &loader_paths, self.events);
+                let mut installer =
+                    FabricInstaller::new(self.client, &loader_paths, self.events).with_side(side);
                 if let Some(meta_url) = self.fabric_meta_url {
                     installer = installer.with_meta_url(meta_url);
                 }
 
                 installer
-                    .install(&base.id, &loader.version)
+                    .install(game_version, &loader.version)
                     .await
                     .map_err(Error::from)
             }
@@ -270,18 +317,19 @@ impl<'a> Launcher<'a> {
                 }
 
                 installer
-                    .install(&base.id, &loader.version, java_executable)
+                    .install(game_version, &loader.version, java_executable)
                     .await
                     .map_err(Error::from)
             }
             LoaderKind::Quilt => {
-                let mut installer = QuiltInstaller::new(self.client, &loader_paths, self.events);
+                let mut installer =
+                    QuiltInstaller::new(self.client, &loader_paths, self.events).with_side(side);
                 if let Some(meta_url) = self.quilt_meta_url {
                     installer = installer.with_meta_url(meta_url);
                 }
 
                 installer
-                    .install(&base.id, &loader.version)
+                    .install(game_version, &loader.version)
                     .await
                     .map_err(Error::from)
             }
@@ -292,17 +340,16 @@ impl<'a> Launcher<'a> {
                 }
 
                 installer
-                    .install(&base.id, &loader.version, java_executable)
+                    .install(game_version, &loader.version, java_executable)
                     .await
                     .map_err(Error::from)
             }
         };
-        let loader_profile = match result {
-            Ok(loader_profile) => loader_profile,
+        match result {
             Err(error @ Error::Loader(kiri_loader::Error::Net(kiri_net::Error::Http { .. })))
                 if matches!(loader.kind, LoaderKind::Forge | LoaderKind::NeoForge)
                     && loader_paths
-                        .loader_profile(loader.kind, &base.id, &loader.version)?
+                        .loader_profile(loader.kind, game_version, &loader.version)?
                         .is_file() =>
             {
                 tracing::warn!(
@@ -310,18 +357,10 @@ impl<'a> Launcher<'a> {
                     "could not reach {} server; launching from local profile",
                     loader.kind,
                 );
-                kiri_loader::load_installed(
-                    &loader_paths,
-                    self.events,
-                    loader.kind,
-                    &base.id,
-                    &loader.version,
-                )
-                .await?
+                Ok(load_installed().await?)
             }
-            Err(error) => return Err(error),
-        };
-        Ok(profile::merge(base, &loader_profile))
+            result => result,
+        }
     }
 
     async fn java_executable(

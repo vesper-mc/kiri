@@ -14,7 +14,8 @@ use std::{
 };
 
 use kiri_meta::{
-    assets::AssetIndex, libraries, manifest::VersionEntry, rules::Environment, version::Version,
+    assets::AssetIndex, libraries, manifest::VersionEntry, rules::Environment, side::Side,
+    version::Version,
 };
 use kiri_net::{
     download::{Download, bytes_match_sha1, download_all, read_or_download, verify_all},
@@ -34,6 +35,7 @@ pub struct Installer<'a> {
     events: &'a EventSender,
     environment: Environment<'static>,
     resources_url: &'a str,
+    side: Side,
 }
 
 struct NativeJar {
@@ -49,7 +51,12 @@ impl<'a> Installer<'a> {
             events,
             environment: Environment::host(),
             resources_url: RESOURCES_URL,
+            side: Side::Client,
         }
+    }
+
+    pub fn with_side(self, side: Side) -> Self {
+        Self { side, ..self }
     }
 
     pub fn with_resources_url(self, resources_url: &'a str) -> Self {
@@ -71,6 +78,12 @@ impl<'a> Installer<'a> {
             )
             .await?,
         )?;
+        if self.side.is_server() {
+            let jar = self.server_download(&version)?;
+            download_all(self.client, &[jar], self.events).await?;
+            return Ok(version);
+        }
+
         let index_ref = &version.asset_index;
         kiri_fs::safe_segment(&index_ref.id)?;
         let index: AssetIndex = serde_json::from_slice(
@@ -112,6 +125,12 @@ impl<'a> Installer<'a> {
             Err(source) => return Err(Error::io(version_path, source)),
         };
         let version: Version = serde_json::from_slice(&version_bytes)?;
+        if self.side.is_server() {
+            let jar = self.server_download(&version)?;
+            verify_all(&[jar], self.events).await?;
+            return Ok(version);
+        }
+
         let index_ref = &version.asset_index;
         kiri_fs::safe_segment(&index_ref.id)?;
         let index_path = self.paths.asset_index(&index_ref.id);
@@ -139,6 +158,22 @@ impl<'a> Installer<'a> {
 
         self.finish_install(&version, &index).await?;
         Ok(version)
+    }
+
+    fn server_download<'v>(&self, version: &'v Version) -> Result<Download<'v>> {
+        let server = version
+            .downloads
+            .server
+            .as_ref()
+            .ok_or_else(|| Error::ServerUnavailable {
+                version: version.id.clone(),
+            })?;
+        Ok(Download {
+            url: (&server.url).into(),
+            path: self.paths.server_jar(&version.id),
+            sha1: Some(&server.sha1),
+            size: Some(server.size),
+        })
     }
 
     fn collect_downloads<'v>(

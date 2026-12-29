@@ -19,6 +19,7 @@ use tokio::{
 
 const PATIENT: Duration = Duration::from_secs(20);
 const SIGKILL: i32 = 9;
+const LOCKS: [&str; 2] = ["running", "client"];
 
 fn spawn_script(dir: &Path, body: &str) -> GameProcess {
     let command = LaunchCommand {
@@ -27,8 +28,8 @@ fn spawn_script(dir: &Path, body: &str) -> GameProcess {
         working_directory: dir.to_owned(),
         env: BTreeMap::from([("GREETING".to_owned(), "hello".to_owned())]),
     };
-    let running = FileLock::shared(dir.join("running")).unwrap();
-    GameProcess::spawn(&command, running, Stdio::piped).unwrap()
+    let locks = LOCKS.map(|name| FileLock::shared(dir.join(name)).unwrap());
+    GameProcess::spawn(&command, locks.into(), Stdio::piped).unwrap()
 }
 
 async fn first_line(stdout: ChildStdout) -> String {
@@ -103,25 +104,25 @@ async fn stopping_or_killing_an_ended_game_reports_how_it_ended() {
     assert_eq!(game.kill().await.unwrap().code(), Some(3));
 }
 
+fn free_locks(dir: &Path) -> usize {
+    LOCKS
+        .iter()
+        .filter(|name| FileLock::try_exclusive(dir.join(name)).unwrap().is_some())
+        .count()
+}
+
 #[tokio::test]
-async fn the_running_lock_is_free_once_the_game_is_gone() {
+async fn the_locks_are_free_once_the_game_is_gone() {
     let dir = common::fresh_dir("game-process-lock");
     let mut game = spawn_script(&dir, "echo ready; while :; do sleep 0.05; done");
     first_line(game.take_stdout().unwrap()).await;
-    assert!(
-        FileLock::try_exclusive(dir.join("running"))
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(free_locks(&dir), 0);
 
     game.kill().await.unwrap();
     drop(game);
 
     let freed = tokio::time::timeout(PATIENT, async {
-        while FileLock::try_exclusive(dir.join("running"))
-            .unwrap()
-            .is_none()
-        {
+        while free_locks(&dir) < LOCKS.len() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     });

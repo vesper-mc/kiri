@@ -4,7 +4,7 @@ use std::fs;
 
 use common::fresh_dir;
 use kiri_loader::{Error, LoaderPaths, load_installed};
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -64,9 +64,16 @@ async fn load_installed_verifies_cached_profile_and_libraries_including_local_ja
     .unwrap();
     let (events, _receiver) = unbounded_channel();
 
-    let profile = load_installed(&paths, &events, LoaderKind::Fabric, "1.20.1", "0.16.9")
-        .await
-        .unwrap();
+    let profile = load_installed(
+        &paths,
+        &events,
+        Side::Client,
+        LoaderKind::Fabric,
+        "1.20.1",
+        "0.16.9",
+    )
+    .await
+    .unwrap();
 
     assert_eq!(profile.id, "fabric-loader-0.16.9-1.20.1");
 }
@@ -77,9 +84,16 @@ async fn load_installed_reports_not_installed_when_profile_is_missing() {
     let paths = LoaderPaths::new(&dir);
     let (events, _receiver) = unbounded_channel();
 
-    let error = load_installed(&paths, &events, LoaderKind::Fabric, "1.20.1", "0.16.9")
-        .await
-        .unwrap_err();
+    let error = load_installed(
+        &paths,
+        &events,
+        Side::Client,
+        LoaderKind::Fabric,
+        "1.20.1",
+        "0.16.9",
+    )
+    .await
+    .unwrap_err();
 
     assert!(matches!(
         error,
@@ -117,9 +131,16 @@ async fn load_installed_reports_missing_library_jar() {
     .unwrap();
     let (events, _receiver) = unbounded_channel();
 
-    let error = load_installed(&paths, &events, LoaderKind::Quilt, "1.21.1", "0.27.1")
-        .await
-        .unwrap_err();
+    let error = load_installed(
+        &paths,
+        &events,
+        Side::Client,
+        LoaderKind::Quilt,
+        "1.21.1",
+        "0.27.1",
+    )
+    .await
+    .unwrap_err();
 
     assert!(matches!(
         error,

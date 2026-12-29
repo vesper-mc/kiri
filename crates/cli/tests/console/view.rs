@@ -1,18 +1,19 @@
+use std::path::Path;
+
 use kiri_cli::{
-    console::commands::{ConsoleCommands, InstanceFiles},
+    console::commands::{ConsoleCommands, GameFiles},
     console::view::{ConsoleView, Request},
     shell::history::History,
     shell::terminal::{Input, Key},
     theme::Theme,
     theme::ansi::CLEAR_SCREEN,
 };
-use kiri_core::{instance::Instance, paths::Paths};
 
 const SIZE: (usize, usize) = (80, 24);
 const PROMPT: &str = "main> ";
 
 fn with_view(check: impl FnOnce(&mut ConsoleView)) {
-    let files = InstanceFiles::new(&Paths::new("/nowhere"), &Instance::new("main", "26.4"));
+    let files = GameFiles::new(Path::new("/nowhere"));
     let commands = ConsoleCommands::new(files);
     let mut history = History::default();
     let theme = Theme::default();
@@ -163,7 +164,7 @@ fn a_new_size_changes_where_the_prompt_starts() {
 
 #[test]
 fn closing_removes_the_prompt_and_keeps_what_was_printed() {
-    let files = InstanceFiles::new(&Paths::new("/nowhere"), &Instance::new("main", "26.4"));
+    let files = GameFiles::new(Path::new("/nowhere"));
     let commands = ConsoleCommands::new(files);
     let mut history = History::default();
     let theme = Theme::default();

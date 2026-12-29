@@ -6,7 +6,7 @@ import java.util.Set;
 
 record Command(String name, String argument) {
     private static final char SEPARATOR = ';';
-    private static final Set<String> WITH_FREE_TEXT = Set.of("chat", "command");
+    private static final Set<String> WITH_FREE_TEXT = Set.of("chat", "command", "type");
 
     static List<Command> parseLine(String line) {
         List<Command> commands = new ArrayList<>();

@@ -3,11 +3,13 @@ use std::fs;
 use kiri_core::{
     Error,
     backup::{adopt_world_backups, list_removed_instances, list_world_backups},
+    dedicated_server::eula,
     game_lock::hold_while_running,
     instance::{Instance, InstanceId},
     paths::Paths,
     registry::instance::InstanceRegistry,
 };
+use kiri_meta::side::Side;
 use kiri_registry::{PersistedRegistry, nameable::Nameable};
 
 use crate::common::{id, stored};
@@ -640,6 +642,7 @@ fn duplicate_copies_settings_mods_and_game_files_independently() {
             width: 1280,
             height: 720,
         }),
+        side: Side::Client,
         demo: true,
         quick_play: Some(kiri_core::instance::QuickPlay::Singleplayer(
             "World".to_owned(),
@@ -1114,4 +1117,51 @@ fn links_out_of_an_imported_game_dir_still_reach_their_target() {
 
     let linked = paths.instance_saves_dir(&imported.id).join("a.txt");
     assert_eq!(fs::read_to_string(linked).unwrap(), "shared");
+}
+
+fn registry_with_server(paths: &Paths) -> InstanceRegistry {
+    let mut registry = InstanceRegistry::load(paths).unwrap();
+    registry
+        .add(Instance {
+            side: Side::Server,
+            ..steve("server")
+        })
+        .unwrap();
+    registry
+}
+
+#[test]
+fn a_new_server_is_only_reachable_from_this_computer() {
+    let paths = paths("instance-server-properties");
+    fs::create_dir_all(paths.root()).unwrap();
+    fs::write(paths.default_options(), "fov:1.0\n").unwrap();
+
+    registry_with_server(&paths);
+
+    let server = stored(&paths, "server");
+    assert!(server.side.is_server());
+    assert_eq!(
+        fs::read_to_string(paths.instance_server_properties(&server.id)).unwrap(),
+        "server-ip=127.0.0.1\nonline-mode=false\nwhite-list=false\n"
+    );
+    assert!(!paths.instance_options(&server.id).exists());
+}
+
+#[test]
+fn an_accepted_eula_is_neither_duplicated_nor_exported() {
+    let paths = paths("instance-server-eula");
+    let mut registry = registry_with_server(&paths);
+    let server = stored(&paths, "server");
+    eula::accept(&paths.instance_game_dir(&server.id)).unwrap();
+
+    let copy = registry.duplicate("server", "copy").unwrap();
+    let archive = paths.root().join("server.zip");
+    registry.export("server", &archive).unwrap();
+    let imported = registry.import(&archive, "imported").unwrap();
+
+    for instance in [copy, imported] {
+        assert!(instance.side.is_server());
+        assert!(paths.instance_server_properties(&instance.id).is_file());
+        assert!(!eula::is_accepted(&paths.instance_game_dir(&instance.id)).unwrap());
+    }
 }

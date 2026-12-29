@@ -7,7 +7,7 @@ use kiri_loader::{
     Error, LoaderPaths,
     fabric::{self, FabricInstaller, FabricVersion},
 };
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 use kiri_net::http;
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
@@ -222,4 +222,32 @@ fn cached_versions_is_empty_for_an_invalid_cache() {
 fn cached_versions_is_empty_for_an_unsafe_game_version() {
     let paths = LoaderPaths::new(fresh_dir("fabric-cached-versions-unsafe"));
     assert!(fabric::cached_versions(&paths, "../evil").is_empty());
+}
+
+#[tokio::test]
+async fn the_server_side_uses_the_server_profile() {
+    let server = Server::routes(|_| {
+        vec![(
+            "/v2/versions/loader/1.20.1/0.16.9/server/json".to_owned(),
+            br#"{"id": "server", "mainClass": "KnotServer", "libraries": []}"#.to_vec(),
+        )]
+    })
+    .await;
+    let paths = LoaderPaths::new(fresh_dir("fabric-server-side"));
+    let (events, _receiver) = unbounded_channel();
+
+    let profile = FabricInstaller::new(&http::client().unwrap(), &paths, &events)
+        .with_meta_url(&server.url)
+        .with_side(Side::Server)
+        .install("1.20.1", "0.16.9")
+        .await
+        .unwrap();
+
+    assert_eq!(profile.main_class.as_deref(), Some("KnotServer"));
+    assert!(
+        paths
+            .side_profile(Side::Server, LoaderKind::Fabric, "1.20.1", "0.16.9")
+            .unwrap()
+            .is_file()
+    );
 }

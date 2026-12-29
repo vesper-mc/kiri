@@ -41,6 +41,7 @@ pub struct AssetIndexRef {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Downloads {
     pub client: Download,
+    pub server: Option<Download>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

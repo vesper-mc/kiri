@@ -1,14 +1,14 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kiri_command::{
     Command, CommandManager, Completion, Greedy, HelpPage, Suggestion, U32, Word, help_target,
 };
-use kiri_core::{instance::Instance, options::Options, paths::Paths, server};
+use kiri_core::{options::Options, server};
 
 use crate::{command::CommandInput, shell::completer::Completer};
 
 const SEPARATOR: char = ';';
-const WITH_FREE_TEXT: [&str; 2] = ["chat", "command"];
+const WITH_FREE_TEXT: [&str; 3] = ["chat", "command", "type"];
 const OPTION_PREFIX: &str = "key_";
 const KEY_PREFIX: &str = "key.";
 const UNBOUND: &str = "key.keyboard.unknown";
@@ -21,10 +21,10 @@ const EVENTS: [(&str, &str); 6] = [
     ("chat", "A chat message arrives"),
 ];
 
-type Node = Command<InstanceFiles, ConsoleAction>;
-type Words = Word<InstanceFiles, ConsoleAction>;
+type Node = Command<GameFiles, ConsoleAction>;
+type Words = Word<GameFiles, ConsoleAction>;
 
-pub struct InstanceFiles {
+pub struct GameFiles {
     options: PathBuf,
     servers: PathBuf,
 }
@@ -37,15 +37,15 @@ pub enum ConsoleAction {
 }
 
 pub struct ConsoleCommands {
-    commands: CommandManager<InstanceFiles, ConsoleAction>,
-    files: InstanceFiles,
+    commands: CommandManager<GameFiles, ConsoleAction>,
+    files: GameFiles,
 }
 
-impl InstanceFiles {
-    pub fn new(paths: &Paths, instance: &Instance) -> Self {
+impl GameFiles {
+    pub fn new(game_directory: &Path) -> Self {
         Self {
-            options: paths.instance_options(&instance.id),
-            servers: paths.instance_servers(&instance.id),
+            options: game_directory.join("options.txt"),
+            servers: game_directory.join("servers.dat"),
         }
     }
 
@@ -69,7 +69,7 @@ impl InstanceFiles {
 }
 
 impl ConsoleCommands {
-    pub fn new(files: InstanceFiles) -> Self {
+    pub fn new(files: GameFiles) -> Self {
         Self {
             commands: build(),
             files,
@@ -132,7 +132,7 @@ fn name_of(command: &str) -> &str {
     command.split_whitespace().next().unwrap_or("")
 }
 
-fn build() -> CommandManager<InstanceFiles, ConsoleAction> {
+fn build() -> CommandManager<GameFiles, ConsoleAction> {
     CommandManager::new(vec![
         Command::literal("connect").help("Join a server").then(
             sent(Command::arg(
@@ -164,6 +164,10 @@ fn build() -> CommandManager<InstanceFiles, ConsoleAction> {
             .help("Press a key for a number of ticks")
             .example("tap forward 20; tap jump")
             .then(sent(key()).then(ticks().help("20 are one second (1 by default)"))),
+        Command::literal("type")
+            .help("Type text into the selected text field")
+            .example("tap chat; wait screen; type hello")
+            .then(sent(Command::arg("text", Greedy)).help("The rest of the line, ; included")),
         view("turn", "Turn the view by an angle"),
         view("look", "Turn the view to an angle"),
         sent(Command::literal("state")).help("Show the position, view, health and open screen"),
@@ -199,7 +203,7 @@ fn sent(node: Node) -> Node {
 
 fn key() -> Node {
     Command::arg("key", Words::new().suggests(|ctx| ctx.source.keys()))
-        .help("Name of a key mapping, such as attack, use or jump")
+        .help("A key mapping (attack, hotbar.1) or a key itself (keyboard.enter, mouse.left)")
 }
 
 fn ticks() -> Node {

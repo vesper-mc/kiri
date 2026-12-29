@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use kiri_command::{Argument, Command, Many, Reader, Suggestion, U32, Word, quote_argv};
 use kiri_core::{
     Error as CoreError, backup,
@@ -13,7 +13,7 @@ use kiri_core::{
     world,
 };
 use kiri_loader::{fabric, forge, neoforge, quilt};
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 use kiri_mods::{
     content::ContentKind,
     manager::ModManager,
@@ -36,7 +36,7 @@ use crate::{
             StatusOutput, install, install_loader, require_version, spawn_summary, verify_version,
         },
         instance_names,
-        listed::loader_name,
+        listed::{loader_name, platform_name},
         loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
         migrate_flags::{MigrateFlagsArg, ParsedMigrateFlags},
         open, other_launcher,
@@ -148,7 +148,7 @@ pub fn settings_styled(instance: &Instance, theme: &Theme, colored: bool) -> Str
         Some(description) => style.text(description),
         None => style.muted("none"),
     };
-    let loader = loader_name(instance.loader.as_ref());
+    let loader = platform_name(instance);
     let loader_styled = if instance.loader.is_some() {
         style.service(&loader)
     } else {
@@ -230,10 +230,11 @@ pub async fn add(
     status: StatusOutput,
 ) -> Result<()> {
     let version = require_version(context, arguments.version).await?;
-    let vanilla = install(context, &version, status).await?;
+    let vanilla = install(context, &version, arguments.side, status).await?;
     let loader = install_loader(
         context,
         &version,
+        arguments.side,
         &arguments.loader,
         Some(&vanilla),
         None,
@@ -245,17 +246,28 @@ pub async fn add(
         .map_or_else(String::new, |loader| format!(", {loader}"));
     registry.add(Instance {
         loader,
+        side: arguments.side,
         ..Instance::new(&arguments.name, &version)
     })?;
     let theme = context.theme().current();
     let style = status.style(&theme);
     let detail = format!("({version}{loader_summary})");
+    let created = match arguments.side {
+        Side::Client => "created instance",
+        Side::Server => "created server",
+    };
     status.print(&format!(
         "{} {} {}",
-        style.info("created instance"),
+        style.info(created),
         style.accent(&arguments.name),
         style.muted(&detail),
     ));
+    if arguments.side.is_server() {
+        status.print(&style.muted(
+            "only this computer can join, without a Microsoft account; `options set` changes server-ip, online-mode and white-list",
+        ));
+    }
+
     Ok(())
 }
 
@@ -277,13 +289,14 @@ async fn edit(
             })?;
         }
         InstanceSetting::Version(version) => {
-            let vanilla = install(context, &version, StatusOutput::Stdout).await?;
+            let vanilla = install(context, &version, existing.side, StatusOutput::Stdout).await?;
             let loader = match &existing.loader {
                 Some(current) => {
                     let choice = choice_from_kind(current.kind);
                     install_loader(
                         context,
                         &version,
+                        existing.side,
                         &choice,
                         Some(&vanilla),
                         java,
@@ -301,11 +314,20 @@ async fn edit(
         InstanceSetting::Loader(choice) => {
             let vanilla = match choice {
                 LoaderChoice::Vanilla => None,
-                _ => Some(install(context, &existing.version, StatusOutput::Stdout).await?),
+                _ => Some(
+                    install(
+                        context,
+                        &existing.version,
+                        existing.side,
+                        StatusOutput::Stdout,
+                    )
+                    .await?,
+                ),
             };
             let loader = install_loader(
                 context,
                 &existing.version,
+                existing.side,
                 &choice,
                 vanilla.as_ref(),
                 java,
@@ -490,6 +512,10 @@ async fn migrate(
     args: MigrateArgs,
 ) -> Result<()> {
     let existing = find(&registry, &args.instance)?.clone();
+    if args.backup && existing.side.is_server() {
+        bail!("--backup does not cover the world of a server; copy it yourself first");
+    }
+
     if let Some(target) = &args.to {
         instance::validate_name(target)?;
         if registry.entries().get(target).is_some() {
@@ -510,7 +536,7 @@ async fn migrate(
                 choice_from_kind(loader.kind)
             })
     });
-    let target_loader_kind = loader_kind_of(&loader_choice);
+    let target_loader_kind = loader_choice.kind();
     let plans = plan_content_migrations(
         context,
         &existing,
@@ -574,10 +600,11 @@ async fn migrate(
         }
     }
 
-    let vanilla = install(context, &args.version, StatusOutput::Stdout).await?;
+    let vanilla = install(context, &args.version, existing.side, StatusOutput::Stdout).await?;
     let installed_loader = install_loader(
         context,
         &args.version,
+        existing.side,
         &loader_choice,
         Some(&vanilla),
         existing.java_path.as_deref(),
@@ -824,16 +851,6 @@ fn print_migration_plan(
     }
 }
 
-fn loader_kind_of(choice: &LoaderChoice) -> Option<LoaderKind> {
-    match choice {
-        LoaderChoice::Vanilla => None,
-        LoaderChoice::Fabric(_) => Some(LoaderKind::Fabric),
-        LoaderChoice::Forge(_) => Some(LoaderKind::Forge),
-        LoaderChoice::Quilt(_) => Some(LoaderKind::Quilt),
-        LoaderChoice::NeoForge(_) => Some(LoaderKind::NeoForge),
-    }
-}
-
 fn choice_from_kind(kind: LoaderKind) -> LoaderChoice {
     match kind {
         LoaderKind::Fabric => LoaderChoice::Fabric(None),
@@ -858,6 +875,7 @@ pub(crate) fn command() -> Node {
         .executes(|_| Ok(registry_action(RegistryAction::List)))
         .then(registry::list("List the instances", registry_action))
         .then(add_command())
+        .then(add_server_command())
         .then(edit_command())
         .then(migrate_command())
         .then(duplicate_command())
@@ -1153,18 +1171,25 @@ fn import_command() -> Node {
         )
 }
 
-fn adding(name: String, version: Option<String>, loader: LoaderChoice) -> Action {
+fn adding(name: String, version: Option<String>, loader: LoaderChoice, side: Side) -> Action {
     registry_action(RegistryAction::Add(InstanceAdd {
         name,
         version,
         loader,
+        side,
     }))
 }
 
 fn add_command() -> Node {
     let minecraft_version: MinecraftVersion = |ctx| Some(string(ctx, "version"));
-    let finish: Finish =
-        |ctx, loader| adding(string(ctx, "name"), Some(string(ctx, "version")), loader);
+    let finish: Finish = |ctx, loader| {
+        adding(
+            string(ctx, "name"),
+            Some(string(ctx, "version")),
+            loader,
+            Side::Client,
+        )
+    };
     Command::literal("add")
         .alias("new")
         .alias("create")
@@ -1172,7 +1197,14 @@ fn add_command() -> Node {
         .then(
             Command::arg("name", Word::new())
                 .help("Name for the new instance")
-                .executes(|ctx| Ok(adding(string(ctx, "name"), None, LoaderChoice::Vanilla)))
+                .executes(|ctx| {
+                    Ok(adding(
+                        string(ctx, "name"),
+                        None,
+                        LoaderChoice::Vanilla,
+                        Side::Client,
+                    ))
+                })
                 .then(
                     Command::arg("version", game_versions())
                         .help("Minecraft version; omit it to see the latest ones")
@@ -1181,6 +1213,39 @@ fn add_command() -> Node {
                         .then(forge_node(minecraft_version, finish))
                         .then(quilt_node(minecraft_version, finish))
                         .then(neoforge_node(minecraft_version, finish)),
+                ),
+        )
+}
+
+fn add_server_command() -> Node {
+    let minecraft_version: MinecraftVersion = |ctx| Some(string(ctx, "version"));
+    let finish: Finish = |ctx, loader| {
+        adding(
+            string(ctx, "name"),
+            Some(string(ctx, "version")),
+            loader,
+            Side::Server,
+        )
+    };
+    Command::literal("add-server")
+        .help("Create a server to run on this computer")
+        .then(
+            Command::arg("name", Word::new())
+                .help("Name for the new server")
+                .executes(|ctx| {
+                    Ok(adding(
+                        string(ctx, "name"),
+                        None,
+                        LoaderChoice::Vanilla,
+                        Side::Server,
+                    ))
+                })
+                .then(
+                    Command::arg("version", game_versions())
+                        .help("Minecraft version; omit it to see the latest ones")
+                        .executes(move |ctx| Ok(finish(ctx, LoaderChoice::Vanilla)))
+                        .then(fabric_node(minecraft_version, finish))
+                        .then(quilt_node(minecraft_version, finish)),
                 ),
         )
 }

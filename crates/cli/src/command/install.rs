@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use kiri_core::{
-    Error, install::Installer, install::runtime::RuntimeInstaller, install::versions, launch::java,
-    time::StopWatch,
+    Error, dedicated_server, install::Installer, install::runtime::RuntimeInstaller,
+    install::versions, launch::java, time::StopWatch,
 };
 use kiri_loader::{
     fabric::{self, FabricInstaller},
@@ -17,6 +17,7 @@ use kiri_loader::{
 use kiri_meta::{
     loader::Loader,
     manifest::{VersionEntry, VersionManifest},
+    side::Side,
     version::Version,
 };
 use kiri_net::event::Event;
@@ -75,7 +76,12 @@ pub async fn verify_version(context: &Context, version: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn install(context: &Context, version: &str, status: StatusOutput) -> Result<Version> {
+pub async fn install(
+    context: &Context,
+    version: &str,
+    side: Side,
+    status: StatusOutput,
+) -> Result<Version> {
     let stopwatch = StopWatch::new();
     let client = context.client()?;
     let manifest = versions::fetch_manifest(client, context.paths()).await?;
@@ -85,6 +91,7 @@ pub async fn install(context: &Context, version: &str, status: StatusOutput) -> 
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
     let installed = Installer::new(client, context.paths(), &events)
+        .with_side(side)
         .install(entry)
         .await;
     drop(events);
@@ -104,11 +111,18 @@ pub async fn install(context: &Context, version: &str, status: StatusOutput) -> 
 pub async fn install_loader(
     context: &Context,
     mc_version: &str,
+    side: Side,
     choice: &LoaderChoice,
     vanilla: Option<&Version>,
     java_path: Option<&Path>,
     status: StatusOutput,
 ) -> Result<Option<Loader>> {
+    if side.is_server()
+        && let Some(kind) = choice.kind()
+    {
+        dedicated_server::ensure_loader_supported(kind)?;
+    }
+
     let stopwatch = StopWatch::new();
     let client = context.client()?;
     let theme = context.theme().current();
@@ -122,6 +136,7 @@ pub async fn install_loader(
             let (events, receiver) = unbounded_channel();
             let summary = spawn_summary(receiver, theme.clone());
             let installed = FabricInstaller::new(client, &loader_paths, &events)
+                .with_side(side)
                 .install(mc_version, &resolved.version)
                 .await;
             drop(events);
@@ -170,6 +185,7 @@ pub async fn install_loader(
             let (events, receiver) = unbounded_channel();
             let summary = spawn_summary(receiver, theme.clone());
             let installed = QuiltInstaller::new(client, &loader_paths, &events)
+                .with_side(side)
                 .install(mc_version, &resolved.version)
                 .await;
             drop(events);

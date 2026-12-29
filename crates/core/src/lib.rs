@@ -1,6 +1,8 @@
 mod archive;
 pub mod backup;
+pub mod client;
 pub mod config;
+pub mod dedicated_server;
 pub mod error;
 pub mod game_file;
 pub mod game_lock;

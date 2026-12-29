@@ -223,7 +223,7 @@ fn classpath_deduplicates_by_group_artifact_classifier_keeping_first() {
         json!({ "name": "net.minecraftforge:forge:1.20.1-47.3.0:client", "url": "https://maven.minecraftforge.net/" }),
     ]);
 
-    let entries = libraries::classpath(&version, &LINUX, libraries_dir);
+    let entries = libraries::classpath(&version.libraries, &LINUX, libraries_dir);
     assert_eq!(
         entries,
         [

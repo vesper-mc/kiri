@@ -6,7 +6,7 @@ use kiri_core::{
     instance::{QuickPlay, Resolution},
     other_launcher::OtherLauncher,
 };
-use kiri_meta::manifest::VersionKind;
+use kiri_meta::{loader::LoaderKind, manifest::VersionKind, side::Side};
 use kiri_mods::content::ContentKind;
 
 use crate::command::launch_flags::LaunchFlags;
@@ -149,6 +149,7 @@ pub struct InstanceAdd {
     pub name: String,
     pub version: Option<String>,
     pub loader: LoaderChoice,
+    pub side: Side,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +183,18 @@ pub enum LoaderChoice {
     Forge(Option<String>),
     Quilt(Option<String>),
     NeoForge(Option<String>),
+}
+
+impl LoaderChoice {
+    pub fn kind(&self) -> Option<LoaderKind> {
+        match self {
+            Self::Vanilla => None,
+            Self::Fabric(_) => Some(LoaderKind::Fabric),
+            Self::Forge(_) => Some(LoaderKind::Forge),
+            Self::Quilt(_) => Some(LoaderKind::Quilt),
+            Self::NeoForge(_) => Some(LoaderKind::NeoForge),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

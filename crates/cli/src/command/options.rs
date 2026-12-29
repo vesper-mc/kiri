@@ -3,8 +3,10 @@ use std::{fs, io};
 use anyhow::{Context as _, Result, bail};
 use kiri_command::{Command, Suggestion, Word};
 use kiri_core::{
-    game_lock::require_stopped, options::Options, registry::instance::InstanceRegistry,
+    dedicated_server::properties::Properties, game_lock::require_stopped, instance::Instance,
+    options::Options, paths::Paths, registry::instance::InstanceRegistry,
 };
+use kiri_meta::side::Side;
 
 use crate::{
     command::{
@@ -25,11 +27,10 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
     let style = Style::stdout(&theme);
     match action {
         OptionsAction::List { instance, key } => {
-            let options = Options::load(&paths.instance_options(&find(&instances, &instance)?.id))?;
-            let rows: Vec<Vec<String>> = options
-                .iter()
+            let rows: Vec<Vec<String>> = load(paths, find(&instances, &instance)?)?
+                .into_iter()
                 .filter(|(existing, _)| key.as_ref().is_none_or(|key| key == existing))
-                .map(|(key, value)| vec![key.to_owned(), value.to_owned()])
+                .map(|(key, value)| vec![key, value])
                 .collect();
             print_listing(&rows, "not set", &theme)?;
         }
@@ -40,10 +41,7 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
         } => {
             let stored = find(&instances, &instance)?;
             let _stopped = require_stopped(paths, stored)?;
-            let file = paths.instance_options(&stored.id);
-            let mut options = Options::load(&file)?;
-            options.set(&key, &value)?;
-            options.save(&file)?;
+            change(paths, stored, &key, &value)?;
             println!(
                 "{} {} {} {}",
                 style.info("set"),
@@ -54,6 +52,13 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
         }
         OptionsAction::SaveDefault { instance } => {
             let stored = find(&instances, &instance)?;
+            if stored.side.is_server() {
+                bail!(
+                    "{} is a server; only game options can be defaults",
+                    stored.name
+                );
+            }
+
             let file = paths.instance_options(&stored.id);
             if !file.is_file() {
                 bail!("{} has no options yet; launch it once first", stored.name);
@@ -88,15 +93,49 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
     Ok(())
 }
 
+fn load(paths: &Paths, instance: &Instance) -> kiri_core::Result<Vec<(String, String)>> {
+    match instance.side {
+        Side::Client => Options::load(&paths.instance_options(&instance.id)).map(|options| {
+            options
+                .iter()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect()
+        }),
+        Side::Server => {
+            Properties::load(&paths.instance_server_properties(&instance.id)).map(|properties| {
+                properties
+                    .iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect()
+            })
+        }
+    }
+}
+
+fn change(paths: &Paths, instance: &Instance, key: &str, value: &str) -> kiri_core::Result<()> {
+    match instance.side {
+        Side::Client => {
+            let file = paths.instance_options(&instance.id);
+            let mut options = Options::load(&file)?;
+            options.set(key, value)?;
+            options.save(&file)
+        }
+        Side::Server => {
+            let file = paths.instance_server_properties(&instance.id);
+            let mut properties = Properties::load(&file)?;
+            properties.set(key, value)?;
+            properties.save(&file)
+        }
+    }
+}
+
 fn option_names() -> Words {
     Words::new().suggests(|ctx: Ctx| {
         ctx.source
             .instance(ctx.get::<String>("instance"))
-            .and_then(|instance| {
-                Options::load(&ctx.source.paths.instance_options(&instance.id)).ok()
-            })
+            .and_then(|instance| load(&ctx.source.paths, instance).ok())
             .unwrap_or_default()
-            .iter()
+            .into_iter()
             .map(|(key, value)| Suggestion::described(key, value))
             .collect()
     })
@@ -112,7 +151,7 @@ pub(crate) fn command() -> Node {
     Command::literal("options")
         .alias("option")
         .alias("opt")
-        .help("Read and change the game options of an instance")
+        .help("Read and change the game options of an instance, or the properties of a server")
         .then(
             Command::literal("list")
                 .alias("ls")

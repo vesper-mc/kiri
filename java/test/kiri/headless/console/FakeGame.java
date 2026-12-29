@@ -68,6 +68,11 @@ final class FakeGame implements Game {
     }
 
     @Override
+    public void type(String text) {
+        calls.add("type " + text);
+    }
+
+    @Override
     public void turn(double yaw, double pitch) {
         look(this.yaw + yaw, this.pitch + pitch);
     }

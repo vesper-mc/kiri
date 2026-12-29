@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use kiri_core::instance::{Instance, InstanceId, QuickPlay, Resolution};
+use kiri_meta::side::Side;
 
 #[test]
 fn defaults_are_omitted_from_json() {
@@ -101,4 +102,23 @@ fn ids_are_plain_directory_names() {
     ["", ".", "..", "../x", "a/b", ".hidden", "a b", "a\\b", "ü"]
         .iter()
         .for_each(|text| assert_eq!(InstanceId::parse(text), None, "{text:?}"));
+}
+
+#[test]
+fn only_servers_store_their_side() {
+    let client = Instance::new("main", "1.20.1");
+    let server = Instance {
+        side: Side::Server,
+        ..client.clone()
+    };
+
+    assert!(!serde_json::to_string(&client).unwrap().contains("side"));
+    let stored = serde_json::to_string(&server).unwrap();
+    assert!(stored.contains(r#""side":"server""#));
+    assert!(
+        serde_json::from_str::<Instance>(&stored)
+            .unwrap()
+            .side
+            .is_server()
+    );
 }

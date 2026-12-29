@@ -1,9 +1,11 @@
 use crate::common::*;
 use kiri_cli::{
-    command::install::{StatusOutput, install, require_version},
+    command::action::LoaderChoice,
+    command::install::{StatusOutput, install, install_loader, require_version},
     context::Context,
 };
 use kiri_core::paths::Paths;
+use kiri_meta::side::Side;
 
 fn context_for(test: &str) -> Context {
     let data_home = data_home_with_installable_version(test);
@@ -36,7 +38,7 @@ async fn install_downloads_a_version_into_the_shared_store() {
     let data_home = data_home_with_installable_version("cli-install-store");
     let context = Context::new(Paths::new(data_home.join("kiri")));
 
-    install(&context, "1.0", StatusOutput::Stdout)
+    install(&context, "1.0", Side::Client, StatusOutput::Stdout)
         .await
         .unwrap();
 
@@ -50,11 +52,11 @@ async fn install_downloads_a_version_into_the_shared_store() {
 async fn install_is_idempotent() {
     let context = context_for("cli-install-twice");
 
-    install(&context, "1.0", StatusOutput::Stdout)
+    install(&context, "1.0", Side::Client, StatusOutput::Stdout)
         .await
         .unwrap();
 
-    install(&context, "1.0", StatusOutput::Stdout)
+    install(&context, "1.0", Side::Client, StatusOutput::Stdout)
         .await
         .unwrap();
 }
@@ -63,10 +65,27 @@ async fn install_is_idempotent() {
 async fn install_of_an_unknown_version_suggests_similar_ones() {
     let context = context_for("cli-install-unknown");
 
-    let error = install(&context, "9.9", StatusOutput::Stdout)
+    let error = install(&context, "9.9", Side::Client, StatusOutput::Stdout)
         .await
         .unwrap_err();
 
     assert!(error.to_string().starts_with("version not found: 9.9"));
     assert!(error.to_string().contains("latest release 1.0"));
+}
+
+#[tokio::test]
+async fn a_forge_server_cannot_be_installed_yet() {
+    let error = install_loader(
+        &Context::new(Paths::new("/nonexistent/kiri")),
+        "1.0",
+        Side::Server,
+        &LoaderChoice::Forge(None),
+        None,
+        None,
+        StatusOutput::Stdout,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("cannot run forge servers yet"));
 }

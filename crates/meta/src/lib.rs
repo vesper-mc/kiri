@@ -12,4 +12,5 @@ pub mod profile;
 pub mod quilt;
 pub mod rules;
 pub mod runtime;
+pub mod side;
 pub mod version;

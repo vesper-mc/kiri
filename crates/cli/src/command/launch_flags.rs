@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use kiri_command::{Argument, Reader, Suggestion};
 use kiri_core::{
@@ -16,6 +16,8 @@ pub struct LaunchFlags {
     pub offline: bool,
     pub json: bool,
     pub player: Option<String>,
+    pub client: Option<String>,
+    pub time_limit: Option<Duration>,
     pub options: LaunchOptions,
 }
 
@@ -28,6 +30,24 @@ impl LaunchFlags {
 
     pub fn has_console(&self) -> bool {
         cfg!(unix) && self.options.headless.is_some() && !self.dry_run
+    }
+
+    pub fn for_clients_only(&self) -> Option<&'static str> {
+        let options = &self.options;
+        [
+            ("--player", self.player.is_some()),
+            ("--client", self.client.is_some()),
+            ("--headless", options.headless.is_some()),
+            ("--demo", options.demo.is_some()),
+            ("--resolution", options.resolution.is_some()),
+            (
+                "--singleplayer, --multiplayer or --realms",
+                options.quick_play.is_some(),
+            ),
+            ("--quick-play-path", options.quick_play_path.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(flag, is_used)| is_used.then_some(flag))
     }
 }
 
@@ -43,7 +63,7 @@ const HEADLESS_MODES: [(&str, HeadlessMode, &str); 2] = [
         "Render without a window, for screenshots and mods that need it",
     ),
 ];
-const FLAGS: [(&str, &str); 14] = [
+const FLAGS: [(&str, &str); 16] = [
     ("--dry-run", "Print the full command instead of running it"),
     (
         "--offline",
@@ -58,6 +78,14 @@ const FLAGS: [(&str, &str); 14] = [
         "Run without a window, sound or rendering, controlled by commands (26.3 and newer)",
     ),
     ("--player", "Play offline under this name"),
+    (
+        "--client",
+        "Play offline under this name, with a game directory and log of its own",
+    ),
+    (
+        "--time-limit",
+        "Stop the game after a time such as 90s, 10m or 1h (exit code 124)",
+    ),
     ("--jvm-arg", "Add a JVM argument (repeatable)"),
     (
         "--env",
@@ -115,6 +143,21 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                     }
                     parsed.player = Some(read_non_empty(reader, "--player")?);
                 }
+                "--client" => {
+                    if parsed.client.is_some() {
+                        return Err("duplicate flag --client".to_owned());
+                    }
+
+                    parsed.client = Some(read_non_empty(reader, "--client")?);
+                }
+                "--time-limit" => {
+                    if parsed.time_limit.is_some() {
+                        return Err("duplicate flag --time-limit".to_owned());
+                    }
+
+                    let limit = read_value(reader, "--time-limit")?;
+                    parsed.time_limit = Some(parse_time_limit(&limit)?);
+                }
                 "--jvm-arg" => {
                     let argument = read_non_empty(reader, "--jvm-arg")?;
                     parsed.options.jvm_args.push(argument);
@@ -168,6 +211,10 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
         }
         if parsed.json && parsed.dry_run {
             return Err("--json and --dry-run cannot be used together".to_owned());
+        }
+
+        if parsed.client.is_some() && parsed.player.is_some() {
+            return Err("--client and --player cannot be used together".to_owned());
         }
 
         Ok(parsed)
@@ -279,6 +326,27 @@ fn parse_dimension(raw: &str, name: &str) -> Result<u32, String> {
     Ok(value)
 }
 
+fn parse_time_limit(raw: &str) -> Result<Duration, String> {
+    let seconds_per_unit = match raw.chars().last() {
+        Some('s') => Some(1),
+        Some('m') => Some(60),
+        Some('h') => Some(60 * 60),
+        _ => None,
+    };
+    seconds_per_unit
+        .and_then(|unit| {
+            raw[..raw.len() - 1]
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(unit)
+                .filter(|seconds| *seconds > 0)
+        })
+        .map(Duration::from_secs)
+        .ok_or_else(|| {
+            format!("invalid time limit '{raw}': expected a time such as 90s, 10m or 1h")
+        })
+}
+
 #[derive(Clone, Copy)]
 enum Expecting {
     Flag,
@@ -296,6 +364,7 @@ struct ScanState<'a> {
     json: bool,
     headless: bool,
     player: bool,
+    time_limit: bool,
     demo: bool,
     resolution: bool,
     quick_play: bool,
@@ -309,7 +378,8 @@ impl ScanState<'_> {
             "--offline" => !self.offline,
             "--json" => !self.json && !self.dry_run,
             "--headless" => !self.headless,
-            "--player" => !self.player,
+            "--player" | "--client" => !self.player,
+            "--time-limit" => !self.time_limit,
             "--jvm-arg" | "--env" => true,
             "--demo" | "--no-demo" => !self.demo,
             "--resolution" => !self.resolution,
@@ -351,6 +421,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         json: false,
         headless: false,
         player: false,
+        time_limit: false,
         demo: false,
         resolution: false,
         quick_play: false,
@@ -385,8 +456,9 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                     1
                 };
             }
-            "--player" | "--jvm-arg" | "--env" => {
-                state.player |= complete[index].0 == "--player";
+            "--player" | "--client" | "--time-limit" | "--jvm-arg" | "--env" => {
+                state.player |= matches!(complete[index].0.as_str(), "--player" | "--client");
+                state.time_limit |= complete[index].0 == "--time-limit";
                 if index + 1 >= complete.len() {
                     state.expecting = Expecting::Value;
                     return state;

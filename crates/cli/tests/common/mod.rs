@@ -110,18 +110,22 @@ pub fn shell_quote(value: &str) -> String {
 
 pub fn data_home_with_installable_version(test: &str) -> PathBuf {
     const CLIENT: &str = "client";
+    const SERVER: &str = "server";
     const INDEX: &str = r#"{"objects": {}}"#;
     let version_json = |url: &str| {
         format!(
             r#"{{"id": "1.0", "type": "release", "mainClass": "Main", "assets": "1",
                 "minecraftArguments": "--username ${{auth_player_name}} --uuid ${{auth_uuid}} --accessToken ${{auth_access_token}} --userType ${{user_type}}",
                 "assetIndex": {{"id": "1", "totalSize": 1, "sha1": "{}", "size": {}, "url": "{url}/index.json"}},
-                "downloads": {{"client": {{"sha1": "{}", "size": {}, "url": "{url}/client.jar"}}}},
+                "downloads": {{"client": {{"sha1": "{}", "size": {}, "url": "{url}/client.jar"}},
+                    "server": {{"sha1": "{}", "size": {}, "url": "{url}/server.jar"}}}},
                 "libraries": [{{"name": "org.lwjgl:lwjgl-sdl:3.4.3", "rules": [{{"action": "disallow"}}]}}]}}"#,
             sha1_hex(INDEX),
             INDEX.len(),
             sha1_hex(CLIENT),
-            CLIENT.len()
+            CLIENT.len(),
+            sha1_hex(SERVER),
+            SERVER.len()
         )
     };
     let url = serve_in_background(|url| {
@@ -129,6 +133,7 @@ pub fn data_home_with_installable_version(test: &str) -> PathBuf {
             ("/1.0.json".to_owned(), version_json(url)),
             ("/index.json".to_owned(), INDEX.to_owned()),
             ("/client.jar".to_owned(), CLIENT.to_owned()),
+            ("/server.jar".to_owned(), SERVER.to_owned()),
         ]
     });
     let data_home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
@@ -264,6 +269,21 @@ pub fn create_named_instance_with_java(
         let edited = kiri_in(data_home, &args);
         assert!(edited.status.success(), "{}", stderr(&edited));
     }
+}
+
+pub fn create_server_with_java(data_home: &std::path::Path, java: &str) {
+    for args in [
+        &["instance", "add-server", "server", "1.0"][..],
+        &["instance", "edit", "server", "java", java],
+    ] {
+        let output = kiri_in(data_home, args);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+}
+
+pub fn accept_eula(data_home: &std::path::Path, instance: &str) {
+    let game_dir = instance_dir(data_home, instance).join(".minecraft");
+    kiri_core::dedicated_server::eula::accept(&game_dir).unwrap();
 }
 
 pub fn kiri_with_input(data_home: &std::path::Path, input: &str) -> Output {

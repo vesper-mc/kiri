@@ -2,6 +2,7 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use kiri_meta::{
     fabric::LoaderEntry, loader::LoaderKind, profile::VersionProfile, rules::Environment,
+    side::Side,
 };
 use kiri_net::{cache, event::EventSender};
 
@@ -111,6 +112,7 @@ pub struct FabricInstaller<'a> {
     events: &'a EventSender,
     environment: Environment<'static>,
     meta_url: &'a str,
+    side: Side,
 }
 
 impl<'a> FabricInstaller<'a> {
@@ -125,11 +127,16 @@ impl<'a> FabricInstaller<'a> {
             events,
             environment: Environment::host(),
             meta_url: META_URL,
+            side: Side::Client,
         }
     }
 
     pub fn with_meta_url(self, meta_url: &'a str) -> Self {
         Self { meta_url, ..self }
+    }
+
+    pub fn with_side(self, side: Side) -> Self {
+        Self { side, ..self }
     }
 
     pub async fn install(
@@ -158,15 +165,19 @@ impl<'a> FabricInstaller<'a> {
     ) -> Result<VersionProfile> {
         let profile_path =
             self.paths
-                .loader_profile(LoaderKind::Fabric, game_version, loader_version)?;
+                .side_profile(self.side, LoaderKind::Fabric, game_version, loader_version)?;
         if let Ok(bytes) = tokio::fs::read(&profile_path).await
             && let Ok(profile) = serde_json::from_slice::<VersionProfile>(&bytes)
         {
             return Ok(profile);
         }
 
+        let profile_name = match self.side {
+            Side::Client => "profile",
+            Side::Server => "server",
+        };
         let url = format!(
-            "{}/v2/versions/loader/{game_version}/{loader_version}/profile/json",
+            "{}/v2/versions/loader/{game_version}/{loader_version}/{profile_name}/json",
             self.meta_url.trim_end_matches('/')
         );
         let bytes = async {

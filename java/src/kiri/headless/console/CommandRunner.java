@@ -140,6 +140,7 @@ final class CommandRunner {
             case "press" -> press(game, command);
             case "release" -> release(game, command);
             case "tap" -> tap(game, command);
+            case "type" -> game.type(command.required("a text"));
             case "turn" -> {
                 String[] angles = command.words(2, 2, "<yaw> <pitch>");
                 game.turn(angle(angles[0]), angle(angles[1]));

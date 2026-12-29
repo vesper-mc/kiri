@@ -20,6 +20,9 @@ mod game_file;
 mod install;
 #[path = "command/instance.rs"]
 mod instance;
+#[cfg(unix)]
+#[path = "command/launch.rs"]
+mod launch;
 #[path = "command/launch_flags.rs"]
 mod launch_flags;
 #[path = "command/launch_info.rs"]
@@ -63,7 +66,7 @@ use kiri_cli::{
     command::{build, parse},
 };
 use kiri_core::{instance::Instance, paths::Paths};
-use kiri_meta::loader::Loader;
+use kiri_meta::{loader::Loader, side::Side};
 
 fn candidates() -> Candidates {
     let mut candidates = Candidates::empty(Paths::new("/nowhere"));
@@ -121,6 +124,7 @@ fn adding(name: &str, version: Option<&str>, loader: LoaderChoice) -> Action {
         name: name.to_owned(),
         version: version.map(str::to_owned),
         loader,
+        side: Side::Client,
     })))
 }
 
@@ -954,4 +958,40 @@ fn tab_completion_works_through_aliases_without_clutter() {
     assert!(!suggested("i ").contains(&"ls".to_owned()));
     assert!(!suggested("i ").contains(&"rm".to_owned()));
     assert!(suggested("i rm").contains(&"rm".to_owned()));
+}
+
+#[test]
+fn add_server_creates_a_server_with_an_optional_loader() {
+    let server = |version: Option<&str>, loader| {
+        Action::Instance(InstanceAction::Registry(RegistryAction::Add(InstanceAdd {
+            name: "local".to_owned(),
+            version: version.map(str::to_owned),
+            loader,
+            side: Side::Server,
+        })))
+    };
+
+    assert_eq!(
+        action("instance add-server local"),
+        server(None, LoaderChoice::Vanilla)
+    );
+    assert_eq!(
+        action("instance add-server local 1.20.1"),
+        server(Some("1.20.1"), LoaderChoice::Vanilla)
+    );
+    assert_eq!(
+        action("instance add-server local 1.20.1 fabric 0.16.9"),
+        server(
+            Some("1.20.1"),
+            LoaderChoice::Fabric(Some("0.16.9".to_owned()))
+        )
+    );
+    assert!(
+        parse(
+            &build(),
+            &candidates(),
+            "instance add-server local 1.20.1 forge"
+        )
+        .is_err()
+    );
 }

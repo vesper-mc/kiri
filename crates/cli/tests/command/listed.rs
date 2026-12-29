@@ -1,5 +1,5 @@
 use kiri_auth::account::{Account, Credentials, MicrosoftCredentials};
-use kiri_cli::command::listed::{Listed, kind_of, loader_name};
+use kiri_cli::command::listed::{Listed, kind_of, loader_name, platform_name};
 use kiri_core::instance::Instance;
 
 #[test]
@@ -69,4 +69,19 @@ fn an_account_is_offline_or_microsoft() {
 
     assert_eq!(kind_of(&offline), "offline");
     assert_eq!(kind_of(&microsoft), "microsoft");
+}
+
+#[test]
+fn a_server_is_listed_as_one() {
+    let server = Instance {
+        side: kiri_meta::side::Side::Server,
+        loader: Some(kiri_meta::loader::Loader::fabric("0.16.9")),
+        ..Instance::new("local", "1.20.1")
+    };
+
+    assert_eq!(platform_name(&server), "fabric 0.16.9 server");
+    assert_eq!(
+        server.columns(),
+        ["local", "1.20.1", "fabric 0.16.9 server"]
+    );
 }

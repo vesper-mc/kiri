@@ -147,8 +147,8 @@ final class MinecraftGame implements Game {
         }
 
         Object key = findKey(name);
-        pressedKeys.put(name, key);
         send(key, true);
+        pressedKeys.put(name, key);
     }
 
     @Override
@@ -165,7 +165,7 @@ final class MinecraftGame implements Game {
         Object prefixed = access.use(GameMember.KEY_MAPPING, KEY_PREFIX + name);
         Object mapping = prefixed == null ? access.use(GameMember.KEY_MAPPING, name) : prefixed;
         if (mapping == null) {
-            throw new CommandException("no key named " + name);
+            return findPhysicalKey(name);
         }
 
         if (access.<Boolean>use(GameMember.IS_UNBOUND, mapping)) {
@@ -175,6 +175,14 @@ final class MinecraftGame implements Game {
         return access.use(GameMember.KEY, access.<Object>use(GameMember.KEY_NAME, mapping));
     }
 
+    private Object findPhysicalKey(String name) throws CommandException {
+        try {
+            return access.use(GameMember.KEY, name.startsWith(KEY_PREFIX) ? name : KEY_PREFIX + name);
+        } catch (IllegalArgumentException _) {
+            throw new CommandException("no key named " + name);
+        }
+    }
+
     private void send(Object key, boolean isDown) {
         int code = access.use(GameMember.KEY_CODE, key);
         if (access.use(GameMember.KEY_TYPE, key).toString().equals(MOUSE)) {
@@ -182,6 +190,15 @@ final class MinecraftGame implements Game {
         } else {
             input.key(code, isDown);
         }
+    }
+
+    @Override
+    public void type(String text) throws CommandException {
+        if (!input.isTextExpected()) {
+            throw new CommandException("no text field is selected");
+        }
+
+        input.text(text);
     }
 
     @Override

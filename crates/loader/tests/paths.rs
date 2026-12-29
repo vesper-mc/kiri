@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use kiri_loader::{Error, LoaderPaths};
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 
 #[test]
 fn loader_and_forge_paths_live_under_loaders() {
@@ -86,4 +86,25 @@ fn safe_paths_reject_escapes() {
         paths.loader_profile(LoaderKind::NeoForge, "1.21.1", ".hidden"),
         Err(Error::UnsafePath(_))
     ));
+}
+
+#[test]
+fn the_server_profile_lies_beside_the_client_profile() {
+    let paths = LoaderPaths::new("/data/kiri");
+    let profile = |side| {
+        paths
+            .side_profile(side, LoaderKind::Fabric, "1.20.1", "0.16.9")
+            .unwrap()
+    };
+
+    assert_eq!(
+        profile(Side::Client),
+        paths
+            .loader_profile(LoaderKind::Fabric, "1.20.1", "0.16.9")
+            .unwrap()
+    );
+    assert_eq!(
+        profile(Side::Server),
+        PathBuf::from("/data/kiri/loaders/fabric/1.20.1/0.16.9-server.json")
+    );
 }

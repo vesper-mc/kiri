@@ -4,6 +4,7 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use crate::shell::terminal;
 
+pub const TIME_LIMIT_REACHED: i32 = 124;
 pub const INTERRUPTED: i32 = 130;
 pub const TERMINATED: i32 = 143;
 

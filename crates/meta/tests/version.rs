@@ -1,6 +1,6 @@
 use kiri_meta::{
     manifest::VersionKind,
-    version::{Argument, Rule, RuleAction, Version},
+    version::{Argument, Downloads, Rule, RuleAction, Version},
 };
 
 fn fixture(id: &str) -> Version {
@@ -177,4 +177,15 @@ fn logging_config_points_at_a_file() {
 #[test]
 fn rejects_a_version_without_a_main_class() {
     assert!(serde_json::from_str::<Version>(r#"{"id":"x","type":"release"}"#).is_err());
+}
+
+#[test]
+fn the_server_download_is_optional() {
+    let version = fixture("1.20.1");
+    let server = version.downloads.server.unwrap();
+    assert!(server.url.ends_with("/server.jar"));
+
+    let downloads: Downloads =
+        serde_json::from_str(r#"{"client": {"sha1": "a", "size": 1, "url": "u"}}"#).unwrap();
+    assert_eq!(downloads.server, None);
 }

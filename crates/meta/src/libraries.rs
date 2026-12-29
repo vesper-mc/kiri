@@ -172,13 +172,16 @@ pub fn resolve_downloads<'a>(
 
 /// Deduplicates by Maven coordinate key (group, artifact, classifier, ext), keeping the first.
 pub fn classpath(
-    version: &Version,
+    libraries: &[Library],
     environment: &Environment<'_>,
     libraries_dir: &Path,
 ) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    for library in applicable(version, environment) {
+    for library in libraries
+        .iter()
+        .filter(|library| is_applicable(library, environment))
+    {
         let Some(path) = classpath_path(library, libraries_dir) else {
             continue;
         };

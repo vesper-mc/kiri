@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
     console::commands::ConsoleCommands,
-    console::commands::InstanceFiles,
+    console::commands::GameFiles,
     console::view::{ConsoleView, Request},
     shell::history::History,
     shell::terminal::{self, Input, RawGuard},
@@ -55,7 +55,7 @@ struct Requests {
 impl ConsolePrompt {
     pub fn open(
         name: &str,
-        files: InstanceFiles,
+        files: GameFiles,
         theme: Theme,
     ) -> io::Result<(Self, UnboundedReceiver<Vec<u8>>)> {
         let raw = RawGuard::enter()?;
@@ -154,7 +154,7 @@ impl Requests {
 
 fn show(
     prompt: &str,
-    files: InstanceFiles,
+    files: GameFiles,
     theme: &Theme,
     messages: &Receiver<Message>,
     requests: &Requests,

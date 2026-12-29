@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use kiri_fs::{FileManager, safe_join, safe_segment};
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 
 use crate::error::Result;
 
@@ -61,6 +61,20 @@ impl LoaderPaths {
                 self.root
                     .get(["loaders", "neoforge", game, loader, "version.json"])
             }
+        })
+    }
+
+    pub fn side_profile(
+        &self,
+        side: Side,
+        kind: LoaderKind,
+        game_version: &str,
+        loader_version: &str,
+    ) -> Result<PathBuf> {
+        let client = self.loader_profile(kind, game_version, loader_version)?;
+        Ok(match side {
+            Side::Client => client,
+            Side::Server => client.with_file_name(format!("{loader_version}-server.json")),
         })
     }
 

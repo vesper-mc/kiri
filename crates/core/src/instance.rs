@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kiri_meta::loader::Loader;
+use kiri_meta::{loader::Loader, side::Side};
 use kiri_registry::nameable::Nameable;
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +70,8 @@ pub struct Instance {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<Loader>,
+    #[serde(default, skip_serializing_if = "Side::is_client")]
+    pub side: Side,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jvm_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +100,7 @@ impl Instance {
             description: None,
             version: version.into(),
             loader: None,
+            side: Side::Client,
             jvm_args: Vec::new(),
             max_memory_mib: None,
             java_path: None,

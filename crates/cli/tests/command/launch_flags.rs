@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use kiri_cli::command::{
     self,
@@ -299,4 +299,58 @@ fn json_and_the_console_reserve_stdout() {
     assert!(!reserves_stdout("launch main"));
     assert!(reserves_stdout("launch main --json"));
     assert!(reserves_stdout("launch main --headless"));
+}
+
+fn flags(line: &str) -> LaunchFlags {
+    match parse(line) {
+        Action::Launch { flags, .. } => flags,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_time_limit_has_a_unit() {
+    let limit = |raw: &str| flags(&format!("launch main --time-limit {raw}")).time_limit;
+
+    assert_eq!(limit("90s"), Some(Duration::from_secs(90)));
+    assert_eq!(limit("10m"), Some(Duration::from_secs(600)));
+    assert_eq!(limit("2h"), Some(Duration::from_secs(7_200)));
+    for invalid in ["90", "0s", "-1s", "s", "1d", "é", "18446744073709551615h"] {
+        assert!(
+            parse_err(&format!("launch main --time-limit {invalid}"))
+                .contains("expected a time such as 90s, 10m or 1h"),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn a_client_replaces_the_player() {
+    assert_eq!(
+        flags("launch main --client Alice").client.as_deref(),
+        Some("Alice")
+    );
+    assert!(
+        parse_err("launch main --client Alice --player Bob").contains("cannot be used together")
+    );
+    let left = suggest("launch main --client Alice --time-limit 5m ");
+    for used in ["--client", "--player", "--time-limit"] {
+        assert!(!left.contains(&used.to_owned()), "{used}");
+    }
+}
+
+#[test]
+fn flags_that_need_a_client_are_named() {
+    for (line, expected) in [
+        ("launch main --client Alice", Some("--client")),
+        ("launch main --player Alice", Some("--player")),
+        ("launch main --headless", Some("--headless")),
+        ("launch main --no-demo", Some("--demo")),
+        (
+            "launch main --json --offline --time-limit 5m --jvm-arg -Da=b --env A=B",
+            None,
+        ),
+    ] {
+        assert_eq!(flags(line).for_clients_only(), expected, "{line}");
+    }
 }

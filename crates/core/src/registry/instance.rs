@@ -15,6 +15,7 @@ use crate::{
         validate_archive_entries, write_archive,
     },
     backup,
+    dedicated_server::properties::Properties,
     error::{Error, Result},
     game_lock::require_stopped,
     instance::{Instance, InstanceId},
@@ -23,6 +24,12 @@ use crate::{
 };
 
 const WHAT: &str = "instance";
+const EULA_FILE: &str = ".minecraft/eula.txt";
+const LOCAL_SERVER: [(&str, &str); 3] = [
+    ("server-ip", "127.0.0.1"),
+    ("online-mode", "false"),
+    ("white-list", "false"),
+];
 const LINKED_DIRS: &[&str] = &["mods", "resourcepacks", "shaderpacks"];
 const LINKED_EXTENSIONS: &[&str] = &["jar", "zip", "disabled"];
 
@@ -110,7 +117,9 @@ impl InstanceRegistry {
             ..read(&self.paths, &source.id)?
         };
         self.create(duplicate, |staging| {
-            let skip = |path: &Path| path == ".lock" || path == "instance.json";
+            let skip = |path: &Path| {
+                path == ".lock" || path == "instance.json" || path == Path::new(EULA_FILE)
+            };
             kiri_fs::copy_dir_with(&source_dir, staging, &skip, &link_or_copy_file)
                 .map_err(|source| Error::io(&source_dir, source))
         })
@@ -122,7 +131,9 @@ impl InstanceRegistry {
         let _lock = lock_instance(&self.paths, source, FileLock::shared)?;
         let mut entries = ArchiveEntries::default();
         collect_directory(&source_dir, &source_dir, &mut entries)?;
-        entries.files.retain(|file| file != ".lock");
+        entries
+            .files
+            .retain(|file| file != ".lock" && file != EULA_FILE);
         write_archive(&source_dir, &entries, output)?;
         Ok(entries.files.len())
     }
@@ -248,6 +259,10 @@ impl PersistedRegistry for InstanceRegistry {
     }
 
     fn add(&mut self, instance: Instance) -> Result<()> {
+        if instance.side.is_server() {
+            return self.create(instance, write_server_properties).map(|_| ());
+        }
+
         let default_options = self.paths.default_options();
         self.create(instance, |staging| {
             if !default_options.is_file() {
@@ -300,6 +315,18 @@ fn read(paths: &Paths, id: &InstanceId) -> Result<Instance> {
     })
 }
 
+/// Only this computer can reach the server, and players need neither a Microsoft account nor an entry in the whitelist.
+fn write_server_properties(staging: &Path) -> Result<()> {
+    let game_dir = staging.join(".minecraft");
+    fs::create_dir(&game_dir).map_err(|source| Error::io(&game_dir, source))?;
+    let mut properties = Properties::default();
+    for (key, value) in LOCAL_SERVER {
+        properties.set(key, value)?;
+    }
+
+    properties.save(&game_dir.join("server.properties"))
+}
+
 fn lock_instance(
     paths: &Paths,
     instance: &Instance,
@@ -326,7 +353,7 @@ fn write_json(file: &Path, instance: &Instance) -> Result<()> {
         .map_err(|source| Error::io(file, source))
 }
 
-fn link_or_copy_file(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn link_or_copy_file(from: &Path, to: &Path) -> io::Result<()> {
     let is_linked = matches!(
         (from.parent().and_then(Path::file_name), from.extension()),
         (Some(directory), Some(extension))

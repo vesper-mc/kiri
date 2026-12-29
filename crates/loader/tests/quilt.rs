@@ -7,7 +7,7 @@ use kiri_loader::{
     Error, LoaderPaths,
     quilt::{self, QuiltInstaller, QuiltVersion},
 };
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 use kiri_net::http;
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
@@ -169,4 +169,32 @@ fn cached_versions_is_empty_without_cache_or_unsafe_version() {
     let paths = LoaderPaths::new(fresh_dir("quilt-empty-cache"));
     assert!(quilt::cached_versions(&paths, "1.21.1").is_empty());
     assert!(quilt::cached_versions(&paths, "../bad").is_empty());
+}
+
+#[tokio::test]
+async fn the_server_side_uses_the_server_profile() {
+    let server = Server::routes(|_| {
+        vec![(
+            "/v3/versions/loader/1.21.1/0.27.1/server/json".to_owned(),
+            br#"{"id": "server", "mainClass": "KnotServer", "libraries": []}"#.to_vec(),
+        )]
+    })
+    .await;
+    let paths = LoaderPaths::new(fresh_dir("quilt-server-side"));
+    let (events, _receiver) = unbounded_channel();
+
+    let profile = QuiltInstaller::new(&http::client().unwrap(), &paths, &events)
+        .with_meta_url(&server.url)
+        .with_side(Side::Server)
+        .install("1.21.1", "0.27.1")
+        .await
+        .unwrap();
+
+    assert_eq!(profile.main_class.as_deref(), Some("KnotServer"));
+    assert!(
+        paths
+            .side_profile(Side::Server, LoaderKind::Quilt, "1.21.1", "0.27.1")
+            .unwrap()
+            .is_file()
+    );
 }

@@ -173,6 +173,22 @@ async fn run_line(
     match command::parse(commands, candidates, input) {
         Ok(Action::Exit) => return Flow::Exit,
         Ok(Action::Clear) if interactive => print!("{CLEAR_SCREEN}"),
+        Ok(
+            Action::Launch { instance: name, .. }
+            | Action::Run {
+                version: Some(name),
+                ..
+            },
+        ) if !interactive
+            && candidates
+                .instance(&name)
+                .is_some_and(|instance| instance.side.is_server()) =>
+        {
+            print_error(
+                context,
+                "this server would need stdin for its commands; start it outside the shell with `kiri launch`",
+            );
+        }
         Ok(Action::Launch { flags, .. } | Action::Run { flags, .. })
             if flags.has_console() && (flags.json || !interactive) =>
         {

@@ -395,6 +395,32 @@ mod unix {
     }
 
     #[test]
+    fn another_game_directory_moves_the_working_directory_and_resources() {
+        let options = LaunchOptions {
+            game_directory: Some(PathBuf::from("/clients/Alice")),
+            ..LaunchOptions::default()
+        };
+        let modern = launch_command_with_options(
+            &fixture("1.20.1"),
+            &asset_index(&json!({})),
+            &steve(),
+            &steve_session(),
+            &LINUX,
+            &options,
+        );
+
+        assert_eq!(modern.working_directory, PathBuf::from("/clients/Alice"));
+        assert_eq!(
+            value_after(&modern.arguments, "--gameDir"),
+            "/clients/Alice"
+        );
+        assert_eq!(
+            options.resources(&steve(), &Paths::new("/data/kiri")),
+            PathBuf::from("/clients/Alice/resources")
+        );
+    }
+
+    #[test]
     fn game_assets_is_the_instance_resources_for_map_to_resources_indexes() {
         assert_eq!(
             game_assets_for(&json!({ "virtual": true, "map_to_resources": true })),

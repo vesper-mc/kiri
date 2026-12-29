@@ -16,6 +16,7 @@ use kiri_core::{
 use kiri_meta::{
     loader::{Loader, LoaderKind},
     modrinth::select_version,
+    side::Side,
 };
 use kiri_mods::{
     Error as ModError,
@@ -76,11 +77,18 @@ async fn import_archive(
         .into());
     }
 
-    let vanilla = install(context, &info.mc_version, StatusOutput::Stdout).await?;
+    let vanilla = install(
+        context,
+        &info.mc_version,
+        Side::Client,
+        StatusOutput::Stdout,
+    )
+    .await?;
     let loader_choice = loader_choice(info.loader.as_ref());
     let loader = install_loader(
         context,
         &info.mc_version,
+        Side::Client,
         &loader_choice,
         Some(&vanilla),
         None,

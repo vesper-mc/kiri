@@ -1,7 +1,9 @@
 use std::{io, path::PathBuf};
 
 use kiri_fs::UnsafePath;
-use kiri_meta::{libraries::LibraryError, maven::InvalidMavenCoordinate, nbt::NbtError};
+use kiri_meta::{
+    libraries::LibraryError, loader::LoaderKind, maven::InvalidMavenCoordinate, nbt::NbtError,
+};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -52,6 +54,11 @@ pub enum Error {
     #[error("options must be single lines, and their names cannot contain a colon: {key}")]
     InvalidOption { key: String },
 
+    #[error(
+        "invalid server property: {key:?} (names consist of letters, digits, dots, dashes and underscores)"
+    )]
+    InvalidProperty { key: String },
+
     #[error("background task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 
@@ -80,6 +87,15 @@ pub enum Error {
 
     #[error("instance {name} is being changed by another command; try again when it is done")]
     InstanceBusy { name: String },
+
+    #[error("client {client} of instance {name} is already running")]
+    ClientRunning { name: String, client: String },
+
+    #[error("there is no server for Minecraft {version}")]
+    ServerUnavailable { version: String },
+
+    #[error("kiri cannot run {loader} servers yet; only vanilla, fabric and quilt")]
+    ServerLoaderUnsupported { loader: LoaderKind },
 
     #[error("no working Java found; install one or set JAVA_HOME")]
     JavaNotFound,

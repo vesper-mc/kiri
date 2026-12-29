@@ -7,6 +7,7 @@ use kiri_cli::{
     theme::palettes,
 };
 use kiri_core::{paths::Paths, registry::instance::InstanceRegistry};
+use kiri_meta::side::Side;
 use kiri_registry::PersistedRegistry;
 
 fn arguments(name: &str, version: Option<&str>) -> InstanceAdd {
@@ -14,6 +15,7 @@ fn arguments(name: &str, version: Option<&str>) -> InstanceAdd {
         name: name.to_owned(),
         version: version.map(str::to_owned),
         loader: LoaderChoice::Vanilla,
+        side: Side::Client,
     }
 }
 
@@ -244,6 +246,7 @@ fn settings_show_what_is_set_with_arguments_quoted() {
             width: 1280,
             height: 720,
         }),
+        side: Side::Client,
         demo: true,
         quick_play: Some(kiri_core::instance::QuickPlay::Singleplayer(
             "MyWorld".to_owned(),

@@ -24,14 +24,14 @@ pub struct GameProcess {
     child: Child,
     #[cfg(unix)]
     group: Option<Pid>,
-    _running: FileLock,
+    _running: Vec<FileLock>,
 }
 
 impl GameProcess {
     /// On Unix the game keeps `running` locked even when it outlives kiri.
     pub fn spawn(
         command: &LaunchCommand,
-        running: FileLock,
+        running: Vec<FileLock>,
         output: fn() -> Stdio,
     ) -> io::Result<Self> {
         let mut process = Command::new(&command.executable);
@@ -44,7 +44,10 @@ impl GameProcess {
             .kill_on_drop(true);
         #[cfg(unix)]
         {
-            let _inherited = running.inheritable()?;
+            let _inherited = running
+                .iter()
+                .map(FileLock::inheritable)
+                .collect::<io::Result<Vec<_>>>()?;
             let leads_group = !io::IsTerminal::is_terminal(&io::stdin());
             if leads_group {
                 process.process_group(0);

@@ -16,13 +16,14 @@ use kiri_core::{
     paths::Paths,
 };
 use kiri_loader::forge::Endpoints;
-use kiri_meta::loader::Loader;
+use kiri_meta::{loader::Loader, side::Side};
 use kiri_net::{event::Event, http};
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const CLIENT: &str = "client-jar";
+const SERVER: &str = "server-jar";
 const INDEX: &str = r#"{"objects": {}}"#;
 const ASSET: &str = "sound-data";
 
@@ -59,6 +60,11 @@ fn version_json(url: &str, id: &str, index_id: &str) -> String {
                 "sha1": sha1_hex(CLIENT),
                 "size": CLIENT.len(),
                 "url": format!("{url}/client.jar")
+            },
+            "server": {
+                "sha1": sha1_hex(SERVER),
+                "size": SERVER.len(),
+                "url": format!("{url}/server.jar")
             }
         },
         "libraries": [],
@@ -324,7 +330,12 @@ async fn other_indexes_leave_the_instance_resources_alone() {
         .await
         .unwrap();
 
-    assert!(!paths.instance_resources(&instance.id).exists());
+    assert!(
+        !paths
+            .instance_game_dir(&instance.id)
+            .join("resources")
+            .exists()
+    );
 }
 
 #[tokio::test]
@@ -362,7 +373,8 @@ async fn map_to_resources_indexes_are_laid_out_in_the_instance_resources() {
     assert_eq!(
         fs::read_to_string(
             paths
-                .instance_resources(&instance.id)
+                .instance_game_dir(&instance.id)
+                .join("resources")
                 .join("sound/click.ogg")
         )
         .unwrap(),
@@ -371,7 +383,8 @@ async fn map_to_resources_indexes_are_laid_out_in_the_instance_resources() {
     assert!(
         command.arguments.contains(
             &paths
-                .instance_resources(&instance.id)
+                .instance_game_dir(&instance.id)
+                .join("resources")
                 .to_string_lossy()
                 .into_owned()
         )
@@ -1012,4 +1025,111 @@ async fn offline_launch_reports_not_installed_when_version_is_missing() {
             name,
         } if name == "1.20.1"
     ));
+}
+
+async fn server_launcher_fixture(test: &str, routes: Vec<(String, Vec<u8>)>) -> (Paths, Server) {
+    let paths = Paths::new(fresh_dir(test).join("kiri"));
+    let server = Server::routes(|url| {
+        let mut all = routes;
+        all.push((
+            "/1.20.1.json".to_owned(),
+            version_json(url, "1.20.1", "5").into_bytes(),
+        ));
+        all.push(("/server.jar".to_owned(), SERVER.as_bytes().to_vec()));
+        all
+    })
+    .await;
+    write_manifest(
+        &paths,
+        &server.url,
+        "1.20.1",
+        &version_json(&server.url, "1.20.1", "5"),
+    );
+    (paths, server)
+}
+
+fn local_server(loader: Option<Loader>) -> Instance {
+    Instance {
+        java_path: Some("/opt/java/bin/java".into()),
+        side: Side::Server,
+        loader,
+        ..Instance::new("server", "1.20.1")
+    }
+}
+
+#[tokio::test]
+async fn a_server_needs_only_its_own_jar_and_starts_offline_afterwards() {
+    let (paths, server) = server_launcher_fixture("launcher-server", Vec::new()).await;
+    let instance = local_server(None);
+    let client = http::client().unwrap();
+    let options = LaunchOptions::default();
+    let (events, _receiver) = unbounded_channel();
+
+    let command = Launcher::new(&client, &paths, &events)
+        .prepare_server(&instance, &options)
+        .await
+        .unwrap();
+    let offline = Launcher::new(&client, &paths, &events)
+        .with_offline(true)
+        .prepare_server(&instance, &options)
+        .await
+        .unwrap();
+
+    assert_eq!(server.requested_paths(), ["/1.20.1.json", "/server.jar"]);
+    assert_eq!(
+        fs::read_to_string(paths.server_jar("1.20.1")).unwrap(),
+        SERVER
+    );
+    assert_eq!(command, offline);
+    assert_eq!(command.arguments.last().unwrap(), "nogui");
+}
+
+#[tokio::test]
+async fn a_fabric_server_starts_through_the_server_profile() {
+    let profile = serde_json::json!({
+        "id": "fabric-loader-0.16.9-1.20.1",
+        "mainClass": "KnotServer",
+        "libraries": []
+    });
+    let (paths, server) = server_launcher_fixture(
+        "launcher-fabric-server",
+        vec![(
+            "/v2/versions/loader/1.20.1/0.16.9/server/json".to_owned(),
+            profile.to_string().into_bytes(),
+        )],
+    )
+    .await;
+    let (events, _receiver) = unbounded_channel();
+
+    let command = Launcher::new(&http::client().unwrap(), &paths, &events)
+        .with_fabric_meta_url(&server.url)
+        .prepare_server(
+            &local_server(Some(Loader::fabric("0.16.9"))),
+            &LaunchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        command
+            .arguments
+            .ends_with(&["KnotServer".to_owned(), "nogui".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn a_forge_server_is_refused_before_anything_is_downloaded() {
+    let (paths, server) = server_launcher_fixture("launcher-forge-server", Vec::new()).await;
+    let (events, _receiver) = unbounded_channel();
+
+    let error = Launcher::new(&http::client().unwrap(), &paths, &events)
+        .prepare_server(
+            &local_server(Some(Loader::forge("47.3.0"))),
+            &LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::ServerLoaderUnsupported { .. }));
+    assert!(server.requests().is_empty());
 }

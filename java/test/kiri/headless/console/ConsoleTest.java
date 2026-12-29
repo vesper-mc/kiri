@@ -18,6 +18,7 @@ public final class ConsoleTest {
         tests.put("answers in order with the tick", () -> new ConsoleTest().answersInOrderWithTheTick());
         tests.put("commands of one line share a tick", () -> new ConsoleTest().commandsOfOneLineShareATick());
         tests.put("chat keeps separators", () -> new ConsoleTest().chatKeepsSeparators());
+        tests.put("typed text keeps separators", () -> new ConsoleTest().typedTextKeepsSeparators());
         tests.put("a tap ends after its ticks", () -> new ConsoleTest().aTapEndsAfterItsTicks());
         tests.put("a press outlives an earlier tap", () -> new ConsoleTest().aPressOutlivesAnEarlierTap());
         tests.put("waiting for ticks delays later commands", () -> new ConsoleTest().waitingForTicksDelaysLaterCommands());
@@ -54,6 +55,12 @@ public final class ConsoleTest {
         runner.receive("close; chat one;  two");
         tick();
         expect(game.calls, "close", "chat one;  two");
+    }
+
+    private void typedTextKeepsSeparators() {
+        runner.receive("tap keyboard.enter; type one;  two");
+        tick();
+        expect(game.calls, "press keyboard.enter", "type one;  two");
     }
 
     private void aTapEndsAfterItsTicks() {
@@ -117,7 +124,7 @@ public final class ConsoleTest {
     private void mistakesAreAnswered() {
         List<String> mistakes = List.of("jump", "press", "press a b", "release attack", "tap use 0", "tap use soon",
                 "turn 1", "turn left NaN", "wait", "wait lunch", "wait 0", "wait 5 5", "wait title -1", "connect", "connect a b",
-                "chat", "close now");
+                "chat", "type", "close now");
         mistakes.forEach(runner::receive);
         tick();
         expect(game.calls);

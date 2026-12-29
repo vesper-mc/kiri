@@ -1,6 +1,6 @@
 use kiri_auth::account::{Account, Credentials};
 use kiri_core::instance::Instance;
-use kiri_meta::loader::Loader;
+use kiri_meta::{loader::Loader, side::Side};
 use kiri_registry::nameable::Nameable;
 
 pub trait Listed: Nameable {
@@ -11,6 +11,14 @@ pub trait Listed: Nameable {
 
 pub fn loader_name(loader: Option<&Loader>) -> String {
     loader.map_or_else(|| "vanilla".to_owned(), ToString::to_string)
+}
+
+pub fn platform_name(instance: &Instance) -> String {
+    let loader = loader_name(instance.loader.as_ref());
+    match instance.side {
+        Side::Client => loader,
+        Side::Server => format!("{loader} server"),
+    }
 }
 
 pub fn kind_of(account: &Account) -> &'static str {
@@ -24,11 +32,7 @@ impl Listed for Instance {
     const WHAT: &'static str = "instance";
 
     fn columns(&self) -> Vec<String> {
-        vec![
-            self.name.clone(),
-            self.version.clone(),
-            loader_name(self.loader.as_ref()),
-        ]
+        vec![self.name.clone(), self.version.clone(), platform_name(self)]
     }
 }
 

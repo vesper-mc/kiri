@@ -13,7 +13,10 @@ use std::fs;
 
 use common::{Server, fresh_dir, zip_bytes};
 use kiri_core::{Error, install::Installer, paths::Paths};
-use kiri_meta::manifest::{VersionEntry, VersionKind};
+use kiri_meta::{
+    manifest::{VersionEntry, VersionKind},
+    side::Side,
+};
 use kiri_net::http;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -354,4 +357,19 @@ async fn verify_installed_reports_missing_client_jar_and_corrupt_asset_index() {
         index_error,
         Error::Net(kiri_net::Error::HashMismatch { .. })
     ));
+}
+
+#[tokio::test]
+async fn a_version_without_a_server_cannot_be_installed_as_one() {
+    let fixture = Fixture::new(false).await;
+    let paths = Paths::new(fresh_dir("install-no-server"));
+    let (events, _receiver) = unbounded_channel();
+
+    let error = Installer::new(&http::client().unwrap(), &paths, &events)
+        .with_side(Side::Server)
+        .install(&fixture.entry)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::ServerUnavailable { .. }));
 }

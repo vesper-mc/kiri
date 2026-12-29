@@ -2,7 +2,7 @@ mod common;
 
 use kiri_core::{
     Error,
-    game_lock::{hold_while_running, require_stopped},
+    game_lock::{hold_client, hold_while_running, require_stopped},
     instance::Instance,
     paths::Paths,
     registry::instance::InstanceRegistry,
@@ -56,4 +56,19 @@ fn instances_run_independently() {
     let _running = hold_while_running(&paths, &main).unwrap();
 
     assert!(require_stopped(&paths, &common::stored(&paths, "other")).is_ok());
+}
+
+#[test]
+fn a_client_cannot_run_twice_but_beside_others() {
+    let (paths, main) = instance("game-lock-client");
+    let alice = hold_client(&paths, &main, "Alice").unwrap();
+
+    assert!(hold_client(&paths, &main, "Bob").is_ok());
+    assert!(matches!(
+        hold_client(&paths, &main, "Alice"),
+        Err(Error::ClientRunning { client, .. }) if client == "Alice"
+    ));
+
+    drop(alice);
+    assert!(hold_client(&paths, &main, "Alice").is_ok());
 }

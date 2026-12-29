@@ -140,9 +140,36 @@ fn instance_files_live_in_the_instance_directory() {
         paths.instance_game_dir(&id("main")),
         PathBuf::from("/data/kiri/instances/main/.minecraft")
     );
+}
+
+#[test]
+fn clients_have_a_directory_and_a_lock_beside_the_game_directory() {
+    let paths = Paths::new("/data/kiri");
     assert_eq!(
-        paths.instance_resources(&id("main")),
-        PathBuf::from("/data/kiri/instances/main/.minecraft/resources")
+        paths.instance_client_dir(&id("main"), "Alice").unwrap(),
+        PathBuf::from("/data/kiri/instances/main/clients/Alice")
+    );
+    assert_eq!(
+        paths.instance_client_lock(&id("main"), "Alice").unwrap(),
+        PathBuf::from("/data/kiri/instances/main/clients/Alice.lock")
+    );
+    assert!(paths.instance_client_dir(&id("main"), "../Alice").is_err());
+}
+
+#[test]
+fn server_files_live_in_the_version_and_game_directories() {
+    let paths = Paths::new("/data/kiri");
+    assert_eq!(
+        paths.server_jar("1.20.1"),
+        PathBuf::from("/data/kiri/versions/1.20.1/1.20.1-server.jar")
+    );
+    assert_eq!(
+        paths.server_bundle("1.20.1"),
+        PathBuf::from("/data/kiri/versions/1.20.1/server")
+    );
+    assert_eq!(
+        paths.instance_server_properties(&id("main")),
+        PathBuf::from("/data/kiri/instances/main/.minecraft/server.properties")
     );
 }
 

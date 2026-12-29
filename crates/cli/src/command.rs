@@ -10,6 +10,7 @@ pub mod execute;
 pub mod game_file;
 pub mod install;
 pub mod instance;
+pub mod launch;
 pub mod launch_flags;
 pub mod launch_info;
 pub mod listed;
@@ -38,7 +39,7 @@ use self::{
     action::{Action, KindFilter, LoaderKindArg},
     candidates::Candidates,
     launch_flags::{LaunchFlags, LaunchFlagsArg},
-    listed::loader_name,
+    listed::platform_name,
 };
 use crate::{theme::Theme, ui::format};
 
@@ -165,11 +166,7 @@ pub(crate) fn instance_names() -> Words {
             .map(|instance| {
                 Suggestion::described(
                     &instance.name,
-                    format!(
-                        "{} · {}",
-                        instance.version,
-                        loader_name(instance.loader.as_ref())
-                    ),
+                    format!("{} · {}", instance.version, platform_name(instance)),
                 )
             })
             .collect()
@@ -278,7 +275,7 @@ fn run() -> Node {
                 .executes(move |ctx| running(ctx, LaunchFlags::default()))
                 .then(
                     Command::arg("flags", LaunchFlagsArg)
-                        .help("Launch flags (--dry-run, --offline, --json, --player, ...)")
+                        .help("Launch flags (--client, --headless, --json, --time-limit, ...)")
                         .executes(move |ctx| running(ctx, ctx.get::<LaunchFlags>("flags").clone())),
                 ),
         )
@@ -300,7 +297,7 @@ fn launch() -> Node {
                 .executes(move |ctx| launching(ctx, LaunchFlags::default()))
                 .then(
                     Command::arg("flags", LaunchFlagsArg)
-                        .help("Launch flags (--dry-run, --offline, --json, --player, ...)")
+                        .help("Launch flags (--client, --headless, --json, --time-limit, ...)")
                         .executes(move |ctx| {
                             launching(ctx, ctx.get::<LaunchFlags>("flags").clone())
                         }),

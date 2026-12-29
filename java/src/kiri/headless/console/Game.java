@@ -22,6 +22,8 @@ interface Game {
 
     boolean release(String key);
 
+    void type(String text) throws CommandException;
+
     void turn(double yaw, double pitch) throws CommandException;
 
     void look(double yaw, double pitch) throws CommandException;

@@ -8,7 +8,8 @@ pub mod quilt;
 use std::{borrow::Cow, io};
 
 use kiri_meta::{
-    libraries, loader::LoaderKind, profile::VersionProfile, rules::Environment, version::Library,
+    libraries, loader::LoaderKind, profile::VersionProfile, rules::Environment, side::Side,
+    version::Library,
 };
 use kiri_net::{
     download::{Download, download_all, verify_all},
@@ -21,11 +22,12 @@ pub use paths::LoaderPaths;
 pub async fn load_installed(
     paths: &LoaderPaths,
     events: &EventSender,
+    side: Side,
     kind: LoaderKind,
     game_version: &str,
     loader_version: &str,
 ) -> Result<VersionProfile> {
-    let profile_path = paths.loader_profile(kind, game_version, loader_version)?;
+    let profile_path = paths.side_profile(side, kind, game_version, loader_version)?;
     let bytes = match tokio::fs::read(&profile_path).await {
         Ok(bytes) => bytes,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {

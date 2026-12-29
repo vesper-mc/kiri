@@ -26,7 +26,7 @@ use crate::{
 };
 
 const LAUNCHER_NAME: &str = "kiri";
-const CLASSPATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+pub(crate) const CLASSPATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 pub(crate) const LEGACY_JVM_ARGUMENTS: [&str; 5] = [
     "-Djava.library.path=${natives_directory}",
     "-Dminecraft.launcher.brand=${launcher_name}",
@@ -50,6 +50,19 @@ pub struct LaunchOptions {
     pub jvm_args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub headless: Option<HeadlessMode>,
+    pub game_directory: Option<PathBuf>,
+}
+
+impl LaunchOptions {
+    pub fn game_directory(&self, instance: &Instance, paths: &Paths) -> PathBuf {
+        self.game_directory
+            .clone()
+            .unwrap_or_else(|| paths.instance_game_dir(&instance.id))
+    }
+
+    pub fn resources(&self, instance: &Instance, paths: &Paths) -> PathBuf {
+        self.game_directory(instance, paths).join("resources")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,22 +123,12 @@ impl Launch<'_> {
             )
             .chain(self.legacy_feature_arguments(&effective))
             .collect();
-        let (executable, arguments) = match self.instance.wrapper_command.split_first() {
-            Some((wrapper, rest)) => (
-                PathBuf::from(wrapper),
-                rest.iter()
-                    .cloned()
-                    .chain(iter::once(text(self.java_executable)))
-                    .chain(java_arguments)
-                    .collect(),
-            ),
-            None => (self.java_executable.to_path_buf(), java_arguments),
-        };
-
+        let (executable, arguments) =
+            wrap_java(self.instance, self.java_executable, java_arguments);
         LaunchCommand {
             executable,
             arguments,
-            working_directory: self.paths.instance_game_dir(&self.instance.id),
+            working_directory: self.options.game_directory(self.instance, self.paths),
             env: self.env(),
         }
     }
@@ -247,17 +250,21 @@ impl Launch<'_> {
     }
 
     fn classpath(&self, environment: &Environment<'_>) -> String {
-        libraries::classpath(self.version, environment, &self.paths.libraries())
-            .into_iter()
-            .chain(iter::once(self.paths.version_jar(&self.version.id)))
-            .map(|jar| text(&jar))
-            .collect::<Vec<_>>()
-            .join(CLASSPATH_SEPARATOR)
+        libraries::classpath(
+            &self.version.libraries,
+            environment,
+            &self.paths.libraries(),
+        )
+        .into_iter()
+        .chain(iter::once(self.paths.version_jar(&self.version.id)))
+        .map(|jar| text(&jar))
+        .collect::<Vec<_>>()
+        .join(CLASSPATH_SEPARATOR)
     }
 
     fn game_assets(&self) -> PathBuf {
         if self.asset_index.map_to_resources {
-            self.paths.instance_resources(&self.instance.id)
+            self.options.resources(self.instance, self.paths)
         } else if self.asset_index.is_virtual {
             self.paths.legacy_assets(&self.version.asset_index.id)
         } else {
@@ -287,7 +294,7 @@ impl Launch<'_> {
             ("version_type", self.version.kind.to_string()),
             (
                 "game_directory",
-                text(&self.paths.instance_game_dir(&self.instance.id)),
+                text(&self.options.game_directory(self.instance, self.paths)),
             ),
             ("assets_root", text(&self.paths.assets())),
             ("assets_index_name", self.version.asset_index.id.clone()),
@@ -325,6 +332,24 @@ impl Launch<'_> {
     }
 }
 
+pub(crate) fn wrap_java(
+    instance: &Instance,
+    java_executable: &Path,
+    java_arguments: Vec<String>,
+) -> (PathBuf, Vec<String>) {
+    match instance.wrapper_command.split_first() {
+        Some((wrapper, rest)) => (
+            PathBuf::from(wrapper),
+            rest.iter()
+                .cloned()
+                .chain(iter::once(text(java_executable)))
+                .chain(java_arguments)
+                .collect(),
+        ),
+        None => (java_executable.to_path_buf(), java_arguments),
+    }
+}
+
 fn split_host_port(address: &str) -> (&str, Option<&str>) {
     if let Some(rest) = address.strip_prefix('[')
         && let Some((host, after)) = rest.split_once(']')
@@ -337,7 +362,7 @@ fn split_host_port(address: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn expand_conditions<'a>(
+pub(crate) fn expand_conditions<'a>(
     arguments: &'a [Argument],
     environment: &Environment<'_>,
 ) -> impl Iterator<Item = &'a str> {
@@ -361,6 +386,6 @@ fn find_placeholder<'a>(placeholders: &'a [(&str, String)], key: &str) -> Option
         .map(|(_, value)| value.as_str())
 }
 
-fn text(path: &Path) -> String {
+pub(crate) fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }

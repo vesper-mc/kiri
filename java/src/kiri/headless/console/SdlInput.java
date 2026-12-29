@@ -1,11 +1,13 @@
 package kiri.headless.console;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 final class SdlInput {
     private static final int KEY_DOWN = 0x300;
     private static final int KEY_UP = 0x301;
+    private static final int TEXT_INPUT = 0x303;
     private static final int MOUSE_MOTION = 0x400;
     private static final int BUTTON_DOWN = 0x401;
     private static final int BUTTON_UP = 0x402;
@@ -14,13 +16,15 @@ final class SdlInput {
 
     private final GameAccess access;
     private final Object eventHandler;
+    private final long windowHandle;
     private final int window;
 
     SdlInput(GameAccess access, Object minecraft) {
         Object gameWindow = access.use(GameMember.WINDOW, minecraft);
         this.access = access;
         this.eventHandler = access.use(GameMember.NEW_EVENT_HANDLER, minecraft, gameWindow);
-        this.window = access.use(GameMember.WINDOW_ID, access.<Long>use(GameMember.WINDOW_HANDLE, gameWindow));
+        this.windowHandle = access.use(GameMember.WINDOW_HANDLE, gameWindow);
+        this.window = access.use(GameMember.WINDOW_ID, windowHandle);
     }
 
     void key(int scancode, boolean isDown) {
@@ -30,6 +34,17 @@ final class SdlInput {
         int symbol = access.use(GameMember.KEY_SYMBOL, scancode, modifiers, true);
         send(event -> access.use(GameMember.SET_KEY_EVENT, access.<Object>use(GameMember.KEY_EVENT, event),
                 isDown ? KEY_DOWN : KEY_UP, 0L, window, 0, scancode, symbol, modifiers, (short) 0, isDown, false));
+    }
+
+    boolean isTextExpected() {
+        return access.use(GameMember.IS_TEXT_INPUT_ACTIVE, windowHandle);
+    }
+
+    void text(String text) {
+        byte[] encoded = text.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer terminated = ByteBuffer.allocateDirect(encoded.length + 1).put(0, encoded);
+        send(event -> access.use(GameMember.SET_TEXT_EVENT, access.<Object>use(GameMember.TEXT_EVENT, event),
+                TEXT_INPUT, 0L, window, terminated));
     }
 
     void button(int button, boolean isDown) {

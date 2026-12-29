@@ -1,3 +1,5 @@
+use std::fs;
+
 use kiri_fs::FileLock;
 
 use crate::{
@@ -13,6 +15,20 @@ pub fn hold_while_running(paths: &Paths, instance: &Instance) -> Result<FileLock
         .map_err(|source| Error::io(path, source))?
         .ok_or_else(|| Error::InstanceBusy {
             name: instance.name.clone(),
+        })
+}
+
+pub fn hold_client(paths: &Paths, instance: &Instance, client: &str) -> Result<FileLock> {
+    let path = paths.instance_client_lock(&instance.id, client)?;
+    if let Some(clients) = path.parent() {
+        fs::create_dir_all(clients).map_err(|source| Error::io(clients, source))?;
+    }
+
+    FileLock::try_exclusive(&path)
+        .map_err(|source| Error::io(path, source))?
+        .ok_or_else(|| Error::ClientRunning {
+            name: instance.name.clone(),
+            client: client.to_owned(),
         })
 }
 

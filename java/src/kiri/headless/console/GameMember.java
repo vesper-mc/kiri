@@ -81,6 +81,7 @@ enum GameMember {
     HANDLE_EVENTS("com/mojang/blaze3d/platform/SDLEventHandler", "pollEvents", "()V"),
 
     WINDOW_ID("org/lwjgl/sdl/SDLVideo", "SDL_GetWindowID", "(J)I"),
+    IS_TEXT_INPUT_ACTIVE("org/lwjgl/sdl/SDLKeyboard", "SDL_TextInputActive", "(J)Z"),
     KEYBOARD_STATE("org/lwjgl/sdl/SDLKeyboard", "SDL_GetKeyboardState", "()Ljava/nio/ByteBuffer;"),
     MODIFIERS("org/lwjgl/sdl/SDLKeyboard", "SDL_GetModState", "()S"),
     SET_MODIFIERS("org/lwjgl/sdl/SDLKeyboard", "SDL_SetModState", "(S)V"),
@@ -91,6 +92,9 @@ enum GameMember {
     KEY_EVENT("org/lwjgl/sdl/SDL_Event", "key", "()Lorg/lwjgl/sdl/SDL_KeyboardEvent;"),
     SET_KEY_EVENT("org/lwjgl/sdl/SDL_KeyboardEvent", "set",
             "(IJIIIISSZZ)Lorg/lwjgl/sdl/SDL_KeyboardEvent;"),
+    TEXT_EVENT("org/lwjgl/sdl/SDL_Event", "text", "()Lorg/lwjgl/sdl/SDL_TextInputEvent;"),
+    SET_TEXT_EVENT("org/lwjgl/sdl/SDL_TextInputEvent", "set",
+            "(IJILjava/nio/ByteBuffer;)Lorg/lwjgl/sdl/SDL_TextInputEvent;"),
     BUTTON_EVENT("org/lwjgl/sdl/SDL_Event", "button", "()Lorg/lwjgl/sdl/SDL_MouseButtonEvent;"),
     SET_BUTTON_EVENT("org/lwjgl/sdl/SDL_MouseButtonEvent", "set",
             "(IJIIBZBFF)Lorg/lwjgl/sdl/SDL_MouseButtonEvent;"),

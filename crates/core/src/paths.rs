@@ -55,6 +55,14 @@ impl Paths {
         self.root.get(["versions", id, &format!("{id}.jar")])
     }
 
+    pub fn server_jar(&self, id: &str) -> PathBuf {
+        self.root.get(["versions", id, &format!("{id}-server.jar")])
+    }
+
+    pub fn server_bundle(&self, id: &str) -> PathBuf {
+        self.root.get(["versions", id, "server"])
+    }
+
     pub fn natives(&self, id: &str) -> PathBuf {
         self.root.get(["versions", id, "natives"])
     }
@@ -147,9 +155,14 @@ impl Paths {
         self.root.get(["instances", id.as_str(), ".minecraft"])
     }
 
-    pub fn instance_resources(&self, id: &InstanceId) -> PathBuf {
-        self.root
-            .get(["instances", id.as_str(), ".minecraft", "resources"])
+    pub fn instance_client_dir(&self, id: &InstanceId, client: &str) -> Result<PathBuf> {
+        let client = kiri_fs::safe_segment(client)?;
+        Ok(self.root.get(["instances", id.as_str(), "clients", client]))
+    }
+
+    pub fn instance_client_lock(&self, id: &InstanceId, client: &str) -> Result<PathBuf> {
+        let directory = self.instance_client_dir(id, client)?;
+        Ok(kiri_fs::with_suffix(&directory, ".lock"))
     }
 
     pub fn instance_mods_dir(&self, id: &InstanceId) -> PathBuf {
@@ -176,6 +189,10 @@ impl Paths {
 
     pub fn instance_servers(&self, id: &InstanceId) -> PathBuf {
         self.instance_game_dir(id).join("servers.dat")
+    }
+
+    pub fn instance_server_properties(&self, id: &InstanceId) -> PathBuf {
+        self.instance_game_dir(id).join("server.properties")
     }
 
     pub fn store(&self) -> PathBuf {

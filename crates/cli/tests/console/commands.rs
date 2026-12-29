@@ -1,7 +1,7 @@
 use std::fs;
 
 use kiri_cli::{
-    console::commands::{ConsoleAction, ConsoleCommands, InstanceFiles},
+    console::commands::{ConsoleAction, ConsoleCommands, GameFiles},
     shell::completer::Completer,
 };
 use kiri_core::{
@@ -13,7 +13,7 @@ use kiri_core::{
 use crate::game_directory;
 
 fn commands(paths: &Paths, instance: &Instance) -> ConsoleCommands {
-    ConsoleCommands::new(InstanceFiles::new(paths, instance))
+    ConsoleCommands::new(GameFiles::new(&paths.instance_game_dir(&instance.id)))
 }
 
 fn new_instance() -> ConsoleCommands {
@@ -134,6 +134,10 @@ fn free_text_keeps_its_semicolons() {
 
     assert!(suggested(&commands, line).is_empty());
     assert_eq!(commands.matched(line), line.len());
+    assert_eq!(
+        commands.parse("type use --help; clear"),
+        Ok(ConsoleAction::Send)
+    );
 }
 
 #[test]
