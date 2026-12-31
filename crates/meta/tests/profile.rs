@@ -1,4 +1,7 @@
-use kiri_meta::{profile::VersionProfile, version::Argument};
+use kiri_meta::{
+    profile::{ServerLaunchSpec, ServerProfile, VerifiedFile, VersionProfile},
+    version::{Argument, JavaVersion},
+};
 
 #[test]
 fn parses_fabric_style_profile() {
@@ -102,4 +105,46 @@ fn parses_legacy_forge_version_info() {
     assert!(profile.minecraft_arguments.unwrap().contains("FMLTweaker"));
     assert_eq!(profile.libraries[0].clientreq, Some(false));
     assert!(profile.libraries[0].sha1.is_none());
+}
+
+#[test]
+fn server_profile_round_trips_all_launch_specs() {
+    let specs = [
+        ServerLaunchSpec::BundledJar {
+            jar: "loaders/paper/1.21.4/123/paper.jar".to_owned(),
+            bundle_dir: "loaders/paper/1.21.4/123/bundle".to_owned(),
+        },
+        ServerLaunchSpec::ShimJar {
+            library: "net/minecraftforge/forge/1.21.1-52.0.1/forge-1.21.1-52.0.1-shim.jar"
+                .to_owned(),
+        },
+        ServerLaunchSpec::ArgsFile {
+            unix: Some("net/neoforged/neoforge/21.1.72/unix_args.txt".to_owned()),
+            windows: Some("net/neoforged/neoforge/21.1.72/win_args.txt".to_owned()),
+        },
+        ServerLaunchSpec::Classpath {
+            main_class: "net.minecraft.launchwrapper.Launch".to_owned(),
+            libraries: vec!["net/minecraftforge/forge/1.12.2/forge.jar".to_owned()],
+            include_server_jar: true,
+        },
+    ];
+    for launch in specs {
+        let profile = ServerProfile {
+            id: "test-server".to_owned(),
+            java_version: Some(JavaVersion {
+                component: "java-runtime-delta".to_owned(),
+                major_version: 21,
+            }),
+            launch,
+            files: vec![VerifiedFile {
+                path: "loaders/paper/1.21.4/123/paper.jar".to_owned(),
+                sha1: None,
+                sha256: Some("abcd".to_owned()),
+                size: Some(42),
+            }],
+        };
+        let encoded = serde_json::to_value(&profile).unwrap();
+        let decoded: ServerProfile = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, profile);
+    }
 }

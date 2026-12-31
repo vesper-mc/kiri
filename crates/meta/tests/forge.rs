@@ -33,6 +33,8 @@ fn parses_modern_install_profile() {
             "spec": 1,
             "version": "1.20.1-forge-47.3.0",
             "minecraft": "1.20.1",
+            "path": "net.minecraftforge:forge:1.20.1-47.3.0:shim",
+            "serverJarPath": "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar",
             "json": "/version.json",
             "data": {
                 "MAPPINGS": {
@@ -61,6 +63,16 @@ fn parses_modern_install_profile() {
     };
     assert_eq!(modern.spec, 1);
     assert_eq!(modern.minecraft, "1.20.1");
+    assert_eq!(
+        modern.path.as_deref(),
+        Some("net.minecraftforge:forge:1.20.1-47.3.0:shim")
+    );
+    assert_eq!(
+        modern.server_jar_path.as_deref(),
+        Some(
+            "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar"
+        )
+    );
     assert_eq!(modern.json, "/version.json");
     assert_eq!(modern.processors.len(), 1);
     assert_eq!(modern.processors[0].sides, ["client"]);

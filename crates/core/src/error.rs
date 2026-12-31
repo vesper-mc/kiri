@@ -94,8 +94,8 @@ pub enum Error {
     #[error("there is no server for Minecraft {version}")]
     ServerUnavailable { version: String },
 
-    #[error("kiri cannot run {loader} servers yet; only vanilla, fabric and quilt")]
-    ServerLoaderUnsupported { loader: LoaderKind },
+    #[error("{loader} only runs as a server; create one with `instance add-server`")]
+    ServerOnlyLoader { loader: LoaderKind },
 
     #[error("no working Java found; install one or set JAVA_HOME")]
     JavaNotFound,

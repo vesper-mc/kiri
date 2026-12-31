@@ -8,6 +8,7 @@ use std::{
 };
 
 use futures_util::{StreamExt, TryStreamExt, stream};
+use ring::digest::{Context as RingContext, SHA256};
 use sha1::{Digest, Sha1};
 use tokio::io::AsyncWriteExt;
 
@@ -20,6 +21,7 @@ const CONCURRENT_DOWNLOADS: usize = 16;
 const MAX_ATTEMPTS: u32 = 4;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(500);
 const TOO_MANY_REQUESTS: u16 = 429;
+const HASH_BUFFER_SIZE: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct Download<'a> {
@@ -29,11 +31,89 @@ pub struct Download<'a> {
     pub size: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checksum<'a> {
+    Sha1(&'a str),
+    Sha256(&'a str),
+}
+
+impl Checksum<'_> {
+    fn into_owned(self) -> OwnedChecksum {
+        match self {
+            Self::Sha1(expected) => OwnedChecksum::Sha1(expected.to_owned()),
+            Self::Sha256(expected) => OwnedChecksum::Sha256(expected.to_owned()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OwnedChecksum {
+    Sha1(String),
+    Sha256(String),
+}
+
+impl OwnedChecksum {
+    fn as_checksum(&self) -> Checksum<'_> {
+        match self {
+            Self::Sha1(expected) => Checksum::Sha1(expected),
+            Self::Sha256(expected) => Checksum::Sha256(expected),
+        }
+    }
+}
+
+enum Hasher {
+    Sha1(Sha1),
+    Sha256(RingContext),
+}
+
+impl Hasher {
+    fn for_checksum(checksum: Checksum<'_>) -> Self {
+        match checksum {
+            Checksum::Sha1(_) => Self::Sha1(Sha1::new()),
+            Checksum::Sha256(_) => Self::Sha256(RingContext::new(&SHA256)),
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha1(hasher) => hasher.update(bytes),
+            Self::Sha256(hasher) => hasher.update(bytes),
+        }
+    }
+
+    fn matches(self, expected: &str) -> bool {
+        let actual = match self {
+            Self::Sha1(hasher) => hex::encode(hasher.finalize()),
+            Self::Sha256(hasher) => hex::encode(hasher.finish().as_ref()),
+        };
+        actual.eq_ignore_ascii_case(expected)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckedDownload<'a> {
+    pub url: Cow<'a, str>,
+    pub path: PathBuf,
+    pub checksum: Option<Checksum<'a>>,
+    pub size: Option<u64>,
+}
+
+impl<'a> Download<'a> {
+    fn as_checked(&self) -> CheckedDownload<'a> {
+        CheckedDownload {
+            url: self.url.clone(),
+            path: self.path.clone(),
+            checksum: self.sha1.map(Checksum::Sha1),
+            size: self.size,
+        }
+    }
+}
+
 struct Transfer<'a> {
     client: &'a reqwest::Client,
     url: &'a str,
     path: &'a Path,
-    sha1: Option<&'a str>,
+    checksum: Option<Checksum<'a>>,
     size: Option<u64>,
     events: &'a EventSender,
 }
@@ -59,6 +139,14 @@ pub async fn download_all(
 }
 
 pub async fn verify_all(downloads: &[Download<'_>], events: &EventSender) -> Result<()> {
+    let checked: Vec<CheckedDownload<'_>> = downloads.iter().map(Download::as_checked).collect();
+    verify_checked_all(&checked, events).await
+}
+
+pub async fn verify_checked_all(
+    downloads: &[CheckedDownload<'_>],
+    events: &EventSender,
+) -> Result<()> {
     let _ = events.send(Event::DownloadsPlanned {
         files: downloads.len(),
         total_size: downloads
@@ -74,11 +162,18 @@ pub async fn verify_all(downloads: &[Download<'_>], events: &EventSender) -> Res
         .await
 }
 
-async fn verify_file(download: &Download<'_>, events: &EventSender) -> Result<()> {
+async fn verify_file(download: &CheckedDownload<'_>, events: &EventSender) -> Result<()> {
     let path = download.path.clone();
-    let sha1 = download.sha1.map(str::to_owned);
+    let checksum = download.checksum.map(Checksum::into_owned);
     let size = download.size;
-    tokio::task::spawn_blocking(move || verify_on_disk(&path, sha1.as_deref(), size)).await??;
+    tokio::task::spawn_blocking(move || {
+        verify_on_disk(
+            &path,
+            checksum.as_ref().map(OwnedChecksum::as_checksum),
+            size,
+        )
+    })
+    .await??;
     let _ = events.send(Event::FileSkipped {
         size: download.size.unwrap_or(0),
     });
@@ -88,6 +183,14 @@ async fn verify_file(download: &Download<'_>, events: &EventSender) -> Result<()
 pub async fn download_file(
     client: &reqwest::Client,
     download: &Download<'_>,
+    events: &EventSender,
+) -> Result<()> {
+    download_file_checked(client, &download.as_checked(), events).await
+}
+
+pub async fn download_file_checked(
+    client: &reqwest::Client,
+    download: &CheckedDownload<'_>,
     events: &EventSender,
 ) -> Result<()> {
     if is_present(download).await {
@@ -101,7 +204,7 @@ pub async fn download_file(
         client,
         url: &download.url,
         path: &download.path,
-        sha1: download.sha1,
+        checksum: download.checksum,
         size: download.size,
         events,
     }
@@ -126,7 +229,7 @@ pub async fn read_or_download(
         client,
         url,
         path,
-        sha1: Some(sha1),
+        checksum: Some(Checksum::Sha1(sha1)),
         size: None,
         events,
     }
@@ -208,9 +311,11 @@ impl Transfer<'_> {
             .open(part)
             .await
             .map_err(io_error)?;
-        let mut hasher = Sha1::new();
+        let mut hasher = self.checksum.map(Hasher::for_checksum);
         while let Some(chunk) = response.chunk().await.map_err(http_error)? {
-            hasher.update(&chunk);
+            if let Some(hasher) = &mut hasher {
+                hasher.update(&chunk);
+            }
             out.write_all(&chunk).await.map_err(io_error)?;
             *received += chunk.len() as u64;
             let _ = self.events.send(Event::BytesDownloaded {
@@ -220,10 +325,13 @@ impl Transfer<'_> {
 
         out.sync_all().await.map_err(io_error)?;
 
-        let valid = match (self.sha1, self.size) {
-            (Some(expected), _) => digest_matches(hasher, expected),
-            (None, Some(expected)) => *received == expected,
-            (None, None) => true,
+        let valid = match (self.checksum, hasher, self.size) {
+            (Some(Checksum::Sha1(expected) | Checksum::Sha256(expected)), Some(hasher), _) => {
+                hasher.matches(expected)
+            }
+            (None, _, Some(expected)) => *received == expected,
+            (None, _, None) => true,
+            _ => unreachable!("hasher is initialized whenever checksum is Some"),
         };
         if valid {
             Ok(())
@@ -235,16 +343,22 @@ impl Transfer<'_> {
     }
 }
 
-async fn is_present(download: &Download<'_>) -> bool {
+async fn is_present(download: &CheckedDownload<'_>) -> bool {
     let path = download.path.clone();
-    let sha1 = download.sha1.map(str::to_owned);
+    let checksum = download.checksum.map(Checksum::into_owned);
     let size = download.size;
-    tokio::task::spawn_blocking(move || matches_on_disk(&path, sha1.as_deref(), size))
-        .await
-        .unwrap_or(false)
+    tokio::task::spawn_blocking(move || {
+        matches_on_disk(
+            &path,
+            checksum.as_ref().map(OwnedChecksum::as_checksum),
+            size,
+        )
+    })
+    .await
+    .unwrap_or(false)
 }
 
-fn matches_on_disk(path: &Path, sha1: Option<&str>, size: Option<u64>) -> bool {
+fn matches_on_disk(path: &Path, checksum: Option<Checksum<'_>>, size: Option<u64>) -> bool {
     let Ok(mut file) = File::open(path) else {
         return false;
     };
@@ -261,16 +375,13 @@ fn matches_on_disk(path: &Path, sha1: Option<&str>, size: Option<u64>) -> bool {
         return false;
     }
 
-    match sha1 {
-        Some(expected) => {
-            let mut hasher = Sha1::new();
-            io::copy(&mut file, &mut hasher).is_ok() && digest_matches(hasher, expected)
-        }
+    match checksum {
+        Some(expected) => hash_matches(&mut file, expected).unwrap_or(false),
         None => size.is_some() || metadata.len() > 0,
     }
 }
 
-fn verify_on_disk(path: &Path, sha1: Option<&str>, size: Option<u64>) -> Result<()> {
+fn verify_on_disk(path: &Path, checksum: Option<Checksum<'_>>, size: Option<u64>) -> Result<()> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
@@ -295,11 +406,8 @@ fn verify_on_disk(path: &Path, sha1: Option<&str>, size: Option<u64>) -> Result<
         });
     }
 
-    let valid = match sha1 {
-        Some(expected) => {
-            let mut hasher = Sha1::new();
-            io::copy(&mut file, &mut hasher).is_ok() && digest_matches(hasher, expected)
-        }
+    let valid = match checksum {
+        Some(expected) => hash_matches(&mut file, expected).unwrap_or(false),
         None => size.is_some() || metadata.len() > 0,
     };
     if valid {
@@ -311,8 +419,28 @@ fn verify_on_disk(path: &Path, sha1: Option<&str>, size: Option<u64>) -> Result<
     }
 }
 
+fn hash_matches(file: &mut File, checksum: Checksum<'_>) -> io::Result<bool> {
+    let mut hasher = Hasher::for_checksum(checksum);
+    let mut buffer = vec![0_u8; HASH_BUFFER_SIZE];
+    loop {
+        let read = io::Read::read(file, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let expected = match checksum {
+        Checksum::Sha1(expected) | Checksum::Sha256(expected) => expected,
+    };
+    Ok(hasher.matches(expected))
+}
+
 pub fn file_matches_sha1(path: &Path, expected_sha1: &str) -> bool {
-    matches_on_disk(path, Some(expected_sha1), None)
+    matches_on_disk(path, Some(Checksum::Sha1(expected_sha1)), None)
+}
+
+pub fn file_matches_sha256(path: &Path, expected_sha256: &str) -> bool {
+    matches_on_disk(path, Some(Checksum::Sha256(expected_sha256)), None)
 }
 
 pub fn bytes_match_sha1(bytes: &[u8], expected_sha1: &str) -> bool {

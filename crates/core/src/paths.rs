@@ -174,6 +174,15 @@ impl Paths {
         self.root.get(["instances", id.as_str(), "mods.json"])
     }
 
+    pub fn instance_plugins_dir(&self, id: &InstanceId) -> PathBuf {
+        self.root
+            .get(["instances", id.as_str(), ".minecraft", "plugins"])
+    }
+
+    pub fn instance_plugins_json(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["instances", id.as_str(), "plugins.json"])
+    }
+
     pub fn instance_saves_dir(&self, id: &InstanceId) -> PathBuf {
         self.root
             .get(["instances", id.as_str(), ".minecraft", "saves"])

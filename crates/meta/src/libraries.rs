@@ -10,6 +10,7 @@ use kiri_fs::UnsafePath;
 use crate::{
     maven::{self, InvalidMavenCoordinate, MavenCoordinate},
     rules::{self, Environment},
+    side::Side,
     version::{Library, LibraryArtifact, Version},
 };
 
@@ -76,7 +77,15 @@ pub fn applicable<'a>(
 }
 
 pub fn is_applicable(library: &Library, environment: &Environment) -> bool {
-    library.clientreq != Some(false) && rules::allows(&library.rules, environment)
+    is_applicable_for_side(library, environment, Side::Client)
+}
+
+pub fn is_applicable_for_side(library: &Library, environment: &Environment, side: Side) -> bool {
+    let required = match side {
+        Side::Client => library.clientreq,
+        Side::Server => library.serverreq,
+    };
+    required != Some(false) && rules::allows(&library.rules, environment)
 }
 
 pub fn native_artifact<'a>(
@@ -146,10 +155,19 @@ pub fn resolve_downloads<'a>(
     environment: &Environment<'_>,
     libraries_dir: &Path,
 ) -> Result<Vec<LibraryDownload<'a>>, LibraryError> {
+    resolve_downloads_for_side(libraries, environment, libraries_dir, Side::Client)
+}
+
+pub fn resolve_downloads_for_side<'a>(
+    libraries: &'a [Library],
+    environment: &Environment<'_>,
+    libraries_dir: &Path,
+    side: Side,
+) -> Result<Vec<LibraryDownload<'a>>, LibraryError> {
     let mut downloads = Vec::new();
     for library in libraries
         .iter()
-        .filter(|library| is_applicable(library, environment))
+        .filter(|library| is_applicable_for_side(library, environment, side))
     {
         if let Some(resolved) = resolve_main(library, libraries_dir)?
             && let Some(download) = resolved.download
@@ -157,7 +175,9 @@ pub fn resolve_downloads<'a>(
             downloads.push(download);
         }
 
-        if let Some(native) = native_artifact(library, environment) {
+        if side.is_client()
+            && let Some(native) = native_artifact(library, environment)
+        {
             downloads.push(LibraryDownload {
                 url: Cow::Borrowed(&native.download.url),
                 path: kiri_fs::safe_join(libraries_dir, &native.path)?,
@@ -176,11 +196,20 @@ pub fn classpath(
     environment: &Environment<'_>,
     libraries_dir: &Path,
 ) -> Vec<PathBuf> {
+    classpath_for_side(libraries, environment, libraries_dir, Side::Client)
+}
+
+pub fn classpath_for_side(
+    libraries: &[Library],
+    environment: &Environment<'_>,
+    libraries_dir: &Path,
+    side: Side,
+) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
     for library in libraries
         .iter()
-        .filter(|library| is_applicable(library, environment))
+        .filter(|library| is_applicable_for_side(library, environment, side))
     {
         let Some(path) = classpath_path(library, libraries_dir) else {
             continue;

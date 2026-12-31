@@ -410,4 +410,120 @@ mod modern {
             b"patched"
         );
     }
+
+    #[tokio::test]
+    async fn installs_modern_neoforge_server_and_is_idempotent() {
+        let dir = fresh_dir("neoforge-server");
+        let paths = LoaderPaths::new(dir.join("kiri"));
+        let server_jar = paths.server_jar("1.21.1");
+        fs::create_dir_all(server_jar.parent().unwrap()).unwrap();
+        fs::write(&server_jar, b"vanilla-1.21.1-server").unwrap();
+
+        let log_file = dir.join("neoforge-server.log");
+        let expected_out = b"neoforge-server-jar";
+        let expected_sha = sha1_hex(expected_out);
+        let tool_jar = zip_binary(&[(
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\r\nMain-Class: net.neoforged.tool.ServerMain\r\n",
+        )]);
+        let server = Server::routes(move |_| {
+            let metadata = "<metadata><versioning><versions><version>21.1.72</version></versions></versioning></metadata>";
+            let version_json = serde_json::json!({
+                "id": "neoforge-21.1.72",
+                "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+                "libraries": []
+            })
+            .to_string();
+            let install_profile = serde_json::json!({
+                "spec": 1,
+                "version": "neoforge-21.1.72",
+                "minecraft": "1.21.1",
+                "serverJarPath": "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar",
+                "json": "/version.json",
+                "data": {
+                    "OUT": {
+                        "client": "",
+                        "server": "[net.neoforged:neoforge:21.1.72:server]"
+                    }
+                },
+                "processors": [{
+                    "sides": ["server"],
+                    "jar": "net.neoforged:tool:1.0",
+                    "args": ["--out", "{OUT}"],
+                    "outputs": { "{OUT}": expected_sha }
+                }],
+                "libraries": []
+            })
+            .to_string();
+            let installer_jar = zip_binary(&[
+                ("install_profile.json", install_profile.as_bytes()),
+                ("version.json", version_json.as_bytes()),
+                (
+                    "maven/net/neoforged/tool/1.0/tool-1.0.jar",
+                    tool_jar.as_slice(),
+                ),
+                (
+                    "maven/net/neoforged/neoforge/21.1.72/unix_args.txt",
+                    b"-p libraries/net/neoforged/neoforge/21.1.72/neoforge.jar\n",
+                ),
+                (
+                    "maven/net/neoforged/neoforge/21.1.72/win_args.txt",
+                    b"-p libraries/net/neoforged/neoforge/21.1.72/neoforge.jar\r\n",
+                ),
+            ]);
+            vec![
+                (
+                    "/maven-metadata.xml".to_owned(),
+                    metadata.as_bytes().to_vec(),
+                ),
+                (
+                    "/net/neoforged/neoforge/21.1.72/neoforge-21.1.72-installer.jar".to_owned(),
+                    installer_jar,
+                ),
+            ]
+        })
+        .await;
+
+        let fake_java = write_script(
+            &dir.join("fake-java.sh"),
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nmkdir -p \"$(dirname \"$5\")\"\nprintf 'neoforge-server-jar' > \"$5\"\n",
+                log_file.display()
+            ),
+        );
+        let client = http::client().unwrap();
+        let (events, _receiver) = unbounded_channel();
+        let installer = NeoForgeInstaller::new(&client, &paths, &events)
+            .with_endpoints(Endpoints::under(&server.url));
+
+        let profile = installer
+            .install_server("1.21.1", "21.1.72", &fake_java)
+            .await
+            .unwrap();
+        assert_eq!(
+            profile.launch,
+            kiri_meta::profile::ServerLaunchSpec::ArgsFile {
+                unix: Some("net/neoforged/neoforge/21.1.72/unix_args.txt".to_owned()),
+                windows: Some("net/neoforged/neoforge/21.1.72/win_args.txt".to_owned()),
+            }
+        );
+        assert!(
+            paths
+                .neoforge_server_marker("1.21.1", "21.1.72")
+                .unwrap()
+                .is_file()
+        );
+        assert!(
+            !paths
+                .loader_profile(LoaderKind::NeoForge, "1.21.1", "21.1.72")
+                .unwrap()
+                .exists()
+        );
+
+        installer
+            .install_server("1.21.1", "21.1.72", &fake_java)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 1);
+    }
 }

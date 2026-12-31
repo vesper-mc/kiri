@@ -8,6 +8,7 @@ pub mod maven;
 pub mod modrinth;
 pub mod mrpack;
 pub mod nbt;
+pub mod paper;
 pub mod profile;
 pub mod quilt;
 pub mod rules;

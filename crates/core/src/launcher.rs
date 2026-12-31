@@ -5,12 +5,13 @@ use kiri_loader::{
     fabric::FabricInstaller,
     forge::{self, ForgeInstaller},
     neoforge::{self, NeoForgeInstaller},
+    paper::{self, PaperInstaller},
     quilt::QuiltInstaller,
 };
 use kiri_meta::{
     assets::AssetIndex,
     loader::{Loader, LoaderKind},
-    profile::VersionProfile,
+    profile::{ServerProfile, VersionProfile},
     rules::Environment,
     side::Side,
     version::Version,
@@ -18,7 +19,7 @@ use kiri_meta::{
 use kiri_net::event::EventSender;
 
 use crate::{
-    dedicated_server::{self, ServerLaunch},
+    dedicated_server::{self, ServerLaunch, ServerTarget},
     error::{Error, Result},
     install::{Installer, assets, runtime::RuntimeInstaller, versions},
     instance::Instance,
@@ -43,6 +44,7 @@ pub struct Launcher<'a> {
     forge_endpoints: Option<forge::Endpoints>,
     quilt_meta_url: Option<&'a str>,
     neoforge_endpoints: Option<neoforge::Endpoints>,
+    paper_api_url: Option<&'a str>,
 }
 
 impl<'a> Launcher<'a> {
@@ -60,6 +62,7 @@ impl<'a> Launcher<'a> {
             forge_endpoints: None,
             quilt_meta_url: None,
             neoforge_endpoints: None,
+            paper_api_url: None,
         }
     }
 
@@ -117,12 +120,23 @@ impl<'a> Launcher<'a> {
         }
     }
 
+    pub fn with_paper_api_url(self, paper_api_url: &'a str) -> Self {
+        Self {
+            paper_api_url: Some(paper_api_url),
+            ..self
+        }
+    }
+
     pub async fn prepare(
         &self,
         instance: &Instance,
         session: &Session,
         options: &LaunchOptions,
     ) -> Result<LaunchCommand> {
+        if let Some(loader) = &instance.loader {
+            dedicated_server::ensure_side_supported(loader.kind, Side::Client)?;
+        }
+
         let mut stage = StopWatch::new();
         tracing::debug!(
             version = %instance.version,
@@ -185,28 +199,63 @@ impl<'a> Launcher<'a> {
         options: &LaunchOptions,
     ) -> Result<LaunchCommand> {
         if let Some(loader) = &instance.loader {
-            dedicated_server::ensure_loader_supported(loader.kind)?;
+            dedicated_server::ensure_side_supported(loader.kind, Side::Server)?;
         }
 
         let (version, offline) = self.prepare_base(&instance.version, Side::Server).await?;
-        let java_executable = self.java_executable(instance, &version, offline).await?;
-        let loader_profile = match &instance.loader {
-            Some(loader) => Some(
-                self.loader_profile(&version.id, loader, Side::Server, &java_executable, offline)
-                    .await?,
-            ),
-            None => None,
-        };
-        Ok(ServerLaunch {
-            version: &version,
-            loader_profile: loader_profile.as_ref(),
-            instance,
-            paths: self.paths,
-            environment: &Environment::host(),
-            java_executable: &java_executable,
-            options,
+        let mut java_executable = self.java_executable(instance, &version, offline).await?;
+        let environment = Environment::host();
+        match &instance.loader {
+            None => ServerLaunch {
+                version: &version,
+                target: ServerTarget::Vanilla,
+                instance,
+                paths: self.paths,
+                environment: &environment,
+                java_executable: &java_executable,
+                options,
+            }
+            .command(),
+            Some(loader) if matches!(loader.kind, LoaderKind::Fabric | LoaderKind::Quilt) => {
+                let profile = self
+                    .loader_profile(&version.id, loader, Side::Server, &java_executable, offline)
+                    .await?;
+                ServerLaunch {
+                    version: &version,
+                    target: ServerTarget::Loader(&profile),
+                    instance,
+                    paths: self.paths,
+                    environment: &environment,
+                    java_executable: &java_executable,
+                    options,
+                }
+                .command()
+            }
+            Some(loader) => {
+                let profile = self
+                    .server_profile(&version.id, loader, &java_executable, offline)
+                    .await?;
+                if profile.java_version.is_some() && profile.java_version != version.java_version {
+                    let target_version = Version {
+                        java_version: profile.java_version.clone(),
+                        ..version.clone()
+                    };
+                    java_executable = self
+                        .java_executable(instance, &target_version, offline)
+                        .await?;
+                }
+                ServerLaunch {
+                    version: &version,
+                    target: ServerTarget::Profile(&profile),
+                    instance,
+                    paths: self.paths,
+                    environment: &environment,
+                    java_executable: &java_executable,
+                    options,
+                }
+                .command()
+            }
         }
-        .command())
     }
 
     async fn ready_asset_index(&self, version: &Version, resources: PathBuf) -> Result<AssetIndex> {
@@ -344,6 +393,9 @@ impl<'a> Launcher<'a> {
                     .await
                     .map_err(Error::from)
             }
+            LoaderKind::Paper => Err(Error::ServerOnlyLoader {
+                loader: LoaderKind::Paper,
+            }),
         };
         match result {
             Err(error @ Error::Loader(kiri_loader::Error::Net(kiri_net::Error::Http { .. })))
@@ -358,6 +410,91 @@ impl<'a> Launcher<'a> {
                     loader.kind,
                 );
                 Ok(load_installed().await?)
+            }
+            result => result,
+        }
+    }
+
+    async fn server_profile(
+        &self,
+        game_version: &str,
+        loader: &Loader,
+        java_executable: &std::path::Path,
+        offline: bool,
+    ) -> Result<ServerProfile> {
+        let loader_paths = self.paths.loader();
+        let load_installed = || async {
+            let profile = kiri_loader::load_installed_server(
+                &loader_paths,
+                self.events,
+                loader.kind,
+                game_version,
+                &loader.version,
+            )
+            .await?;
+            if loader.kind == LoaderKind::Paper {
+                let jar = loader_paths.paper_jar(game_version, &loader.version)?;
+                let bundle = loader_paths.paper_bundle(game_version, &loader.version)?;
+                let game = game_version.to_owned();
+                let paths = loader_paths.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    paper::seed_vanilla_cache(&paths, &game, &jar, &bundle);
+                })
+                .await;
+            }
+            Ok::<_, Error>(profile)
+        };
+        if offline {
+            return load_installed().await;
+        }
+
+        let result = match loader.kind {
+            LoaderKind::Forge => {
+                let mut installer = ForgeInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(endpoints) = self.forge_endpoints.clone() {
+                    installer = installer.with_endpoints(endpoints);
+                }
+                installer
+                    .install_server(game_version, &loader.version, java_executable)
+                    .await
+                    .map_err(Error::from)
+            }
+            LoaderKind::NeoForge => {
+                let mut installer = NeoForgeInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(endpoints) = self.neoforge_endpoints.clone() {
+                    installer = installer.with_endpoints(endpoints);
+                }
+                installer
+                    .install_server(game_version, &loader.version, java_executable)
+                    .await
+                    .map_err(Error::from)
+            }
+            LoaderKind::Paper => {
+                let mut installer = PaperInstaller::new(self.client, &loader_paths, self.events);
+                if let Some(api_url) = self.paper_api_url {
+                    installer = installer.with_api_url(api_url);
+                }
+                installer
+                    .install(game_version, &loader.version)
+                    .await
+                    .map_err(Error::from)
+            }
+            LoaderKind::Fabric | LoaderKind::Quilt => {
+                unreachable!("fabric and quilt servers use VersionProfile")
+            }
+        };
+        match result {
+            Err(error @ Error::Loader(kiri_loader::Error::Net(kiri_net::Error::Http { .. })))
+                if loader_paths
+                    .server_profile(loader.kind, game_version, &loader.version)?
+                    .is_file() =>
+            {
+                tracing::warn!(
+                    %error,
+                    "could not reach {} server; launching from local profile",
+                    loader.kind,
+                );
+                load_installed().await
             }
             result => result,
         }

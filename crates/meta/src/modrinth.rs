@@ -108,6 +108,7 @@ pub fn loader_filters(kind: LoaderKind) -> &'static [&'static str] {
         LoaderKind::Forge => &["forge"],
         LoaderKind::NeoForge => &["neoforge"],
         LoaderKind::Quilt => &["quilt", "fabric"],
+        LoaderKind::Paper => &["paper", "spigot", "bukkit"],
     }
 }
 

@@ -25,4 +25,5 @@ tracing.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "test-util"] }
 sha1.workspace = true
+ring.workspace = true
 hex.workspace = true

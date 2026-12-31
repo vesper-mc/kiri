@@ -1,5 +1,6 @@
 use kiri_loader::{
-    fabric::FabricVersion, forge::ForgeVersion, neoforge::NeoForgeVersion, quilt::QuiltVersion,
+    fabric::FabricVersion, forge::ForgeVersion, neoforge::NeoForgeVersion, paper::PaperVersion,
+    quilt::QuiltVersion,
 };
 
 pub fn fabric_tag(version: &FabricVersion) -> Option<&'static str> {
@@ -11,6 +12,10 @@ pub fn quilt_tag(version: &QuiltVersion) -> Option<&'static str> {
 }
 
 pub fn neoforge_tag(version: &NeoForgeVersion) -> Option<&'static str> {
+    version.stable.then_some("stable")
+}
+
+pub fn paper_tag(version: &PaperVersion) -> Option<&'static str> {
     version.stable.then_some("stable")
 }
 

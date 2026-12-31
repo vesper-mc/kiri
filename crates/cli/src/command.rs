@@ -59,6 +59,7 @@ pub fn build() -> Commands {
         world::command(),
         backup::command(),
         content::mod_command(),
+        content::plugin_command(),
         content::resource_pack_command(),
         content::shader_pack_command(),
         content::data_pack_command(),
@@ -251,6 +252,7 @@ fn loaders() -> Node {
         .then(kind("forge", LoaderKindArg::Forge))
         .then(kind("quilt", LoaderKindArg::Quilt))
         .then(kind("neoforge", LoaderKindArg::NeoForge).alias("neo"))
+        .then(kind("paper", LoaderKindArg::Paper))
 }
 
 fn run() -> Node {

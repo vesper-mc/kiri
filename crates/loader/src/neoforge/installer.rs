@@ -1,7 +1,10 @@
 use std::{borrow::Cow, fs, path::Path};
 
 use kiri_meta::{
-    forge::InstallProfile, loader::LoaderKind, profile::VersionProfile, rules::Environment,
+    forge::InstallProfile,
+    loader::LoaderKind,
+    profile::{ServerProfile, VersionProfile},
+    rules::Environment,
 };
 use kiri_net::{
     download::{Download, download_file},
@@ -10,7 +13,10 @@ use kiri_net::{
 
 use crate::{
     error::{Error, Result},
-    forge::installer::{ModernInstallTarget, has_valid_zip, install_modern, read_install_profile},
+    forge::installer::{
+        ModernInstallTarget, ModernServerInstallTarget, has_valid_zip, install_modern,
+        install_modern_server, read_install_profile,
+    },
     paths::LoaderPaths,
 };
 
@@ -81,6 +87,61 @@ impl<'a> NeoForgeInstaller<'a> {
                     ModernInstallTarget {
                         loader: "NeoForge",
                         game_version,
+                        installer_path: &installer_path,
+                        profile_path: &profile_path,
+                        data_dir: &data_dir,
+                        marker_path: &marker_path,
+                        java_executable,
+                    },
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn install_server(
+        &self,
+        game_version: &str,
+        neoforge_version: &str,
+        java_executable: &Path,
+    ) -> Result<ServerProfile> {
+        let installer_path = self
+            .paths
+            .neoforge_installer(game_version, neoforge_version)?;
+        let profile_path =
+            self.paths
+                .server_profile(LoaderKind::NeoForge, game_version, neoforge_version)?;
+        self.ensure_installer_jar(game_version, neoforge_version, &installer_path)
+            .await?;
+
+        let installer_bytes = installer_path.clone();
+        let install_profile =
+            tokio::task::spawn_blocking(move || read_install_profile(&installer_bytes, "NeoForge"))
+                .await??;
+        match install_profile {
+            InstallProfile::Legacy(_) => Err(Error::Installer {
+                loader: "NeoForge",
+                detail: "legacy install profiles are not supported".to_owned(),
+            }),
+            InstallProfile::Modern(modern) => {
+                let data_dir = self
+                    .paths
+                    .neoforge_data_dir(game_version, neoforge_version)?;
+                let marker_path = self
+                    .paths
+                    .neoforge_server_marker(game_version, neoforge_version)?;
+                install_modern_server(
+                    self.client,
+                    self.paths,
+                    self.events,
+                    &self.environment,
+                    &modern,
+                    ModernServerInstallTarget {
+                        loader: "NeoForge",
+                        game_version,
+                        default_server_dir: Some(format!(
+                            "net/neoforged/neoforge/{neoforge_version}"
+                        )),
                         installer_path: &installer_path,
                         profile_path: &profile_path,
                         data_dir: &data_dir,

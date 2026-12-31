@@ -260,6 +260,7 @@ fn loader_choice(loader: Option<&Loader>) -> LoaderChoice {
             LoaderKind::Forge => LoaderChoice::Forge(Some(loader.version.clone())),
             LoaderKind::Quilt => LoaderChoice::Quilt(Some(loader.version.clone())),
             LoaderKind::NeoForge => LoaderChoice::NeoForge(Some(loader.version.clone())),
+            LoaderKind::Paper => LoaderChoice::Paper(Some(loader.version.clone())),
         },
     }
 }

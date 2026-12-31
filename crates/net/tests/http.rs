@@ -18,5 +18,9 @@ async fn client_identifies_itself_as_kiri() {
 
     assert_eq!(body, "ok");
     let request = server.requests().remove(0).to_ascii_lowercase();
-    assert!(request.contains(&format!("user-agent: kiri/{}", env!("CARGO_PKG_VERSION"))));
+    assert!(request.contains(&format!(
+        "user-agent: kiri/{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_REPOSITORY").to_ascii_lowercase()
+    )));
 }

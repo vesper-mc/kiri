@@ -614,3 +614,78 @@ async fn packs_migrate_without_a_loader_and_incompatible_ones_can_be_kept() {
     assert_eq!(migrated.get("faithful").unwrap().version(), "2.0.0");
     assert!(migrated.get("abandoned").is_some());
 }
+
+#[tokio::test]
+async fn migrating_between_mod_and_plugin_loaders_marks_items_incompatible() {
+    let dir = common::fresh_dir("migrate-mod-plugin-mismatch");
+    let mods_dir = dir.join("mods");
+    let mods_manifest = dir.join("mods.json");
+    let mut manifest = ModManifest::default();
+    seed_mod(
+        &mods_dir,
+        &mut manifest,
+        SeedMod {
+            project_id: "p-lithium",
+            slug: "lithium",
+            version_id: "v1",
+            version_number: "1.0.0",
+            filename: "lithium.jar",
+            bytes: b"mod",
+            dependency: false,
+            enabled: true,
+        },
+    );
+    manifest.save(&mods_manifest).unwrap();
+
+    let http = kiri_net::http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let mod_manager = ModManager::new(&http, common::mod_files(mods_dir, mods_manifest), &events);
+    let mod_plan = mod_manager
+        .plan_migration("1.21.4", Some(LoaderKind::Paper))
+        .await
+        .unwrap();
+    assert_eq!(mod_plan.incompatible.len(), 1);
+    assert_eq!(
+        mod_plan.incompatible[0].reason,
+        "target server uses plugins, not mods"
+    );
+
+    let plugins_dir = dir.join("plugins");
+    let plugins_manifest = dir.join("plugins.json");
+    let mut plugin_manifest = ModManifest::default();
+    seed_mod(
+        &plugins_dir,
+        &mut plugin_manifest,
+        SeedMod {
+            project_id: "p-luckperms",
+            slug: "luckperms",
+            version_id: "v1",
+            version_number: "5.4",
+            filename: "luckperms.jar",
+            bytes: b"plugin",
+            dependency: false,
+            enabled: true,
+        },
+    );
+    plugin_manifest.save(&plugins_manifest).unwrap();
+
+    let plugin_files = ContentFiles {
+        kind: ContentKind::Plugin,
+        ..common::mod_files(plugins_dir, plugins_manifest)
+    };
+    let plugin_manager = ModManager::new(&http, plugin_files, &events);
+    let fabric_plan = plugin_manager
+        .plan_migration("1.21.4", Some(LoaderKind::Fabric))
+        .await
+        .unwrap();
+    assert_eq!(fabric_plan.incompatible.len(), 1);
+    assert_eq!(
+        fabric_plan.incompatible[0].reason,
+        "target instance uses mods, not plugins"
+    );
+    let vanilla_plan = plugin_manager.plan_migration("1.21.4", None).await.unwrap();
+    assert_eq!(
+        vanilla_plan.incompatible[0].reason,
+        "target instance is vanilla"
+    );
+}

@@ -74,12 +74,12 @@ async fn install_of_an_unknown_version_suggests_similar_ones() {
 }
 
 #[tokio::test]
-async fn a_forge_server_cannot_be_installed_yet() {
+async fn paper_cannot_be_installed_for_a_client() {
     let error = install_loader(
         &Context::new(Paths::new("/nonexistent/kiri")),
         "1.0",
-        Side::Server,
-        &LoaderChoice::Forge(None),
+        Side::Client,
+        &LoaderChoice::Paper(None),
         None,
         None,
         StatusOutput::Stdout,
@@ -87,5 +87,5 @@ async fn a_forge_server_cannot_be_installed_yet() {
     .await
     .unwrap_err();
 
-    assert!(error.to_string().contains("cannot run forge servers yet"));
+    assert!(error.to_string().contains("paper only runs as a server"));
 }

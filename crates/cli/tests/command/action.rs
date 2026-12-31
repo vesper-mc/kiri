@@ -25,4 +25,5 @@ fn all_allows_every_kind() {
 fn a_loader_choice_names_its_loader_unless_it_is_vanilla() {
     assert_eq!(LoaderChoice::Vanilla.kind(), None);
     assert_eq!(LoaderChoice::Quilt(None).kind(), Some(LoaderKind::Quilt));
+    assert_eq!(LoaderChoice::Paper(None).kind(), Some(LoaderKind::Paper));
 }

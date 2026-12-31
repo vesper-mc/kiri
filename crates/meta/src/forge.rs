@@ -14,7 +14,7 @@ pub struct Promotions {
 #[serde(untagged)]
 pub enum InstallProfile {
     Legacy(Box<LegacyInstallProfile>),
-    Modern(ModernInstallProfile),
+    Modern(Box<ModernInstallProfile>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -39,6 +39,10 @@ pub struct ModernInstallProfile {
     pub spec: u32,
     pub version: String,
     pub minecraft: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub server_jar_path: Option<String>,
     #[serde(default)]
     pub json: String,
     #[serde(default)]

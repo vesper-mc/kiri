@@ -66,6 +66,18 @@ pub enum Error {
     #[error("instance {instance} is vanilla and has no mod loader")]
     VanillaInstance { instance: String },
 
+    #[error("instance {instance} runs {loader} and uses plugins, not mods")]
+    ModsUnsupported {
+        instance: String,
+        loader: LoaderKind,
+    },
+
+    #[error("instance {instance} does not run a plugin server{}", loader_suffix(*loader))]
+    PluginsUnsupported {
+        instance: String,
+        loader: Option<LoaderKind>,
+    },
+
     #[error("no version of {slug} matches Minecraft {game_version}{}", loader_suffix(*loader))]
     NoCompatibleVersion {
         slug: String,

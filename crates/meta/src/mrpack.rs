@@ -53,12 +53,15 @@ impl MrpackIndex {
         dependencies.insert(GAME_MINECRAFT.to_owned(), mc_version.to_owned());
         if let Some(loader) = loader {
             let key = match loader.kind {
-                crate::loader::LoaderKind::Fabric => "fabric-loader",
-                crate::loader::LoaderKind::Forge => "forge",
-                crate::loader::LoaderKind::Quilt => "quilt-loader",
-                crate::loader::LoaderKind::NeoForge => "neoforge",
+                crate::loader::LoaderKind::Fabric => Some("fabric-loader"),
+                crate::loader::LoaderKind::Forge => Some("forge"),
+                crate::loader::LoaderKind::Quilt => Some("quilt-loader"),
+                crate::loader::LoaderKind::NeoForge => Some("neoforge"),
+                crate::loader::LoaderKind::Paper => None,
             };
-            dependencies.insert(key.to_owned(), loader.version.clone());
+            if let Some(key) = key {
+                dependencies.insert(key.to_owned(), loader.version.clone());
+            }
         }
 
         dependencies

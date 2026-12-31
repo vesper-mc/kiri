@@ -12,6 +12,7 @@ use kiri_loader::{
     fabric::{self, FabricInstaller},
     forge::{self, ForgeInstaller},
     neoforge::{self, NeoForgeInstaller},
+    paper::{self, PaperInstaller},
     quilt::{self, QuiltInstaller},
 };
 use kiri_meta::{
@@ -117,10 +118,8 @@ pub async fn install_loader(
     java_path: Option<&Path>,
     status: StatusOutput,
 ) -> Result<Option<Loader>> {
-    if side.is_server()
-        && let Some(kind) = choice.kind()
-    {
-        dedicated_server::ensure_loader_supported(kind)?;
+    if let Some(kind) = choice.kind() {
+        dedicated_server::ensure_side_supported(kind, side)?;
     }
 
     let stopwatch = StopWatch::new();
@@ -161,9 +160,18 @@ pub async fn install_loader(
                 forge::resolve_version(&versions, requested_version.as_deref(), mc_version)?;
             let (events, receiver) = unbounded_channel();
             let summary = spawn_summary(receiver, theme.clone());
-            let installed = ForgeInstaller::new(client, &loader_paths, &events)
-                .install(mc_version, &resolved.version, &java_executable)
-                .await;
+            let installer = ForgeInstaller::new(client, &loader_paths, &events);
+            let installed = if side.is_server() {
+                installer
+                    .install_server(mc_version, &resolved.version, &java_executable)
+                    .await
+                    .map(|_| ())
+            } else {
+                installer
+                    .install(mc_version, &resolved.version, &java_executable)
+                    .await
+                    .map(|_| ())
+            };
             drop(events);
             installed?;
 
@@ -210,9 +218,18 @@ pub async fn install_loader(
                 neoforge::resolve_version(&versions, requested_version.as_deref(), mc_version)?;
             let (events, receiver) = unbounded_channel();
             let summary = spawn_summary(receiver, theme.clone());
-            let installed = NeoForgeInstaller::new(client, &loader_paths, &events)
-                .install(mc_version, &resolved.version, &java_executable)
-                .await;
+            let installer = NeoForgeInstaller::new(client, &loader_paths, &events);
+            let installed = if side.is_server() {
+                installer
+                    .install_server(mc_version, &resolved.version, &java_executable)
+                    .await
+                    .map(|_| ())
+            } else {
+                installer
+                    .install(mc_version, &resolved.version, &java_executable)
+                    .await
+                    .map(|_| ())
+            };
             drop(events);
             installed?;
 
@@ -225,6 +242,29 @@ pub async fn install_loader(
                 status,
             );
             Ok(Some(Loader::neoforge(resolved.version.clone())))
+        }
+        LoaderChoice::Paper(requested_version) => {
+            let loader_paths = context.paths().loader();
+            let versions = paper::fetch_versions(client, &loader_paths, mc_version).await?;
+            let resolved =
+                paper::resolve_version(&versions, requested_version.as_deref(), mc_version)?;
+            let (events, receiver) = unbounded_channel();
+            let summary = spawn_summary(receiver, theme.clone());
+            let installed = PaperInstaller::new(client, &loader_paths, &events)
+                .install(mc_version, &resolved.version)
+                .await;
+            drop(events);
+            installed?;
+
+            let summary = summary.await?;
+            print_installed(
+                &format!("paper {} for {mc_version}", resolved.version),
+                stopwatch.elapsed().as_secs_f64(),
+                &summary,
+                &theme,
+                status,
+            );
+            Ok(Some(Loader::paper(resolved.version.clone())))
         }
     }
 }

@@ -37,6 +37,10 @@ impl LoaderPaths {
         self.root.get(["versions", id, &format!("{id}.jar")])
     }
 
+    pub fn server_jar(&self, id: &str) -> PathBuf {
+        self.root.get(["versions", id, &format!("{id}-server.jar")])
+    }
+
     pub fn loader_profile(
         &self,
         kind: LoaderKind,
@@ -61,6 +65,39 @@ impl LoaderPaths {
                 self.root
                     .get(["loaders", "neoforge", game, loader, "version.json"])
             }
+            LoaderKind::Paper => self
+                .root
+                .get(["loaders", "paper", game, loader, "server.json"]),
+        })
+    }
+
+    pub fn server_profile(
+        &self,
+        kind: LoaderKind,
+        game_version: &str,
+        loader_version: &str,
+    ) -> Result<PathBuf> {
+        let game = safe_segment(game_version)?;
+        let loader = safe_segment(loader_version)?;
+        Ok(match kind {
+            LoaderKind::Fabric => {
+                self.root
+                    .get(["loaders", "fabric", game, &format!("{loader}-server.json")])
+            }
+            LoaderKind::Quilt => {
+                self.root
+                    .get(["loaders", "quilt", game, &format!("{loader}-server.json")])
+            }
+            LoaderKind::Forge => self
+                .root
+                .get(["loaders", "forge", game, loader, "server.json"]),
+            LoaderKind::NeoForge => {
+                self.root
+                    .get(["loaders", "neoforge", game, loader, "server.json"])
+            }
+            LoaderKind::Paper => self
+                .root
+                .get(["loaders", "paper", game, loader, "server.json"]),
         })
     }
 
@@ -71,11 +108,10 @@ impl LoaderPaths {
         game_version: &str,
         loader_version: &str,
     ) -> Result<PathBuf> {
-        let client = self.loader_profile(kind, game_version, loader_version)?;
-        Ok(match side {
-            Side::Client => client,
-            Side::Server => client.with_file_name(format!("{loader_version}-server.json")),
-        })
+        match side {
+            Side::Client => self.loader_profile(kind, game_version, loader_version),
+            Side::Server => self.server_profile(kind, game_version, loader_version),
+        }
     }
 
     pub fn forge_dir(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
@@ -96,6 +132,12 @@ impl LoaderPaths {
         Ok(self
             .forge_dir(game_version, forge_version)?
             .join(".installed"))
+    }
+
+    pub fn forge_server_marker(&self, game_version: &str, forge_version: &str) -> Result<PathBuf> {
+        Ok(self
+            .forge_dir(game_version, forge_version)?
+            .join(".installed-server"))
     }
 
     pub fn neoforge_dir(&self, game_version: &str, neoforge_version: &str) -> Result<PathBuf> {
@@ -122,6 +164,30 @@ impl LoaderPaths {
         Ok(self
             .neoforge_dir(game_version, neoforge_version)?
             .join(".installed"))
+    }
+
+    pub fn neoforge_server_marker(
+        &self,
+        game_version: &str,
+        neoforge_version: &str,
+    ) -> Result<PathBuf> {
+        Ok(self
+            .neoforge_dir(game_version, neoforge_version)?
+            .join(".installed-server"))
+    }
+
+    pub fn paper_dir(&self, game_version: &str, build_version: &str) -> Result<PathBuf> {
+        self.loader_dir("paper", game_version, build_version)
+    }
+
+    pub fn paper_jar(&self, game_version: &str, build_version: &str) -> Result<PathBuf> {
+        Ok(self
+            .paper_dir(game_version, build_version)?
+            .join("paper.jar"))
+    }
+
+    pub fn paper_bundle(&self, game_version: &str, build_version: &str) -> Result<PathBuf> {
+        Ok(self.paper_dir(game_version, build_version)?.join("bundle"))
     }
 
     fn loader_dir(&self, kind: &str, game_version: &str, loader_version: &str) -> Result<PathBuf> {

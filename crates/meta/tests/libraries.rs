@@ -3,6 +3,7 @@ use std::path::Path;
 use kiri_meta::{
     libraries,
     rules::Environment,
+    side::Side,
     version::{Library, Version},
 };
 use serde_json::{Value, json};
@@ -232,6 +233,52 @@ fn classpath_deduplicates_by_group_artifact_classifier_keeping_first() {
                 .join("net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-universal.jar"),
             libraries_dir
                 .join("net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-client.jar"),
+        ]
+    );
+}
+
+#[test]
+fn server_side_filters_serverreq_and_skips_natives() {
+    let libraries_dir = Path::new("/data/kiri/libraries");
+    let version = version(&[
+        json!({ "name": "a:client-only:1", "serverreq": false }),
+        json!({ "name": "b:server-only:1", "clientreq": false, "serverreq": true }),
+        json!({
+            "name": "c:with-native:1",
+            "downloads": {
+                "artifact": artifact("main.jar"),
+                "classifiers": { "natives-linux": artifact("linux.jar") },
+            },
+            "natives": { "linux": "natives-linux" },
+        }),
+    ]);
+
+    let downloads = libraries::resolve_downloads_for_side(
+        &version.libraries,
+        &LINUX,
+        libraries_dir,
+        Side::Server,
+    )
+    .unwrap();
+    let paths: Vec<_> = downloads
+        .into_iter()
+        .map(|download| download.path)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            libraries_dir.join("b/server-only/1/server-only-1.jar"),
+            libraries_dir.join("main.jar"),
+        ]
+    );
+
+    let classpath =
+        libraries::classpath_for_side(&version.libraries, &LINUX, libraries_dir, Side::Server);
+    assert_eq!(
+        classpath,
+        [
+            libraries_dir.join("b/server-only/1/server-only-1.jar"),
+            libraries_dir.join("main.jar"),
         ]
     );
 }

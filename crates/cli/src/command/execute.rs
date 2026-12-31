@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::Result;
 use kiri_core::install::versions;
-use kiri_loader::{fabric, forge, neoforge, quilt};
+use kiri_loader::{fabric, forge, neoforge, paper, quilt};
 
 use crate::{
     command::account,
@@ -18,7 +18,7 @@ use crate::{
     command::install::require_version,
     command::instance,
     command::launch::{launch, run},
-    command::loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
+    command::loader_tag::{fabric_tag, forge_tags, neoforge_tag, paper_tag, quilt_tag},
     command::login,
     command::modpack,
     command::options,
@@ -118,6 +118,14 @@ async fn list_loaders(
                     .await?;
             for entry in versions {
                 write_tagged(&mut out, &entry.version, neoforge_tag(&entry), &style)?;
+            }
+        }
+        LoaderKindArg::Paper => {
+            let versions =
+                paper::fetch_versions(context.client()?, &context.paths().loader(), &mc_version)
+                    .await?;
+            for entry in versions {
+                write_tagged(&mut out, &entry.version, paper_tag(&entry), &style)?;
             }
         }
     }

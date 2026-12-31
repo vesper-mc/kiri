@@ -30,7 +30,7 @@ const LOCAL_SERVER: [(&str, &str); 3] = [
     ("online-mode", "false"),
     ("white-list", "false"),
 ];
-const LINKED_DIRS: &[&str] = &["mods", "resourcepacks", "shaderpacks"];
+const LINKED_DIRS: &[&str] = &["mods", "plugins", "resourcepacks", "shaderpacks"];
 const LINKED_EXTENSIONS: &[&str] = &["jar", "zip", "disabled"];
 
 #[derive(Debug)]

@@ -596,3 +596,402 @@ async fn corrupt_cached_installer_jar_is_redownloaded() {
         b"forge-jar-bytes"
     );
 }
+
+#[tokio::test]
+async fn installs_legacy_forge_server_honors_serverreq_and_reads_manifest() {
+    let server = Server::routes(|url| {
+        let metadata = "<metadata><versioning><versions><version>1.12.2-14.23.5.2847</version></versions></versioning></metadata>";
+        let promos = r#"{"promos":{"1.12.2-recommended":"14.23.5.2847"}}"#;
+        let universal_jar = zip_binary(&[(
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\r\nMain-Class: net.minecraft.launchwrapper.Launch\r\nClass-Path: libraries/com/google/guava/guava/21.0/guava-21.0.jar minecraft_server.1.12.2.jar\r\n",
+        )]);
+        let install_profile = serde_json::json!({
+            "install": {
+                "path": "net.minecraftforge:forge:1.12.2-14.23.5.2847",
+                "filePath": "forge-1.12.2-14.23.5.2847-universal.jar",
+                "minecraft": "1.12.2"
+            },
+            "versionInfo": {
+                "id": "1.12.2-forge1.12.2-14.23.5.2847",
+                "inheritsFrom": "1.12.2",
+                "mainClass": "net.minecraft.launchwrapper.Launch",
+                "libraries": [
+                    { "name": "net.minecraft:launchwrapper:1.12", "url": format!("{url}/") },
+                    { "name": "org.scala-lang:scala-compiler:2.11.1", "url": format!("{url}/"), "clientreq": false, "serverreq": true },
+                    { "name": "org.lwjgl:lwjgl:2.9.4", "url": format!("{url}/"), "serverreq": false }
+                ]
+            }
+        })
+        .to_string();
+        let installer_jar = zip_binary(&[
+            ("install_profile.json", install_profile.as_bytes()),
+            ("forge-1.12.2-14.23.5.2847-universal.jar", &universal_jar),
+        ]);
+        vec![
+            ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+            ("/promotions_slim.json".to_owned(), promos.as_bytes().to_vec()),
+            (
+                "/net/minecraftforge/forge/1.12.2-14.23.5.2847/forge-1.12.2-14.23.5.2847-installer.jar".to_owned(),
+                installer_jar,
+            ),
+            (
+                "/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar".to_owned(),
+                b"launchwrapper".to_vec(),
+            ),
+            (
+                "/org/scala-lang/scala-compiler/2.11.1/scala-compiler-2.11.1.jar".to_owned(),
+                b"scala".to_vec(),
+            ),
+        ]
+    })
+    .await;
+
+    let paths = LoaderPaths::new(fresh_dir("forge-legacy-server"));
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+    let profile = ForgeInstaller::new(&client, &paths, &events)
+        .with_endpoints(Endpoints::under(&server.url))
+        .install_server("1.12.2", "14.23.5.2847", std::path::Path::new("/bin/false"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        profile.launch,
+        kiri_meta::profile::ServerLaunchSpec::Classpath {
+            main_class: "net.minecraft.launchwrapper.Launch".to_owned(),
+            libraries: vec![
+                "net/minecraftforge/forge/1.12.2-14.23.5.2847/forge-1.12.2-14.23.5.2847.jar"
+                    .to_owned(),
+                "com/google/guava/guava/21.0/guava-21.0.jar".to_owned(),
+                "net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar".to_owned(),
+                "org/scala-lang/scala-compiler/2.11.1/scala-compiler-2.11.1.jar".to_owned(),
+            ],
+            include_server_jar: true,
+        }
+    );
+    assert!(
+        !paths
+            .libraries()
+            .join("org/lwjgl/lwjgl/2.9.4/lwjgl-2.9.4.jar")
+            .exists()
+    );
+    assert!(
+        paths
+            .server_profile(LoaderKind::Forge, "1.12.2", "14.23.5.2847")
+            .unwrap()
+            .is_file()
+    );
+    assert!(
+        !paths
+            .loader_profile(LoaderKind::Forge, "1.12.2", "14.23.5.2847")
+            .unwrap()
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+mod server_modern_unix {
+    use std::os::unix::fs::PermissionsExt;
+
+    use kiri_meta::profile::ServerLaunchSpec;
+    use sha1::{Digest, Sha1};
+
+    use super::*;
+
+    fn sha1_hex(contents: impl AsRef<[u8]>) -> String {
+        hex::encode(Sha1::digest(contents))
+    }
+
+    fn write_fake_java(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        let script = dir.join("fake-java");
+        fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[tokio::test]
+    async fn installs_forge_1_16_classpath_server_without_writing_client_profile() {
+        let dir = fresh_dir("forge-1-16-server");
+        let paths = LoaderPaths::new(dir.join("kiri"));
+        let universal = zip_binary(&[(
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\r\nMain-Class: net.minecraftforge.server.ServerMain\r\nClass-Path: libraries/cpw/mods/modlauncher/8.1.3/modlauncher-8.1.3.jar minecraft_server.1.16.5.jar\r\n",
+        )]);
+        let server = Server::routes(move |_| {
+            let metadata = "<metadata><versioning><versions><version>1.16.5-36.2.34</version></versions></versioning></metadata>";
+            let promos = r#"{"promos":{"1.16.5-recommended":"36.2.34"}}"#;
+            let version_json = serde_json::json!({
+                "id": "1.16.5-forge-36.2.34",
+                "mainClass": "cpw.mods.modlauncher.Launcher",
+                "libraries": []
+            })
+            .to_string();
+            let install_profile = serde_json::json!({
+                "spec": 1,
+                "version": "1.16.5-forge-36.2.34",
+                "minecraft": "1.16.5",
+                "path": "net.minecraftforge:forge:1.16.5-36.2.34",
+                "json": "/version.json",
+                "data": {},
+                "processors": [],
+                "libraries": []
+            })
+            .to_string();
+            let installer_jar = zip_binary(&[
+                ("install_profile.json", install_profile.as_bytes()),
+                ("version.json", version_json.as_bytes()),
+                (
+                    "maven/net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34.jar",
+                    &universal,
+                ),
+            ]);
+            vec![
+                ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+                ("/promotions_slim.json".to_owned(), promos.as_bytes().to_vec()),
+                (
+                    "/net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34-installer.jar".to_owned(),
+                    installer_jar,
+                ),
+            ]
+        })
+        .await;
+
+        let client = http::client().unwrap();
+        let (events, _receiver) = unbounded_channel();
+        let profile = ForgeInstaller::new(&client, &paths, &events)
+            .with_endpoints(Endpoints::under(&server.url))
+            .install_server("1.16.5", "36.2.34", std::path::Path::new("/bin/false"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            profile.launch,
+            ServerLaunchSpec::Classpath {
+                main_class: "net.minecraftforge.server.ServerMain".to_owned(),
+                libraries: vec![
+                    "net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34.jar".to_owned(),
+                    "cpw/mods/modlauncher/8.1.3/modlauncher-8.1.3.jar".to_owned(),
+                ],
+                include_server_jar: true,
+            }
+        );
+        assert!(
+            !paths
+                .loader_profile(LoaderKind::Forge, "1.16.5", "36.2.34")
+                .unwrap()
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn installs_modern_forge_args_file_server_and_is_idempotent() {
+        let dir = fresh_dir("forge-args-server");
+        let paths = LoaderPaths::new(dir.join("kiri"));
+        let server_jar = paths.server_jar("1.20.1");
+        fs::create_dir_all(server_jar.parent().unwrap()).unwrap();
+        fs::write(&server_jar, b"vanilla-server").unwrap();
+
+        let log_file = dir.join("server-processors.log");
+        let expected_out = b"patched-server-jar";
+        let expected_sha = sha1_hex(expected_out);
+        let tool_jar = zip_binary(&[(
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\r\nMain-Class: com.example.ServerTool\r\n",
+        )]);
+        let server = Server::routes(move |_| {
+            let metadata = "<metadata><versioning><versions><version>1.20.1-47.3.0</version></versions></versioning></metadata>";
+            let promos = r#"{"promos":{"1.20.1-recommended":"47.3.0"}}"#;
+            let version_json = serde_json::json!({
+                "id": "1.20.1-forge-47.3.0",
+                "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+                "libraries": [{
+                    "name": "net.minecraftforge:forge:1.20.1-47.3.0:client",
+                    "downloads": {
+                        "artifact": {
+                            "path": "net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-client.jar",
+                            "url": "",
+                            "sha1": "0000000000000000000000000000000000000000",
+                            "size": 10
+                        }
+                    }
+                }]
+            })
+            .to_string();
+            let install_profile = serde_json::json!({
+                "spec": 1,
+                "version": "1.20.1-forge-47.3.0",
+                "minecraft": "1.20.1",
+                "serverJarPath": "{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar",
+                "json": "/version.json",
+                "data": {
+                    "OUT": {
+                        "client": "",
+                        "server": "[net.minecraftforge:forge:1.20.1-47.3.0:server]"
+                    },
+                    "OUT_SHA": {
+                        "client": "",
+                        "server": format!("'{expected_sha}'")
+                    }
+                },
+                "processors": [
+                    {
+                        "sides": ["client"],
+                        "jar": "net.minecraftforge:clientonly:1.0",
+                        "args": []
+                    },
+                    {
+                        "sides": ["server"],
+                        "jar": "net.minecraftforge:tool:1.0",
+                        "args": ["--in", "{MINECRAFT_JAR}", "--out", "{OUT}"],
+                        "outputs": { "{OUT}": "{OUT_SHA}" }
+                    }
+                ],
+                "libraries": []
+            })
+            .to_string();
+            let installer_jar = zip_binary(&[
+                ("install_profile.json", install_profile.as_bytes()),
+                ("version.json", version_json.as_bytes()),
+                (
+                    "maven/net/minecraftforge/tool/1.0/tool-1.0.jar",
+                    tool_jar.as_slice(),
+                ),
+                (
+                    "maven/net/minecraftforge/forge/1.20.1-47.3.0/unix_args.txt",
+                    b"-DlibraryDirectory=libraries\n",
+                ),
+                (
+                    "maven/net/minecraftforge/forge/1.20.1-47.3.0/win_args.txt",
+                    b"-DlibraryDirectory=libraries\r\n",
+                ),
+            ]);
+            vec![
+                ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+                ("/promotions_slim.json".to_owned(), promos.as_bytes().to_vec()),
+                (
+                    "/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-installer.jar".to_owned(),
+                    installer_jar,
+                ),
+            ]
+        })
+        .await;
+
+        let fake_java = write_fake_java(
+            &dir,
+            &format!(
+                "echo \"$@\" >> '{}'\nmkdir -p \"$(dirname \"$7\")\"\nprintf 'patched-server-jar' > \"$7\"",
+                log_file.display()
+            ),
+        );
+        let client = http::client().unwrap();
+        let (events, _receiver) = unbounded_channel();
+        let installer = ForgeInstaller::new(&client, &paths, &events)
+            .with_endpoints(Endpoints::under(&server.url));
+
+        let profile = installer
+            .install_server("1.20.1", "47.3.0", &fake_java)
+            .await
+            .unwrap();
+        assert_eq!(
+            profile.launch,
+            ServerLaunchSpec::ArgsFile {
+                unix: Some("net/minecraftforge/forge/1.20.1-47.3.0/unix_args.txt".to_owned()),
+                windows: Some("net/minecraftforge/forge/1.20.1-47.3.0/win_args.txt".to_owned()),
+            }
+        );
+        assert!(
+            !paths
+                .loader_profile(LoaderKind::Forge, "1.20.1", "47.3.0")
+                .unwrap()
+                .exists()
+        );
+        assert_eq!(
+            fs::read(
+                paths
+                    .libraries()
+                    .join("net/minecraft/server/1.20.1/server-1.20.1.jar")
+            )
+            .unwrap(),
+            b"vanilla-server"
+        );
+        assert!(
+            paths
+                .forge_server_marker("1.20.1", "47.3.0")
+                .unwrap()
+                .is_file()
+        );
+        assert!(
+            !profile
+                .files
+                .iter()
+                .any(|file| file.path.ends_with("-client.jar"))
+        );
+
+        installer
+            .install_server("1.20.1", "47.3.0", &fake_java)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn installs_modern_forge_shim_jar_server() {
+        let dir = fresh_dir("forge-shim-server");
+        let paths = LoaderPaths::new(dir.join("kiri"));
+        let server = Server::routes(|_| {
+            let metadata = "<metadata><versioning><versions><version>1.21.1-52.0.1</version></versions></versioning></metadata>";
+            let promos = r#"{"promos":{"1.21.1-recommended":"52.0.1"}}"#;
+            let version_json = serde_json::json!({
+                "id": "1.21.1-forge-52.0.1",
+                "mainClass": "net.minecraftforge.bootstrap.ForgeBootstrap",
+                "libraries": []
+            })
+            .to_string();
+            let install_profile = serde_json::json!({
+                "spec": 1,
+                "version": "1.21.1-forge-52.0.1",
+                "minecraft": "1.21.1",
+                "path": "net.minecraftforge:forge:1.21.1-52.0.1:shim",
+                "json": "/version.json",
+                "data": {},
+                "processors": [],
+                "libraries": []
+            })
+            .to_string();
+            let installer_jar = zip_binary(&[
+                ("install_profile.json", install_profile.as_bytes()),
+                ("version.json", version_json.as_bytes()),
+                (
+                    "maven/net/minecraftforge/forge/1.21.1-52.0.1/forge-1.21.1-52.0.1-shim.jar",
+                    b"shim-jar",
+                ),
+            ]);
+            vec![
+                ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+                ("/promotions_slim.json".to_owned(), promos.as_bytes().to_vec()),
+                (
+                    "/net/minecraftforge/forge/1.21.1-52.0.1/forge-1.21.1-52.0.1-installer.jar".to_owned(),
+                    installer_jar,
+                ),
+            ]
+        })
+        .await;
+
+        let client = http::client().unwrap();
+        let (events, _receiver) = unbounded_channel();
+        let profile = ForgeInstaller::new(&client, &paths, &events)
+            .with_endpoints(Endpoints::under(&server.url))
+            .install_server("1.21.1", "52.0.1", std::path::Path::new("/bin/false"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            profile.launch,
+            ServerLaunchSpec::ShimJar {
+                library: "net/minecraftforge/forge/1.21.1-52.0.1/forge-1.21.1-52.0.1-shim.jar"
+                    .to_owned(),
+            }
+        );
+    }
+}

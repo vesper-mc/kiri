@@ -1118,18 +1118,226 @@ async fn a_fabric_server_starts_through_the_server_profile() {
 }
 
 #[tokio::test]
-async fn a_forge_server_is_refused_before_anything_is_downloaded() {
-    let (paths, server) = server_launcher_fixture("launcher-forge-server", Vec::new()).await;
+async fn a_paper_client_is_refused_before_anything_is_downloaded() {
+    let (paths, server) = server_launcher_fixture("launcher-paper-client", Vec::new()).await;
     let (events, _receiver) = unbounded_channel();
+    let instance = Instance {
+        loader: Some(Loader::paper("123")),
+        java_path: Some("/opt/java/bin/java".into()),
+        ..Instance::new("client", "1.20.1")
+    };
 
     let error = Launcher::new(&http::client().unwrap(), &paths, &events)
-        .prepare_server(
-            &local_server(Some(Loader::forge("47.3.0"))),
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
             &LaunchOptions::default(),
         )
         .await
         .unwrap_err();
 
-    assert!(matches!(error, Error::ServerLoaderUnsupported { .. }));
+    assert!(matches!(
+        error,
+        Error::ServerOnlyLoader {
+            loader: kiri_meta::loader::LoaderKind::Paper
+        }
+    ));
     assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_paper_server_prepares_online_and_offline() {
+    use ring::digest::{SHA256, digest};
+
+    let vanilla_sha256 = hex::encode(digest(&SHA256, SERVER.as_bytes()).as_ref());
+    let context =
+        format!("{vanilla_sha256}\thttps://unused.invalid/server.jar\tmojang_1.20.1.jar\n");
+    let paper_jar = zip_binary(&[("META-INF/download-context", context.as_bytes())]);
+    let paper_sha256 = hex::encode(digest(&SHA256, &paper_jar).as_ref());
+    let paper_len = paper_jar.len() as u64;
+    let (paths, server) = server_launcher_fixture("launcher-paper-server", Vec::new()).await;
+    let paper_server = Server::routes(move |url| {
+        let builds = serde_json::json!([{
+            "id": 123,
+            "channel": "STABLE",
+            "downloads": {
+                "server:default": {
+                    "name": "paper-1.20.1-123.jar",
+                    "size": paper_len,
+                    "url": format!("{url}/paper-1.20.1-123.jar"),
+                    "checksums": { "sha256": paper_sha256 }
+                }
+            }
+        }])
+        .to_string();
+        vec![
+            (
+                "/v3/projects/paper/versions/1.20.1/builds".to_owned(),
+                builds.into_bytes(),
+            ),
+            ("/paper-1.20.1-123.jar".to_owned(), paper_jar),
+        ]
+    })
+    .await;
+    let instance = local_server(Some(Loader::paper("123")));
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+
+    let online = Launcher::new(&client, &paths, &events)
+        .with_paper_api_url(&paper_server.url)
+        .prepare_server(&instance, &LaunchOptions::default())
+        .await
+        .unwrap();
+    let offline = Launcher::new(&client, &paths, &events)
+        .with_offline(true)
+        .prepare_server(&instance, &LaunchOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(online, offline);
+    assert_eq!(
+        online.arguments,
+        [
+            format!(
+                "-DbundlerRepoDir={}",
+                paths
+                    .loader()
+                    .paper_bundle("1.20.1", "123")
+                    .unwrap()
+                    .display()
+            ),
+            "-jar".to_owned(),
+            paths
+                .loader()
+                .paper_jar("1.20.1", "123")
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            "nogui".to_owned(),
+        ]
+    );
+    assert_eq!(server.requested_paths(), ["/1.20.1.json", "/server.jar"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn forge_and_neoforge_servers_prepare_online_and_offline() {
+    let forge_server = Server::routes(|_| {
+        let metadata = "<metadata><versioning><versions><version>1.20.1-47.3.0</version></versions></versioning></metadata>";
+        let promos = r#"{"promos":{"1.20.1-recommended":"47.3.0"}}"#;
+        let version_json = serde_json::json!({
+            "id": "1.20.1-forge-47.3.0",
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "libraries": []
+        })
+        .to_string();
+        let install_profile = serde_json::json!({
+            "spec": 1,
+            "version": "1.20.1-forge-47.3.0",
+            "minecraft": "1.20.1",
+            "path": "net.minecraftforge:forge:1.20.1-47.3.0:shim",
+            "json": "/version.json",
+            "data": {},
+            "processors": [],
+            "libraries": []
+        })
+        .to_string();
+        let installer_jar = zip_binary(&[
+            ("install_profile.json", install_profile.as_bytes()),
+            ("version.json", version_json.as_bytes()),
+            (
+                "maven/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-shim.jar",
+                b"forge-shim",
+            ),
+        ]);
+        vec![
+            ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+            ("/promotions_slim.json".to_owned(), promos.as_bytes().to_vec()),
+            (
+                "/net/minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-installer.jar".to_owned(),
+                installer_jar,
+            ),
+        ]
+    })
+    .await;
+    let neo_server = Server::routes(|_| {
+        let metadata = "<metadata><versioning><versions><version>20.1.72</version></versions></versioning></metadata>";
+        let version_json = serde_json::json!({
+            "id": "neoforge-20.1.72",
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "libraries": []
+        })
+        .to_string();
+        let install_profile = serde_json::json!({
+            "spec": 1,
+            "version": "neoforge-20.1.72",
+            "minecraft": "1.20.1",
+            "json": "/version.json",
+            "data": {},
+            "processors": [],
+            "libraries": []
+        })
+        .to_string();
+        let installer_jar = zip_binary(&[
+            ("install_profile.json", install_profile.as_bytes()),
+            ("version.json", version_json.as_bytes()),
+            (
+                "maven/net/neoforged/neoforge/20.1.72/unix_args.txt",
+                b"-DlibraryDirectory=libraries\n--launchTarget forgeserver\n",
+            ),
+        ]);
+        vec![
+            ("/maven-metadata.xml".to_owned(), metadata.as_bytes().to_vec()),
+            (
+                "/net/neoforged/neoforge/20.1.72/neoforge-20.1.72-installer.jar".to_owned(),
+                installer_jar,
+            ),
+        ]
+    })
+    .await;
+
+    let (paths, _) = server_launcher_fixture("launcher-forge-neo-servers", Vec::new()).await;
+    let client = http::client().unwrap();
+    let (events, _receiver) = unbounded_channel();
+
+    let forge_instance = local_server(Some(Loader::forge("47.3.0")));
+    let forge_online = Launcher::new(&client, &paths, &events)
+        .with_forge_endpoints(Endpoints::under(&forge_server.url))
+        .prepare_server(&forge_instance, &LaunchOptions::default())
+        .await
+        .unwrap();
+    let forge_offline = Launcher::new(&client, &paths, &events)
+        .with_offline(true)
+        .prepare_server(&forge_instance, &LaunchOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(forge_online, forge_offline);
+    assert!(
+        forge_online
+            .arguments
+            .iter()
+            .any(|arg| arg.ends_with("-shim.jar"))
+    );
+
+    let neo_instance = local_server(Some(Loader::neoforge("20.1.72")));
+    let neo_online = Launcher::new(&client, &paths, &events)
+        .with_neoforge_endpoints(kiri_loader::neoforge::Endpoints::under(&neo_server.url))
+        .prepare_server(&neo_instance, &LaunchOptions::default())
+        .await
+        .unwrap();
+    let neo_offline = Launcher::new(&client, &paths, &events)
+        .with_offline(true)
+        .prepare_server(&neo_instance, &LaunchOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(neo_online, neo_offline);
+    assert_eq!(
+        neo_online.arguments,
+        [
+            format!("-DlibraryDirectory={}", paths.libraries().display()),
+            "--launchTarget".to_owned(),
+            "forgeserver".to_owned(),
+            "nogui".to_owned(),
+        ]
+    );
 }

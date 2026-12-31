@@ -112,6 +112,12 @@ fn describe_mods(mods: &kiri_mods::Error, error: &anyhow::Error) -> String {
         kiri_mods::Error::VanillaInstance { instance } => format!(
             "instance {instance} is vanilla and has no mod loader\nset one with `instance edit {instance} loader <fabric|forge|quilt|neoforge>`"
         ),
+        kiri_mods::Error::ModsUnsupported { instance, loader } => format!(
+            "instance {instance} runs {loader} and uses plugins, not mods\nuse `plugin` instead"
+        ),
+        kiri_mods::Error::PluginsUnsupported { instance, .. } => format!(
+            "{error:#}\ncreate a Paper server with `instance add-server {instance} <version> paper`"
+        ),
         _ => format!("{error:#}"),
     }
 }

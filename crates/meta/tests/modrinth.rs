@@ -138,6 +138,10 @@ fn loader_filters_match_modrinth_expectations() {
     assert_eq!(loader_filters(LoaderKind::Forge), &["forge"]);
     assert_eq!(loader_filters(LoaderKind::NeoForge), &["neoforge"]);
     assert_eq!(loader_filters(LoaderKind::Quilt), &["quilt", "fabric"]);
+    assert_eq!(
+        loader_filters(LoaderKind::Paper),
+        &["paper", "spigot", "bukkit"]
+    );
 }
 
 #[test]

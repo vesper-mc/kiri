@@ -183,6 +183,7 @@ pub enum LoaderChoice {
     Forge(Option<String>),
     Quilt(Option<String>),
     NeoForge(Option<String>),
+    Paper(Option<String>),
 }
 
 impl LoaderChoice {
@@ -193,6 +194,7 @@ impl LoaderChoice {
             Self::Forge(_) => Some(LoaderKind::Forge),
             Self::Quilt(_) => Some(LoaderKind::Quilt),
             Self::NeoForge(_) => Some(LoaderKind::NeoForge),
+            Self::Paper(_) => Some(LoaderKind::Paper),
         }
     }
 }
@@ -203,6 +205,7 @@ pub enum LoaderKindArg {
     Forge,
     Quilt,
     NeoForge,
+    Paper,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

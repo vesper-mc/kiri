@@ -100,8 +100,27 @@ impl ModManager<'_> {
         };
 
         let is_mod = self.files.kind == ContentKind::Mod;
-        let loader = loader.filter(|_| is_mod);
-        if is_mod && loader.is_none() {
+        let is_plugin = self.files.kind == ContentKind::Plugin;
+        let incompatibility = if is_mod {
+            match loader {
+                None => Some("target instance is vanilla"),
+                Some(kind) if kind.is_plugin_loader() => {
+                    Some("target server uses plugins, not mods")
+                }
+                Some(_) => None,
+            }
+        } else if is_plugin {
+            match loader {
+                None => Some("target instance is vanilla"),
+                Some(kind) if !kind.is_plugin_loader() => {
+                    Some("target instance uses mods, not plugins")
+                }
+                Some(_) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(reason) = incompatibility {
             for item in managed {
                 if item.entry.dependency {
                     plan.orphaned_dependencies.push(item);
@@ -109,13 +128,15 @@ impl ModManager<'_> {
                     plan.incompatible.push(IncompatibleMod {
                         entry: item.entry,
                         enabled: item.enabled,
-                        reason: "target instance is vanilla".to_owned(),
+                        reason: reason.to_owned(),
                     });
                 }
             }
 
             return Ok(plan);
         }
+
+        let loader = loader.filter(|_| is_mod || is_plugin);
 
         let loaders = self.files.kind.loader_filters(loader);
         let mut top_level = Vec::new();

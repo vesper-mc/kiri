@@ -44,6 +44,7 @@ fn an_instance_has_a_place_for_each_kind_and_one_for_datapacks_per_world() {
         places,
         [
             (ContentKind::Mod, None),
+            (ContentKind::Plugin, None),
             (ContentKind::ResourcePack, None),
             (ContentKind::ShaderPack, None),
             (ContentKind::DataPack, Some("a".to_owned())),
@@ -74,6 +75,9 @@ fn packs_have_the_same_commands_as_mods() {
         ("resourcepack", ContentKind::ResourcePack),
         ("rp", ContentKind::ResourcePack),
         ("shader", ContentKind::ShaderPack),
+        ("plugin", ContentKind::Plugin),
+        ("plugins", ContentKind::Plugin),
+        ("pl", ContentKind::Plugin),
     ]
     .into_iter()
     .for_each(|(name, kind)| {

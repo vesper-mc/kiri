@@ -6,11 +6,14 @@ use common::{Server, drain, fresh_dir};
 use kiri_net::{
     Error,
     download::{
-        Download, bytes_match_sha1, download_all, download_file, read_or_download, verify_all,
+        CheckedDownload, Checksum, Download, bytes_match_sha1, download_all, download_file,
+        download_file_checked, file_matches_sha256, read_or_download, verify_all,
+        verify_checked_all,
     },
     event::Event,
     http,
 };
+use ring::digest::{SHA256, digest};
 use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -535,4 +538,83 @@ fn bytes_match_sha1_accepts_matching_digest_case_insensitively() {
     assert!(bytes_match_sha1(BODY.as_bytes(), &sha1));
     assert!(bytes_match_sha1(BODY.as_bytes(), &sha1.to_uppercase()));
     assert!(!bytes_match_sha1(WRONG_BODY.as_bytes(), &sha1));
+}
+
+fn sha256_hex(contents: &str) -> String {
+    hex::encode(digest(&SHA256, contents.as_bytes()).as_ref())
+}
+
+#[tokio::test]
+async fn downloads_verifies_and_skips_sha256_checked_files() {
+    let dir = fresh_dir("download-sha256");
+    let path = dir.join("paper.jar");
+    let sha256 = sha256_hex(BODY);
+    let server = Server::start(200, BODY).await;
+    let (events, mut receiver) = unbounded_channel();
+    let download = CheckedDownload {
+        url: server.url.as_str().into(),
+        path: path.clone(),
+        checksum: Some(Checksum::Sha256(&sha256)),
+        size: Some(BODY.len() as u64),
+    };
+
+    download_file_checked(&http::client().unwrap(), &download, &events)
+        .await
+        .unwrap();
+    assert!(file_matches_sha256(&path, &sha256));
+    assert!(file_matches_sha256(&path, &sha256.to_uppercase()));
+    assert!(!file_matches_sha256(&path, &sha256_hex(WRONG_BODY)));
+    assert_eq!(server.requests().len(), 1);
+
+    download_file_checked(&http::client().unwrap(), &download, &events)
+        .await
+        .unwrap();
+    assert_eq!(server.requests().len(), 1);
+
+    verify_checked_all(&[download], &events).await.unwrap();
+    let seen = drain(&mut receiver);
+    assert!(seen.contains(&Event::FileDownloaded));
+    assert!(seen.contains(&Event::FileSkipped {
+        size: BODY.len() as u64
+    }));
+}
+
+#[tokio::test]
+async fn sha256_mismatch_is_rejected_and_leaves_no_file() {
+    let dir = fresh_dir("download-sha256-mismatch");
+    let path = dir.join("paper.jar");
+    let server = Server::start(200, WRONG_BODY).await;
+    let sha256 = sha256_hex(BODY);
+    let (events, _receiver) = unbounded_channel();
+    let download = CheckedDownload {
+        url: server.url.as_str().into(),
+        path: path.clone(),
+        checksum: Some(Checksum::Sha256(&sha256)),
+        size: Some(BODY.len() as u64),
+    };
+
+    let error = download_file_checked(&http::client().unwrap(), &download, &events)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::HashMismatch { path: err_path } if err_path == path));
+    assert!(!path.exists());
+    assert!(!part_file_exists(&path));
+}
+
+#[tokio::test]
+async fn verify_checked_all_reports_sha256_mismatch() {
+    let dir = fresh_dir("verify-sha256-mismatch");
+    let path = dir.join("paper.jar");
+    fs::write(&path, WRONG_BODY).unwrap();
+    let sha256 = sha256_hex(BODY);
+    let (events, _receiver) = unbounded_channel();
+    let download = CheckedDownload {
+        url: "http://unused.invalid/paper.jar".into(),
+        path: path.clone(),
+        checksum: Some(Checksum::Sha256(&sha256)),
+        size: Some(BODY.len() as u64),
+    };
+
+    let error = verify_checked_all(&[download], &events).await.unwrap_err();
+    assert!(matches!(error, Error::HashMismatch { path: err_path } if err_path == path));
 }

@@ -183,6 +183,13 @@ fn loaders_take_a_kind_and_an_optional_version() {
             version: None
         }
     );
+    assert_eq!(
+        action("loaders paper 1.21.4"),
+        Action::Loaders {
+            kind: LoaderKindArg::Paper,
+            version: Some("1.21.4".to_owned())
+        }
+    );
 }
 
 #[test]
@@ -986,12 +993,20 @@ fn add_server_creates_a_server_with_an_optional_loader() {
             LoaderChoice::Fabric(Some("0.16.9".to_owned()))
         )
     );
-    assert!(
-        parse(
-            &build(),
-            &candidates(),
-            "instance add-server local 1.20.1 forge"
-        )
-        .is_err()
+    assert_eq!(
+        action("instance add-server local 1.20.1 forge"),
+        server(Some("1.20.1"), LoaderChoice::Forge(None))
     );
+    assert_eq!(
+        action("instance add-server local 1.21.1 neoforge 21.1.72"),
+        server(
+            Some("1.21.1"),
+            LoaderChoice::NeoForge(Some("21.1.72".to_owned()))
+        )
+    );
+    assert_eq!(
+        action("instance add-server local 1.21.4 paper 123"),
+        server(Some("1.21.4"), LoaderChoice::Paper(Some("123".to_owned())))
+    );
+    assert!(parse(&build(), &candidates(), "instance add client 1.21.4 paper").is_err());
 }

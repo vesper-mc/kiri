@@ -193,6 +193,7 @@ async fn search_filters_by_the_kind_of_content() {
     let client = ModrinthClient::new(&http).with_base_url(&server.url);
 
     for (kind, facet) in [
+        (ContentKind::Plugin, "project_type%3Aplugin"),
         (ContentKind::ResourcePack, "project_type%3Aresourcepack"),
         (ContentKind::ShaderPack, "project_type%3Ashader"),
         (ContentKind::DataPack, "project_type%3Adatapack"),

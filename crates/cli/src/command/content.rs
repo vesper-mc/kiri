@@ -71,6 +71,10 @@ pub fn content_files(
 ) -> kiri_core::Result<ContentFiles> {
     let (directory, manifest) = match (place.kind, &place.world) {
         (ContentKind::Mod, _) => (paths.instance_mods_dir(id), paths.instance_mods_json(id)),
+        (ContentKind::Plugin, _) => (
+            paths.instance_plugins_dir(id),
+            paths.instance_plugins_json(id),
+        ),
         (ContentKind::ResourcePack, _) => (
             paths.instance_game_dir(id).join("resourcepacks"),
             paths.instance_dir(id).join("resourcepacks.json"),
@@ -99,6 +103,7 @@ pub fn content_files(
 pub fn content_places(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<ContentPlace>> {
     let shared = [
         ContentKind::Mod,
+        ContentKind::Plugin,
         ContentKind::ResourcePack,
         ContentKind::ShaderPack,
     ]
@@ -149,20 +154,33 @@ fn require_stopped_for_mods(
     kind: ContentKind,
     instance: &Instance,
 ) -> kiri_core::Result<Option<FileLock>> {
-    (kind == ContentKind::Mod)
+    matches!(kind, ContentKind::Mod | ContentKind::Plugin)
         .then(|| require_stopped(paths, instance))
         .transpose()
 }
 
 fn mod_loader(kind: ContentKind, instance: &Instance) -> Result<Option<LoaderKind>, ModError> {
     let loader = instance.loader.as_ref().map(|loader| loader.kind);
-    if kind == ContentKind::Mod && loader.is_none() {
-        return Err(ModError::VanillaInstance {
-            instance: instance.name.clone(),
-        });
+    match kind {
+        ContentKind::Mod => match loader {
+            None => Err(ModError::VanillaInstance {
+                instance: instance.name.clone(),
+            }),
+            Some(kind) if kind.is_plugin_loader() => Err(ModError::ModsUnsupported {
+                instance: instance.name.clone(),
+                loader: kind,
+            }),
+            Some(kind) => Ok(Some(kind)),
+        },
+        ContentKind::Plugin => match loader {
+            Some(kind) if kind.is_plugin_loader() => Ok(Some(kind)),
+            other => Err(ModError::PluginsUnsupported {
+                instance: instance.name.clone(),
+                loader: other,
+            }),
+        },
+        _ => Ok(loader),
     }
-
-    Ok(loader)
 }
 
 async fn search(context: &Context, kind: ContentKind, query: &str) -> Result<()> {
@@ -510,6 +528,16 @@ pub(crate) fn mod_command() -> Node {
     command("mod", ContentKind::Mod, "Manage the mods of an instance")
         .alias("mods")
         .alias("m")
+}
+
+pub(crate) fn plugin_command() -> Node {
+    command(
+        "plugin",
+        ContentKind::Plugin,
+        "Manage the plugins of a server",
+    )
+    .alias("plugins")
+    .alias("pl")
 }
 
 pub(crate) fn resource_pack_command() -> Node {

@@ -2,6 +2,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::side::Side;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LoaderKind {
@@ -9,6 +11,20 @@ pub enum LoaderKind {
     Forge,
     Quilt,
     NeoForge,
+    Paper,
+}
+
+impl LoaderKind {
+    pub fn supports(self, side: Side) -> bool {
+        match self {
+            Self::Fabric | Self::Forge | Self::Quilt | Self::NeoForge => true,
+            Self::Paper => side.is_server(),
+        }
+    }
+
+    pub fn is_plugin_loader(self) -> bool {
+        self == Self::Paper
+    }
 }
 
 impl fmt::Display for LoaderKind {
@@ -18,6 +34,7 @@ impl fmt::Display for LoaderKind {
             Self::Forge => "forge",
             Self::Quilt => "quilt",
             Self::NeoForge => "neoforge",
+            Self::Paper => "paper",
         })
     }
 }
@@ -53,6 +70,13 @@ impl Loader {
     pub fn neoforge(version: impl Into<String>) -> Self {
         Self {
             kind: LoaderKind::NeoForge,
+            version: version.into(),
+        }
+    }
+
+    pub fn paper(version: impl Into<String>) -> Self {
+        Self {
+            kind: LoaderKind::Paper,
             version: version.into(),
         }
     }

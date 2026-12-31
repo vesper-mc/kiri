@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fmt};
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::manifest::VersionKind;
 
@@ -44,7 +44,7 @@ pub struct Downloads {
     pub server: Option<Download>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JavaVersion {
     pub component: String,
@@ -77,6 +77,7 @@ pub struct Library {
     pub sha1: Option<String>,
     pub size: Option<u64>,
     pub clientreq: Option<bool>,
+    pub serverreq: Option<bool>,
     #[serde(default)]
     pub rules: Vec<Rule>,
     /// OS name -> key in `downloads.classifiers`.

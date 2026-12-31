@@ -6,13 +6,13 @@ use std::{
 use anyhow::{Result, bail};
 use kiri_command::{Argument, Command, Many, Reader, Suggestion, U32, Word, quote_argv};
 use kiri_core::{
-    Error as CoreError, backup,
+    Error as CoreError, backup, dedicated_server,
     game_lock::require_stopped,
     instance::{Instance, QuickPlay, Resolution},
     registry::instance::{self, InstanceRegistry},
     world,
 };
-use kiri_loader::{fabric, forge, neoforge, quilt};
+use kiri_loader::{fabric, forge, neoforge, paper, quilt};
 use kiri_meta::{loader::LoaderKind, side::Side};
 use kiri_mods::{
     content::ContentKind,
@@ -37,7 +37,7 @@ use crate::{
         },
         instance_names,
         listed::{loader_name, platform_name},
-        loader_tag::{fabric_tag, forge_tags, neoforge_tag, quilt_tag},
+        loader_tag::{fabric_tag, forge_tags, neoforge_tag, paper_tag, quilt_tag},
         migrate_flags::{MigrateFlagsArg, ParsedMigrateFlags},
         open, other_launcher,
         registry::{self, find},
@@ -312,6 +312,9 @@ async fn edit(
             })?;
         }
         InstanceSetting::Loader(choice) => {
+            if let Some(kind) = choice.kind() {
+                dedicated_server::ensure_side_supported(kind, existing.side)?;
+            }
             let vanilla = match choice {
                 LoaderChoice::Vanilla => None,
                 _ => Some(
@@ -527,7 +530,6 @@ async fn migrate(
         }
     }
 
-    verify_version(context, &args.version).await?;
     let loader_choice = args.loader.clone().unwrap_or_else(|| {
         existing
             .loader
@@ -536,6 +538,10 @@ async fn migrate(
                 choice_from_kind(loader.kind)
             })
     });
+    if let Some(kind) = loader_choice.kind() {
+        dedicated_server::ensure_side_supported(kind, existing.side)?;
+    }
+    verify_version(context, &args.version).await?;
     let target_loader_kind = loader_choice.kind();
     let plans = plan_content_migrations(
         context,
@@ -685,8 +691,10 @@ async fn plan_content_migrations(
         }
 
         let incompatible_action = match place.kind {
-            ContentKind::Mod if remove_incompatible => IncompatibleAction::Remove,
-            ContentKind::Mod => IncompatibleAction::Disable,
+            ContentKind::Mod | ContentKind::Plugin if remove_incompatible => {
+                IncompatibleAction::Remove
+            }
+            ContentKind::Mod | ContentKind::Plugin => IncompatibleAction::Disable,
             _ => IncompatibleAction::Keep,
         };
         migrations.push(ContentMigration {
@@ -857,6 +865,7 @@ fn choice_from_kind(kind: LoaderKind) -> LoaderChoice {
         LoaderKind::Forge => LoaderChoice::Forge(None),
         LoaderKind::Quilt => LoaderChoice::Quilt(None),
         LoaderKind::NeoForge => LoaderChoice::NeoForge(None),
+        LoaderKind::Paper => LoaderChoice::Paper(None),
     }
 }
 
@@ -966,6 +975,16 @@ impl Argument<Candidates, Action> for LoaderVersionArg {
                         }),
                 );
             }
+            LoaderKind::Paper => {
+                out.extend(
+                    paper::cached_versions(&loader_paths, &version)
+                        .into_iter()
+                        .map(|entry| match paper_tag(&entry) {
+                            Some(tag) => Suggestion::described(entry.version, tag),
+                            None => Suggestion::new(entry.version),
+                        }),
+                );
+            }
         }
     }
 
@@ -1005,6 +1024,7 @@ fn migrate_loader_node(name: &str, help: &str, kind: LoaderKind) -> Node {
         LoaderKind::Forge => LoaderChoice::Forge(Some(version)),
         LoaderKind::Quilt => LoaderChoice::Quilt(Some(version)),
         LoaderKind::NeoForge => LoaderChoice::NeoForge(Some(version)),
+        LoaderKind::Paper => LoaderChoice::Paper(Some(version)),
     };
     let default_exec = default_choice.clone();
     let default_flags = default_choice;
@@ -1092,7 +1112,12 @@ fn migrate_command() -> Node {
                                 LoaderKind::NeoForge,
                             )
                             .alias("neo"),
-                        ),
+                        )
+                        .then(migrate_loader_node(
+                            "paper",
+                            "Migrate to Paper",
+                            LoaderKind::Paper,
+                        )),
                 ),
         )
 }
@@ -1245,7 +1270,10 @@ fn add_server_command() -> Node {
                         .help("Minecraft version; omit it to see the latest ones")
                         .executes(move |ctx| Ok(finish(ctx, LoaderChoice::Vanilla)))
                         .then(fabric_node(minecraft_version, finish))
-                        .then(quilt_node(minecraft_version, finish)),
+                        .then(forge_node(minecraft_version, finish))
+                        .then(quilt_node(minecraft_version, finish))
+                        .then(neoforge_node(minecraft_version, finish))
+                        .then(paper_node(minecraft_version, finish)),
                 ),
         )
 }
@@ -1367,6 +1395,32 @@ fn neoforge_node(minecraft_version: MinecraftVersion, finish: Finish) -> Node {
         )
 }
 
+fn paper_node(minecraft_version: MinecraftVersion, finish: Finish) -> Node {
+    let versions = Word::new()
+        .suggests(move |ctx| {
+            minecraft_version(ctx)
+                .map(|version| paper::cached_versions(&ctx.source.paths.loader(), &version))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|entry| match paper_tag(&entry) {
+                    Some(tag) => Suggestion::described(entry.version, tag),
+                    None => Suggestion::new(entry.version),
+                })
+                .collect()
+        })
+        .preserve_order();
+    Command::literal("paper")
+        .help("Paper server platform")
+        .executes(move |ctx| Ok(finish(ctx, LoaderChoice::Paper(None))))
+        .then(
+            Command::arg("build", versions)
+                .help("Paper build number; omit it for the latest stable")
+                .executes(move |ctx| {
+                    Ok(finish(ctx, LoaderChoice::Paper(Some(string(ctx, "build")))))
+                }),
+        )
+}
+
 fn editing(ctx: Ctx, setting: Option<InstanceSetting>) -> Action {
     Action::Instance(InstanceAction::Edit {
         instance: string(ctx, "instance"),
@@ -1453,7 +1507,8 @@ fn edit_command() -> Node {
                         .then(fabric_node(minecraft_version, finish))
                         .then(forge_node(minecraft_version, finish))
                         .then(quilt_node(minecraft_version, finish))
-                        .then(neoforge_node(minecraft_version, finish)),
+                        .then(neoforge_node(minecraft_version, finish))
+                        .then(paper_node(minecraft_version, finish)),
                 )
                 .then(
                     Command::literal("memory")

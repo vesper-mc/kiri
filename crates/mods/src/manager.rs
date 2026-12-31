@@ -534,9 +534,9 @@ impl<'a> ModManager<'a> {
         &self,
         version: &'v ProjectVersion,
     ) -> impl Iterator<Item = &'v Dependency> + use<'v> {
-        let is_mod = self.files.kind == ContentKind::Mod;
+        let wants_deps = matches!(self.files.kind, ContentKind::Mod | ContentKind::Plugin);
         version.dependencies.iter().filter(move |dependency| {
-            is_mod && dependency.dependency_type == DependencyType::Required
+            wants_deps && dependency.dependency_type == DependencyType::Required
         })
     }
 
