@@ -3,9 +3,10 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -29,7 +30,12 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="kiri-${{ github.ref_name }}-${{ matrix.target }}"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            version="${{ github.ref_name }}"
+          else
+            version="${GITHUB_SHA:0:7}"
+          fi
+          name="kiri-${version}-${{ matrix.target }}"
           mkdir "$name"
           cp LICENSE* README* "$name/" 2>/dev/null || true
           if [ "${{ matrix.archive }}" = "zip" ]; then
@@ -56,7 +62,10 @@ jobs:
 
   publish:
     needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
