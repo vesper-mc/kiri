@@ -2,19 +2,22 @@
 
 A fast, lightweight Minecraft launcher for the terminal.
 
-> Early release: tested on Linux; macOS and Windows support is experimental.
+> Early release: tested on Linux, with prebuilt releases for Linux and Windows (`x86_64`). Windows support is experimental, and macOS requires building from source.
 
 ## Why Kiri
 
-- **Fast and lightweight** — starts instantly and uses minimal disk and memory.
-- **Shared, self-repairing files** — game files, libraries, assets, and Java runtimes are shared across instances and automatically verified, with full `--offline` support.
-- **Built-in mod loaders** — Fabric, Forge, Quilt, and NeoForge install automatically with no separate installer windows. Switch loaders or change versions in place without losing your worlds.
-- **Mods, modpacks, and backups** — search and install Modrinth mods with their dependencies, enable or disable mods, import/export `.mrpack` modpacks, and back up worlds or configs.
-- **Interactive shell & direct commands** — run `kiri` on its own for live suggestions, tab completion, history, and 26+ built-in themes (plus custom themes), or run commands directly from your terminal or scripts.
+- **Fast and self-repairing** — starts instantly and uses minimal disk and memory. Game files, libraries, assets, Java runtimes, and downloaded mods/packs are shared across instances and automatically verified, with full `--offline` support and running-instance safeguards.
+- **Built-in mod loaders & migration** — Fabric, Forge, Quilt, and NeoForge install automatically with no separate installer windows. Migrate instances across versions or loaders with `kiri instance migrate` without losing worlds, or import existing setups from Prism Launcher and the official launcher.
+- **Content, worlds, and files** — search, install, update, and toggle Modrinth mods, resource packs, shader packs, world datapacks, and `.mrpack` modpacks (`kiri clean` prunes unused files). Manage worlds, multiplayer server lists, `options.txt`, mod configs, logs, crash reports, screenshots, and world or config backups.
+- **Local dedicated servers** — create Vanilla, Fabric, or Quilt servers with `kiri instance add-server`, preconfigured for localhost (`127.0.0.1`, `online-mode=false`), with `server.properties` editing via `kiri options` and `--json` readiness events.
+- **Headless mode & automation** — run Minecraft 26.3+ without a window, sound, or rendering (`--headless [full-rate|offscreen]`), control the game over an interactive or piped console (Unix), launch multiple isolated `--client` sessions sharing mods/packs, set `--time-limit`, and emit `--json` process metadata.
+- **Interactive shell & direct commands** — run `kiri` on its own for live suggestions, tab completion, history, command aliases, and 26+ built-in themes (plus custom themes), or run commands directly from your terminal or scripts.
 
 ## Install
 
-Build and install with [Cargo](https://rustup.rs/) (requires Rust 1.100+):
+Download a prebuilt archive (Linux or Windows `x86_64`, with `.sha256` checksums) from the [GitHub Releases](https://github.com/vesper-mc/kiri/releases) page and place the `kiri` binary on your `PATH`.
+
+Or build and install from source with [Cargo](https://rustup.rs/) (requires Rust 1.100+):
 
 ```sh
 git clone https://github.com/vesper-mc/kiri.git
@@ -43,33 +46,44 @@ kiri instance add survival 1.21.4 fabric
 kiri mod install survival sodium
 kiri launch survival
 
-# Play without hitting the network
+# Play without hitting the network, or preview the exact launch command
 kiri launch survival --offline
-
-# Preview the exact launch command
 kiri launch survival --dry-run
 
-# Back up a world or import a modpack
+# Import from Prism Launcher or the official launcher, or migrate an instance
+kiri instance import-from prism
+kiri instance migrate survival 1.21.5 --backup
+
+# Manage worlds, backups, modpacks, and logs
 kiri backup world create survival "My World"
 kiri modpack import ./pack.mrpack
+kiri log view survival
+
+# Run a local dedicated server (vanilla, fabric, or quilt)
+kiri instance add-server local 1.21.4 fabric
+kiri launch local
+
+# Run headless (Minecraft 26.3+), with isolated offline clients or a time limit
+kiri launch test --headless --client bot1 --time-limit 5m
 
 # Sign in with Microsoft (or stay offline)
 kiri account add
 kiri login offline
 ```
 
-Run `kiri help` or `kiri help <command>` for usage details.
+Run `kiri help` or `kiri help <command>` for usage details. In headless mode on Unix, type `help` at the console prompt (or pipe commands over stdin) to control the client.
 
 ## Roadmap
 
-- [ ] Graphical interface
+- [x] Headless mode with control console (Minecraft 26.3+)
+- [x] Local server instances (Vanilla, Fabric, Quilt)
+- [x] Log and crash report commands (`kiri log`, `kiri crash`)
+- [ ] Additional server platforms (Paper, Forge, NeoForge)
+- [ ] `--json` output across all commands (currently supported on `launch` and `run`)
 - [ ] Background instances with `ps`, `stop`, and `logs`
-- [ ] Local server instances (Vanilla, Fabric, Paper, NeoForge)
 - [ ] Java runtime management (`kiri java list`)
 - [ ] Declarative instance manifest (`kiri.toml` + `kiri sync`)
-- [ ] Crash and log inspector
-- [ ] `--json` output for scripting
-- [ ] Headless mode for servers and bots
+- [ ] Graphical interface
 
 ## License
 
