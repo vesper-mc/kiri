@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
@@ -9,17 +10,22 @@ use kiri_core::{
     Error as CoreError, backup, dedicated_server,
     game_lock::require_stopped,
     instance::{Instance, QuickPlay, Resolution},
+    paths::Paths,
     registry::instance::{self, InstanceRegistry},
     world,
 };
 use kiri_loader::{fabric, forge, neoforge, paper, quilt};
-use kiri_meta::{loader::LoaderKind, side::Side};
+use kiri_meta::{
+    loader::{Loader, LoaderKind},
+    side::Side,
+};
 use kiri_mods::{
     content::ContentKind,
     manager::ModManager,
-    migrate::{IncompatibleAction, MigrationPlan},
+    migrate::{IncompatibleAction, MigrationOutcome, MigrationPlan},
 };
 use kiri_registry::PersistedRegistry;
+use serde::Serialize;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
@@ -45,7 +51,255 @@ use crate::{
     },
     context::Context,
     theme::{Style, Theme},
+    ui::json::{self, path_string},
 };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceJson {
+    pub name: String,
+    pub description: Option<String>,
+    pub version: String,
+    pub side: Side,
+    pub loader: Option<Loader>,
+    pub game_directory: String,
+    pub max_memory_mib: Option<u32>,
+    pub java_path: Option<String>,
+    pub jvm_args: Vec<String>,
+    pub resolution: Option<Resolution>,
+    pub demo: bool,
+    pub quick_play: Option<QuickPlay>,
+    pub quick_play_path: Option<String>,
+    pub wrapper_command: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl InstanceJson {
+    pub fn from_instance(instance: &Instance, paths: &Paths) -> Self {
+        Self {
+            name: instance.name.clone(),
+            description: instance.description.clone(),
+            version: instance.version.clone(),
+            side: instance.side,
+            loader: instance.loader.clone(),
+            game_directory: path_string(&paths.instance_game_dir(&instance.id)),
+            max_memory_mib: instance.max_memory_mib,
+            java_path: instance.java_path.as_deref().map(path_string),
+            jvm_args: instance.jvm_args.clone(),
+            resolution: instance.resolution,
+            demo: instance.demo,
+            quick_play: instance.quick_play.clone(),
+            quick_play_path: instance.quick_play_path.as_deref().map(path_string),
+            wrapper_command: instance.wrapper_command.clone(),
+            env: instance.env.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportJson<'a> {
+    instance: &'a str,
+    path: String,
+    files: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenJson<'a> {
+    instance: &'a str,
+    path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetLoaderJson<'a> {
+    kind: LoaderKind,
+    version: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrationEndpointJson<L> {
+    version: String,
+    loader: Option<L>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorldBackupRefJson {
+    world: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrationBackupsJson {
+    worlds: Vec<WorldBackupRefJson>,
+    config: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanUpgradeJson<'a> {
+    slug: &'a str,
+    from_version: &'a str,
+    to_version: &'a str,
+    preserve_disabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanEntryJson<'a> {
+    slug: &'a str,
+    version: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanIncompatibleJson<'a> {
+    slug: &'a str,
+    enabled: bool,
+    reason: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanOrphanJson<'a> {
+    slug: &'a str,
+    version: &'a str,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanUnmanagedJson<'a> {
+    filename: &'a str,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrationPlanJson<'a> {
+    upgrades: Vec<PlanUpgradeJson<'a>>,
+    unchanged: Vec<PlanEntryJson<'a>>,
+    new_dependencies: Vec<PlanEntryJson<'a>>,
+    incompatible: Vec<PlanIncompatibleJson<'a>>,
+    orphaned_dependencies: Vec<PlanOrphanJson<'a>>,
+    unmanaged: Vec<PlanUnmanagedJson<'a>>,
+}
+
+impl<'a> From<&'a MigrationPlan> for MigrationPlanJson<'a> {
+    fn from(plan: &'a MigrationPlan) -> Self {
+        Self {
+            upgrades: plan
+                .upgrades
+                .iter()
+                .map(|upgrade| PlanUpgradeJson {
+                    slug: &upgrade.current.slug,
+                    from_version: upgrade.current.version(),
+                    to_version: upgrade.target.version(),
+                    preserve_disabled: upgrade.preserve_disabled,
+                })
+                .collect(),
+            unchanged: plan
+                .unchanged
+                .iter()
+                .map(|entry| PlanEntryJson {
+                    slug: &entry.slug,
+                    version: entry.version(),
+                })
+                .collect(),
+            new_dependencies: plan
+                .new_dependencies
+                .iter()
+                .map(|entry| PlanEntryJson {
+                    slug: &entry.slug,
+                    version: entry.version(),
+                })
+                .collect(),
+            incompatible: plan
+                .incompatible
+                .iter()
+                .map(|item| PlanIncompatibleJson {
+                    slug: &item.entry.slug,
+                    enabled: item.enabled,
+                    reason: &item.reason,
+                })
+                .collect(),
+            orphaned_dependencies: plan
+                .orphaned_dependencies
+                .iter()
+                .map(|orphan| PlanOrphanJson {
+                    slug: &orphan.entry.slug,
+                    version: orphan.entry.version(),
+                    enabled: orphan.enabled,
+                })
+                .collect(),
+            unmanaged: plan
+                .unmanaged
+                .iter()
+                .map(|item| PlanUnmanagedJson {
+                    filename: &item.filename,
+                    enabled: item.enabled,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrationOutcomeJson {
+    upgraded: usize,
+    unchanged: usize,
+    new_dependencies: usize,
+    disabled: usize,
+    removed: usize,
+    kept: usize,
+    orphaned_removed: usize,
+    unmanaged: usize,
+}
+
+impl From<MigrationOutcome> for MigrationOutcomeJson {
+    fn from(outcome: MigrationOutcome) -> Self {
+        Self {
+            upgraded: outcome.upgraded,
+            unchanged: outcome.unchanged,
+            new_dependencies: outcome.new_dependencies,
+            disabled: outcome.disabled,
+            removed: outcome.removed,
+            kept: outcome.kept,
+            orphaned_removed: outcome.orphaned_removed,
+            unmanaged: outcome.unmanaged,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentMigrationJson<'a> {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    world: Option<&'a str>,
+    incompatible_action: &'static str,
+    plan: MigrationPlanJson<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<MigrationOutcomeJson>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrationReportJson<'a, L> {
+    source: &'a str,
+    target: &'a str,
+    dry_run: bool,
+    from: MigrationEndpointJson<&'a Loader>,
+    to: MigrationEndpointJson<L>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backups: Option<MigrationBackupsJson>,
+    content: Vec<ContentMigrationJson<'a>>,
+}
 
 pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
     let mut registry = InstanceRegistry::load(context.paths())?;
@@ -57,9 +311,18 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
                 &mut registry,
                 action,
                 true,
+                context.is_json(),
                 &theme,
+                |instance| InstanceJson::from_instance(instance, context.paths()),
                 async |registry, arguments| {
-                    add(context, registry, arguments, StatusOutput::Stdout).await
+                    if context.is_json() {
+                        let created =
+                            create_instance(context, registry, arguments, StatusOutput::Stderr)
+                                .await?;
+                        json::print(&InstanceJson::from_instance(&created, context.paths()))
+                    } else {
+                        add(context, registry, arguments, StatusOutput::Stdout).await
+                    }
                 },
             )
             .await
@@ -72,11 +335,12 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
             instance,
             setting: None,
         } => {
-            let rendered = settings_styled(
-                find(&registry, &instance)?,
-                &theme,
-                io::stdout().is_terminal(),
-            );
+            let stored = find(&registry, &instance)?;
+            if context.is_json() {
+                return json::print(&InstanceJson::from_instance(stored, context.paths()));
+            }
+
+            let rendered = settings_styled(stored, &theme, io::stdout().is_terminal());
             println!("{rendered}");
             Ok(())
         }
@@ -93,11 +357,18 @@ pub async fn execute(context: &Context, action: InstanceAction) -> Result<()> {
             name,
         } => other_launcher::import(context, registry, launcher, instance.as_deref(), name).await,
         InstanceAction::Open { instance } => {
-            let directory = context
-                .paths()
-                .instance_game_dir(&find(&registry, &instance)?.id);
-            println!("{}", directory.display());
-            open::open(&directory)
+            let stored = find(&registry, &instance)?;
+            let directory = context.paths().instance_game_dir(&stored.id);
+            open::open(&directory)?;
+            if context.is_json() {
+                json::print(&OpenJson {
+                    instance: &stored.name,
+                    path: path_string(&directory),
+                })
+            } else {
+                println!("{}", directory.display());
+                Ok(())
+            }
         }
         InstanceAction::Migrate {
             instance,
@@ -229,6 +500,39 @@ pub async fn add(
     arguments: InstanceAdd,
     status: StatusOutput,
 ) -> Result<()> {
+    let created = create_instance(context, registry, arguments, status).await?;
+    let loader_summary = created
+        .loader
+        .as_ref()
+        .map_or_else(String::new, |loader| format!(", {loader}"));
+    let theme = context.theme().current();
+    let style = status.style(&theme);
+    let detail = format!("({}{loader_summary})", created.version);
+    let label = match created.side {
+        Side::Client => "created instance",
+        Side::Server => "created server",
+    };
+    status.print(&format!(
+        "{} {} {}",
+        style.info(label),
+        style.accent(&created.name),
+        style.muted(&detail),
+    ));
+    if created.side.is_server() {
+        status.print(&style.muted(
+            "only this computer can join, without a Microsoft account; `options set` changes server-ip, online-mode and white-list",
+        ));
+    }
+
+    Ok(())
+}
+
+async fn create_instance(
+    context: &Context,
+    registry: &mut InstanceRegistry,
+    arguments: InstanceAdd,
+    status: StatusOutput,
+) -> Result<Instance> {
     let version = require_version(context, arguments.version).await?;
     let vanilla = install(context, &version, arguments.side, status).await?;
     let loader = install_loader(
@@ -241,34 +545,13 @@ pub async fn add(
         status,
     )
     .await?;
-    let loader_summary = loader
-        .as_ref()
-        .map_or_else(String::new, |loader| format!(", {loader}"));
-    registry.add(Instance {
+    let instance = Instance {
         loader,
         side: arguments.side,
         ..Instance::new(&arguments.name, &version)
-    })?;
-    let theme = context.theme().current();
-    let style = status.style(&theme);
-    let detail = format!("({version}{loader_summary})");
-    let created = match arguments.side {
-        Side::Client => "created instance",
-        Side::Server => "created server",
     };
-    status.print(&format!(
-        "{} {} {}",
-        style.info(created),
-        style.accent(&arguments.name),
-        style.muted(&detail),
-    ));
-    if arguments.side.is_server() {
-        status.print(&style.muted(
-            "only this computer can join, without a Microsoft account; `options set` changes server-ip, online-mode and white-list",
-        ));
-    }
-
-    Ok(())
+    registry.add(instance.clone())?;
+    Ok(instance)
 }
 
 async fn edit(
@@ -279,6 +562,7 @@ async fn edit(
 ) -> Result<()> {
     let existing = find(registry, name)?.clone();
     let java = existing.java_path.as_deref();
+    let status = context.status_output();
     match setting {
         InstanceSetting::Name(new_name) => {
             return rename(context, registry, &existing.name, &new_name);
@@ -289,7 +573,7 @@ async fn edit(
             })?;
         }
         InstanceSetting::Version(version) => {
-            let vanilla = install(context, &version, existing.side, StatusOutput::Stdout).await?;
+            let vanilla = install(context, &version, existing.side, status).await?;
             let loader = match &existing.loader {
                 Some(current) => {
                     let choice = choice_from_kind(current.kind);
@@ -300,7 +584,7 @@ async fn edit(
                         &choice,
                         Some(&vanilla),
                         java,
-                        StatusOutput::Stdout,
+                        status,
                     )
                     .await?
                 }
@@ -317,15 +601,7 @@ async fn edit(
             }
             let vanilla = match choice {
                 LoaderChoice::Vanilla => None,
-                _ => Some(
-                    install(
-                        context,
-                        &existing.version,
-                        existing.side,
-                        StatusOutput::Stdout,
-                    )
-                    .await?,
-                ),
+                _ => Some(install(context, &existing.version, existing.side, status).await?),
             };
             let loader = install_loader(
                 context,
@@ -334,7 +610,7 @@ async fn edit(
                 &choice,
                 vanilla.as_ref(),
                 java,
-                StatusOutput::Stdout,
+                status,
             )
             .await?;
             registry.update(&existing.name, |instance| instance.loader = loader)?;
@@ -386,6 +662,11 @@ async fn edit(
         }
     }
 
+    if context.is_json() {
+        let updated = find(registry, &existing.name)?;
+        return json::print(&InstanceJson::from_instance(updated, context.paths()));
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     println!(
@@ -403,6 +684,11 @@ fn rename(
     new_name: &str,
 ) -> Result<()> {
     registry.rename(name, new_name)?;
+    if context.is_json() {
+        let renamed = find(registry, new_name)?;
+        return json::print(&InstanceJson::from_instance(renamed, context.paths()));
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     println!(
@@ -427,6 +713,10 @@ async fn duplicate(
     let duplicated =
         tokio::task::spawn_blocking(move || registry.duplicate(&source_name, &target_name))
             .await??;
+    if context.is_json() {
+        return json::print(&InstanceJson::from_instance(&duplicated, context.paths()));
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     println!(
@@ -452,6 +742,14 @@ async fn export(
     let output_path = output.clone();
     let files =
         tokio::task::spawn_blocking(move || registry.export(&source_name, &output_path)).await??;
+    if context.is_json() {
+        return json::print(&ExportJson {
+            instance: &stored_name,
+            path: path_string(&output),
+            files,
+        });
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     let count = format!("({files} files)");
@@ -476,6 +774,10 @@ async fn import(
     let archive_path = file.to_path_buf();
     let imported =
         tokio::task::spawn_blocking(move || registry.import(&archive_path, &target_name)).await??;
+    if context.is_json() {
+        return json::print(&InstanceJson::from_instance(&imported, context.paths()));
+    }
+
     let loader_summary = imported
         .loader
         .as_ref()
@@ -554,9 +856,47 @@ async fn migrate(
 
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
-    print_migration_report(&existing, &args, target_loader_kind, &plans, &style);
+    let is_json = context.is_json();
+    let status = context.status_output();
+    if !is_json {
+        print_migration_report(&existing, &args, target_loader_kind, &plans, &style);
+    }
 
     if args.dry_run {
+        if is_json {
+            let target_loader = loader_choice.kind().map(|kind| TargetLoaderJson {
+                kind,
+                version: requested_loader_version(&loader_choice),
+            });
+            let report = MigrationReportJson {
+                source: &existing.name,
+                target: args.to.as_deref().unwrap_or(&existing.name),
+                dry_run: true,
+                from: MigrationEndpointJson {
+                    version: existing.version.clone(),
+                    loader: existing.loader.as_ref(),
+                },
+                to: MigrationEndpointJson {
+                    version: args.version.clone(),
+                    loader: target_loader,
+                },
+                backups: None,
+                content: plans
+                    .iter()
+                    .map(|migration| ContentMigrationJson {
+                        kind: migration.place.kind.id(),
+                        world: migration.place.world.as_deref(),
+                        incompatible_action: incompatible_action_name(
+                            migration.incompatible_action,
+                        ),
+                        plan: MigrationPlanJson::from(&migration.plan),
+                        outcome: None,
+                    })
+                    .collect(),
+            };
+            return json::print(&report);
+        }
+
         println!("{}", style.muted("dry run: no changes made"));
         return Ok(());
     }
@@ -566,7 +906,7 @@ async fn migrate(
         .is_none()
         .then(|| require_stopped(context.paths(), &existing))
         .transpose()?;
-    if args.backup {
+    let backups = if args.backup {
         let paths = context.paths().clone();
         let source = existing.clone();
         let (world_backups, config_backup) = tokio::task::spawn_blocking(move || {
@@ -588,25 +928,37 @@ async fn migrate(
         })
         .await??;
 
-        for (world, name) in world_backups {
-            println!(
-                "{} {} {}",
-                style.info("backed up world"),
-                style.accent(&world),
-                style.muted(&format!("({name})")),
-            );
+        if !is_json {
+            for (world, name) in &world_backups {
+                println!(
+                    "{} {} {}",
+                    style.info("backed up world"),
+                    style.accent(world),
+                    style.muted(&format!("({name})")),
+                );
+            }
+
+            if let Some(name) = &config_backup {
+                println!(
+                    "{} {}",
+                    style.info("backed up config"),
+                    style.muted(&format!("({name})")),
+                );
+            }
         }
 
-        if let Some(name) = config_backup {
-            println!(
-                "{} {}",
-                style.info("backed up config"),
-                style.muted(&format!("({name})")),
-            );
-        }
-    }
+        Some(MigrationBackupsJson {
+            worlds: world_backups
+                .into_iter()
+                .map(|(world, name)| WorldBackupRefJson { world, name })
+                .collect(),
+            config: config_backup,
+        })
+    } else {
+        None
+    };
 
-    let vanilla = install(context, &args.version, existing.side, StatusOutput::Stdout).await?;
+    let vanilla = install(context, &args.version, existing.side, status).await?;
     let installed_loader = install_loader(
         context,
         &args.version,
@@ -614,7 +966,7 @@ async fn migrate(
         &loader_choice,
         Some(&vanilla),
         existing.java_path.as_deref(),
-        StatusOutput::Stdout,
+        status,
     )
     .await?;
 
@@ -625,25 +977,57 @@ async fn migrate(
             Ok::<_, CoreError>((registry, duplicated))
         })
         .await??;
-        println!(
-            "{} {} {} {}",
-            style.info("duplicated instance"),
-            style.accent(&existing.name),
-            style.muted("to"),
-            style.accent(&duplicated.name),
-        );
+        if !is_json {
+            println!(
+                "{} {} {} {}",
+                style.info("duplicated instance"),
+                style.accent(&existing.name),
+                style.muted("to"),
+                style.accent(&duplicated.name),
+            );
+        }
         (registry, duplicated)
     } else {
         (registry, existing.clone())
     };
+    let mut outcomes = Vec::with_capacity(plans.len());
     for migration in &plans {
-        apply_content_migration(context, &target, migration, &theme).await?;
+        outcomes.push(apply_content_migration(context, &target, migration, &theme).await?);
     }
 
     registry.update(&target.name, |instance| {
         instance.version = args.version.clone();
         instance.loader = installed_loader.clone();
     })?;
+
+    if is_json {
+        let report = MigrationReportJson {
+            source: &existing.name,
+            target: &target.name,
+            dry_run: false,
+            from: MigrationEndpointJson {
+                version: existing.version,
+                loader: existing.loader.as_ref(),
+            },
+            to: MigrationEndpointJson {
+                version: args.version,
+                loader: installed_loader.as_ref(),
+            },
+            backups,
+            content: plans
+                .iter()
+                .zip(outcomes)
+                .map(|(migration, outcome)| ContentMigrationJson {
+                    kind: migration.place.kind.id(),
+                    world: migration.place.world.as_deref(),
+                    incompatible_action: incompatible_action_name(migration.incompatible_action),
+                    plan: MigrationPlanJson::from(&migration.plan),
+                    outcome: Some(MigrationOutcomeJson::from(outcome)),
+                })
+                .collect(),
+        };
+        return json::print(&report);
+    }
 
     let loader_summary = installed_loader
         .as_ref()
@@ -655,6 +1039,25 @@ async fn migrate(
         style.muted(&format!("({}{loader_summary})", args.version)),
     );
     Ok(())
+}
+
+fn requested_loader_version(choice: &LoaderChoice) -> Option<&str> {
+    match choice {
+        LoaderChoice::Vanilla => None,
+        LoaderChoice::Fabric(version)
+        | LoaderChoice::Forge(version)
+        | LoaderChoice::Quilt(version)
+        | LoaderChoice::NeoForge(version)
+        | LoaderChoice::Paper(version) => version.as_deref(),
+    }
+}
+
+fn incompatible_action_name(action: IncompatibleAction) -> &'static str {
+    match action {
+        IncompatibleAction::Disable => "disable",
+        IncompatibleAction::Remove => "remove",
+        IncompatibleAction::Keep => "keep",
+    }
 }
 
 struct ContentMigration {
@@ -712,7 +1115,7 @@ async fn apply_content_migration(
     instance: &Instance,
     migration: &ContentMigration,
     theme: &Theme,
-) -> Result<()> {
+) -> Result<MigrationOutcome> {
     let (events, receiver) = unbounded_channel();
     let summary = spawn_summary(receiver, theme.clone());
     let result = ModManager::new(
@@ -725,20 +1128,22 @@ async fn apply_content_migration(
     drop(events);
     let outcome = result?;
     let _ = summary.await?;
-    let style = Style::stdout(theme);
-    println!(
-        "{} {} upgraded, {} unchanged, {} new deps, {} disabled, {} removed, {} kept, {} orphans removed, {} unmanaged",
-        style.info(&migration.label()),
-        outcome.upgraded,
-        outcome.unchanged,
-        outcome.new_dependencies,
-        outcome.disabled,
-        outcome.removed,
-        outcome.kept,
-        outcome.orphaned_removed,
-        outcome.unmanaged,
-    );
-    Ok(())
+    if !context.is_json() {
+        let style = Style::stdout(theme);
+        println!(
+            "{} {} upgraded, {} unchanged, {} new deps, {} disabled, {} removed, {} kept, {} orphans removed, {} unmanaged",
+            style.info(&migration.label()),
+            outcome.upgraded,
+            outcome.unchanged,
+            outcome.new_dependencies,
+            outcome.disabled,
+            outcome.removed,
+            outcome.kept,
+            outcome.orphaned_removed,
+            outcome.unmanaged,
+        );
+    }
+    Ok(outcome)
 }
 
 fn print_migration_report(

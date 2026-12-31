@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use kiri_command::{Command, Suggestion, Word};
 use kiri_core::{registry::instance::InstanceRegistry, world};
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -15,17 +16,69 @@ use crate::{
     },
     context::Context,
     theme::Style,
+    ui::json::{self, path_string},
 };
+
+#[derive(Serialize)]
+struct WorldJson {
+    directory: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct WorldInInstanceJson<'a> {
+    instance: &'a str,
+    directory: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct WorldExportJson<'a> {
+    instance: &'a str,
+    directory: String,
+    name: String,
+    path: String,
+    files: usize,
+}
+
+#[derive(Serialize)]
+struct WorldCopyJson<'a> {
+    source: &'a str,
+    target: &'a str,
+    directory: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct WorldRenameJson<'a> {
+    instance: &'a str,
+    directory: String,
+    from: String,
+    to: &'a str,
+}
 
 pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     let paths = context.paths().clone();
+    let is_json = context.is_json();
     match action {
         WorldAction::List { instance } => {
             let stored = find(&instances, &instance)?;
-            let rows: Vec<Vec<String>> = world::list(&paths, &stored.id)?
+            let worlds = world::list(&paths, &stored.id)?;
+            if is_json {
+                let items: Vec<WorldJson> = worlds
+                    .into_iter()
+                    .map(|world| WorldJson {
+                        directory: world.directory,
+                        name: world.name,
+                    })
+                    .collect();
+                return json::print(&items);
+            }
+
+            let rows: Vec<Vec<String>> = worlds
                 .into_iter()
                 .map(|world| vec![world.directory, world.name])
                 .collect();
@@ -42,6 +95,14 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
                 world::import(&paths, &stored, &source, name.as_deref())
             })
             .await??;
+            if is_json {
+                return json::print(&WorldInInstanceJson {
+                    instance: &target,
+                    directory: imported.directory,
+                    name: imported.name,
+                });
+            }
+
             println!(
                 "{} {} {} {}",
                 style.info("imported world"),
@@ -56,6 +117,7 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
             output,
         } => {
             let stored = find(&instances, &instance)?.clone();
+            let instance_name = stored.name.clone();
             let found = world::find(&paths, &stored.id, &world)?;
             let output = output.unwrap_or_else(|| {
                 PathBuf::from(format!("{}.zip", kiri_fs::to_file_name(&found.name)))
@@ -64,12 +126,23 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
                 bail!("{} already exists", output.display());
             }
 
+            let directory = found.directory.clone();
             let name = found.name.clone();
             let archive = output.clone();
             let files = tokio::task::spawn_blocking(move || {
                 world::export(&paths, &stored, &found, &archive)
             })
             .await??;
+            if is_json {
+                return json::print(&WorldExportJson {
+                    instance: &instance_name,
+                    directory,
+                    name,
+                    path: path_string(&output),
+                    files,
+                });
+            }
+
             println!(
                 "{} {} {} {} {}",
                 style.info("exported world"),
@@ -88,11 +161,21 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
             let source = find(&instances, &instance)?.clone();
             let target = find(&instances, &target)?.clone();
             let found = world::find(&paths, &source.id, &world)?;
+            let source_name = source.name.clone();
             let target_name = target.name.clone();
             let copied = tokio::task::spawn_blocking(move || {
                 world::copy(&paths, &source, &found, &target, name.as_deref())
             })
             .await??;
+            if is_json {
+                return json::print(&WorldCopyJson {
+                    source: &source_name,
+                    target: &target_name,
+                    directory: copied.directory,
+                    name: copied.name,
+                });
+            }
+
             println!(
                 "{} {} {} {}",
                 style.info("copied world"),
@@ -109,6 +192,15 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
             let stored = find(&instances, &instance)?;
             let found = world::find(&paths, &stored.id, &world)?;
             world::rename(&paths, stored, &found, &name)?;
+            if is_json {
+                return json::print(&WorldRenameJson {
+                    instance: &stored.name,
+                    directory: found.directory,
+                    from: found.name,
+                    to: &name,
+                });
+            }
+
             println!(
                 "{} {} {} {}",
                 style.info("renamed world"),
@@ -133,6 +225,14 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
             }
 
             world::remove(&paths, stored, &found)?;
+            if is_json {
+                return json::print(&WorldInInstanceJson {
+                    instance: &stored.name,
+                    directory: found.directory,
+                    name: found.name,
+                });
+            }
+
             println!(
                 "{} {}",
                 style.warning("removed world"),

@@ -6,6 +6,7 @@ use kiri_auth::{
     registry::AccountRegistry,
 };
 use kiri_command::Command;
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -17,9 +18,20 @@ use crate::{
     },
     context::Context,
     theme::Style,
+    ui::json,
 };
 
 const HIDDEN_ACCESS_TOKEN: &str = "<hidden>";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginStatusJson<'a> {
+    logged_in: bool,
+    name: &'a str,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uuid: Option<&'a str>,
+}
 
 pub fn execute(context: &Context, action: LoginAction) -> Result<()> {
     let mut manager = LoginManager::load(context.paths().login_file())?;
@@ -28,10 +40,20 @@ pub fn execute(context: &Context, action: LoginAction) -> Result<()> {
     match action {
         LoginAction::Offline => {
             manager.logout()?;
+            let offline_username = context.config().offline_username();
+            if context.is_json() {
+                return json::print(&LoginStatusJson {
+                    logged_in: false,
+                    name: offline_username,
+                    kind: "offline",
+                    uuid: None,
+                });
+            }
+
             println!(
                 "{} {}",
                 style.warning("logged out; playing offline as"),
-                style.accent(context.config().offline_username()),
+                style.accent(offline_username),
             );
             Ok(())
         }
@@ -40,6 +62,15 @@ pub fn execute(context: &Context, action: LoginAction) -> Result<()> {
             let account = manager
                 .login(&accounts, &name)
                 .map_err(|error| with_hint(&accounts, error, &name))?;
+            if context.is_json() {
+                return json::print(&LoginStatusJson {
+                    logged_in: true,
+                    name: &account.name,
+                    kind: kind_of(account),
+                    uuid: Some(&account.uuid),
+                });
+            }
+
             println!(
                 "{} {}",
                 style.info("logged in as"),
@@ -54,6 +85,15 @@ pub fn execute(context: &Context, action: LoginAction) -> Result<()> {
 fn show(context: &Context, manager: &LoginManager, style: &Style<'_>) -> Result<()> {
     let offline_username = context.config().offline_username();
     let Some(name) = manager.current_name() else {
+        if context.is_json() {
+            return json::print(&LoginStatusJson {
+                logged_in: false,
+                name: offline_username,
+                kind: "offline",
+                uuid: None,
+            });
+        }
+
         println!(
             "{}{}{}",
             style.muted("not logged in (playing offline as "),
@@ -66,6 +106,15 @@ fn show(context: &Context, manager: &LoginManager, style: &Style<'_>) -> Result<
     let accounts = AccountRegistry::load(context.paths().accounts_file())?;
     match manager.current(&accounts) {
         Ok(Some(account)) => {
+            if context.is_json() {
+                return json::print(&LoginStatusJson {
+                    logged_in: true,
+                    name: &account.name,
+                    kind: kind_of(account),
+                    uuid: Some(&account.uuid),
+                });
+            }
+
             println!(
                 "{} {} {}",
                 style.info("logged in as"),
@@ -75,6 +124,15 @@ fn show(context: &Context, manager: &LoginManager, style: &Style<'_>) -> Result<
             Ok(())
         }
         Ok(None) => {
+            if context.is_json() {
+                return json::print(&LoginStatusJson {
+                    logged_in: false,
+                    name: offline_username,
+                    kind: "offline",
+                    uuid: None,
+                });
+            }
+
             println!(
                 "{}{}{}",
                 style.muted("not logged in (playing offline as "),

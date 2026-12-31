@@ -37,7 +37,7 @@ pub fn unix_seconds() -> u64 {
         .map_or(0, |since_epoch| since_epoch.as_secs())
 }
 
-pub fn utc_timestamp(unix_seconds: u64) -> String {
+fn civil_datetime(unix_seconds: u64) -> (i64, u64, u64, u64, u64, u64) {
     let days = (unix_seconds / 86_400) as i64;
     let time_of_day = unix_seconds % 86_400;
     let hour = time_of_day / 3_600;
@@ -55,7 +55,17 @@ pub fn utc_timestamp(unix_seconds: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { y + 1 } else { y };
 
+    (year, month, day, hour, minute, second)
+}
+
+pub fn utc_timestamp(unix_seconds: u64) -> String {
+    let (year, month, day, hour, minute, second) = civil_datetime(unix_seconds);
     format!("{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}")
+}
+
+pub fn iso8601_utc(unix_seconds: u64) -> String {
+    let (year, month, day, hour, minute, second) = civil_datetime(unix_seconds);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 pub fn truncate_to_millis(duration: Duration) -> Duration {

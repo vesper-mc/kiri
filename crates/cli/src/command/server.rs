@@ -5,6 +5,7 @@ use kiri_core::{
     registry::instance::InstanceRegistry,
     server::{self, Server},
 };
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -16,20 +17,52 @@ use crate::{
     },
     context::Context,
     theme::Style,
+    ui::json,
 };
+
+#[derive(Serialize)]
+struct ServerJson {
+    name: String,
+    address: String,
+}
+
+#[derive(Serialize)]
+struct ServerAddedJson<'a> {
+    instance: &'a str,
+    name: &'a str,
+    address: &'a str,
+}
+
+#[derive(Serialize)]
+struct ServerRemovedJson<'a> {
+    instance: &'a str,
+    removed: &'a str,
+}
 
 pub fn execute(context: &Context, action: ServerAction) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     let paths = context.paths();
+    let is_json = context.is_json();
     match action {
         ServerAction::List { instance } => {
-            let rows: Vec<Vec<String>> =
-                server::list(&paths.instance_servers(&find(&instances, &instance)?.id))?
+            let servers = server::list(&paths.instance_servers(&find(&instances, &instance)?.id))?;
+            if is_json {
+                let items: Vec<ServerJson> = servers
                     .into_iter()
-                    .map(|server| vec![server.name, server.address])
+                    .map(|server| ServerJson {
+                        name: server.name,
+                        address: server.address,
+                    })
                     .collect();
+                return json::print(&items);
+            }
+
+            let rows: Vec<Vec<String>> = servers
+                .into_iter()
+                .map(|server| vec![server.name, server.address])
+                .collect();
             print_listing(&rows, "no servers", &theme)?;
         }
         ServerAction::Add {
@@ -41,6 +74,14 @@ pub fn execute(context: &Context, action: ServerAction) -> Result<()> {
             let _stopped = require_stopped(paths, stored)?;
             let added = Server { name, address };
             server::add(&paths.instance_servers(&stored.id), &added)?;
+            if is_json {
+                return json::print(&ServerAddedJson {
+                    instance: &stored.name,
+                    name: &added.name,
+                    address: &added.address,
+                });
+            }
+
             println!(
                 "{} {} {}",
                 style.info("added server"),
@@ -52,6 +93,13 @@ pub fn execute(context: &Context, action: ServerAction) -> Result<()> {
             let stored = find(&instances, &instance)?;
             let _stopped = require_stopped(paths, stored)?;
             server::remove(&paths.instance_servers(&stored.id), &name)?;
+            if is_json {
+                return json::print(&ServerRemovedJson {
+                    instance: &stored.name,
+                    removed: &name,
+                });
+            }
+
             println!(
                 "{} {}",
                 style.warning("removed server"),

@@ -10,8 +10,9 @@ use kiri_command::{Command, Suggestion};
 use kiri_core::{
     game_file::{self, GameFile, GameFileKind},
     registry::instance::InstanceRegistry,
-    time::utc_timestamp,
+    time::{iso8601_utc, utc_timestamp},
 };
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -23,18 +24,61 @@ use crate::{
     },
     context::Context,
     theme::Style,
-    ui::format,
+    ui::{
+        format,
+        json::{self, path_string},
+    },
 };
+
+#[derive(Serialize)]
+struct GameFileJson {
+    name: String,
+    path: String,
+    size: u64,
+    modified: String,
+}
+
+impl GameFileJson {
+    fn from_file(file: &GameFile) -> Self {
+        Self {
+            name: file.name.clone(),
+            path: path_string(&file.path),
+            size: file.size,
+            modified: modified_iso(file),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct GameFileViewJson {
+    name: String,
+    path: String,
+    size: u64,
+    modified: String,
+    content: String,
+}
+
+#[derive(Serialize)]
+struct GameFileExportJson<'a> {
+    instance: &'a str,
+    file: String,
+    path: String,
+}
 
 pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let theme = context.theme().current();
-    let game_dir = |instance: &str| {
-        find(&instances, instance).map(|stored| context.paths().instance_game_dir(&stored.id))
-    };
+    let is_json = context.is_json();
     match action {
         GameFileAction::List { instance } => {
-            let rows: Vec<Vec<String>> = game_file::list(&game_dir(&instance)?, kind)?
+            let stored = find(&instances, &instance)?;
+            let files = game_file::list(&context.paths().instance_game_dir(&stored.id), kind)?;
+            if is_json {
+                let items: Vec<GameFileJson> = files.iter().map(GameFileJson::from_file).collect();
+                return json::print(&items);
+            }
+
+            let rows: Vec<Vec<String>> = files
                 .into_iter()
                 .map(|file| {
                     let written = written_at(&file);
@@ -44,12 +88,32 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
             print_listing(&rows, &format!("no {}s", kind.name()), &theme)?;
         }
         GameFileAction::View { instance, file } => {
-            let found = game_file::find(&game_dir(&instance)?, kind, file.as_deref())?;
+            let stored = find(&instances, &instance)?;
+            let found = game_file::find(
+                &context.paths().instance_game_dir(&stored.id),
+                kind,
+                file.as_deref(),
+            )?;
             if kind == GameFileKind::Screenshot {
                 open::open(&found.path)?;
+                if is_json {
+                    return json::print(&GameFileJson::from_file(&found));
+                }
             } else {
+                let content = game_file::read_text(&found)?;
+                if is_json {
+                    let modified = modified_iso(&found);
+                    return json::print(&GameFileViewJson {
+                        name: found.name,
+                        path: path_string(&found.path),
+                        size: found.size,
+                        modified,
+                        content,
+                    });
+                }
+
                 let mut out = io::stdout().lock();
-                out.write_all(game_file::read_text(&found)?.as_bytes())?;
+                out.write_all(content.as_bytes())?;
                 out.flush()?;
             }
         }
@@ -58,7 +122,12 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
             file,
             output,
         } => {
-            let found = game_file::find(&game_dir(&instance)?, kind, Some(&file))?;
+            let stored = find(&instances, &instance)?;
+            let found = game_file::find(
+                &context.paths().instance_game_dir(&stored.id),
+                kind,
+                Some(&file),
+            )?;
             let output = match output {
                 Some(directory) if directory.is_dir() => directory.join(&found.name),
                 Some(output) => output,
@@ -70,6 +139,14 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
 
             fs::copy(&found.path, &output)
                 .with_context(|| format!("cannot write {}", output.display()))?;
+            if is_json {
+                return json::print(&GameFileExportJson {
+                    instance: &stored.name,
+                    file: found.name,
+                    path: path_string(&output),
+                });
+            }
+
             let style = Style::stdout(&theme);
             println!(
                 "{} {} {} {}",
@@ -84,12 +161,18 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
     Ok(())
 }
 
-fn written_at(file: &GameFile) -> String {
-    let seconds = file
-        .modified
+fn modified_seconds(file: &GameFile) -> u64 {
+    file.modified
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    utc_timestamp(seconds)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn written_at(file: &GameFile) -> String {
+    utc_timestamp(modified_seconds(file))
+}
+
+fn modified_iso(file: &GameFile) -> String {
+    iso8601_utc(modified_seconds(file))
 }
 
 fn file_names(kind: GameFileKind) -> Words {

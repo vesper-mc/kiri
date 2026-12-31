@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use kiri_command::{Command, Suggestion, Word};
 use kiri_core::{backup, registry::instance::InstanceRegistry, world};
 use kiri_registry::nameable::compare_names;
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -20,8 +21,88 @@ use crate::{
     },
     context::Context,
     theme::Style,
-    ui::format,
+    ui::{
+        format,
+        json::{self, path_string},
+    },
 };
+
+#[derive(Serialize)]
+struct WorldBackupCreateJson<'a> {
+    instance: &'a str,
+    world: &'a str,
+    name: String,
+    path: String,
+    files: usize,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct WorldBackupJson {
+    world: String,
+    name: String,
+    path: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct RemovedWorldBackupJson {
+    instance: String,
+    world: String,
+    name: String,
+    path: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct WorldBackupAdoptJson<'a> {
+    from: &'a str,
+    instance: &'a str,
+    adopted: usize,
+}
+
+#[derive(Serialize)]
+struct WorldBackupRestoreJson<'a> {
+    instance: &'a str,
+    world: &'a str,
+    backup: &'a str,
+    files: usize,
+}
+
+#[derive(Serialize)]
+struct WorldBackupRemoveJson<'a> {
+    instance: &'a str,
+    world: &'a str,
+    removed: &'a str,
+}
+
+#[derive(Serialize)]
+struct ConfigBackupCreateJson<'a> {
+    instance: &'a str,
+    name: String,
+    path: String,
+    files: usize,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct ConfigBackupJson {
+    name: String,
+    path: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct ConfigBackupRestoreJson<'a> {
+    backup: &'a str,
+    instance: &'a str,
+    files: usize,
+}
+
+#[derive(Serialize)]
+struct ConfigBackupRemoveJson<'a> {
+    removed: &'a str,
+}
 
 pub async fn execute(context: &Context, action: BackupAction) -> Result<()> {
     match action {
@@ -33,6 +114,7 @@ pub async fn execute(context: &Context, action: BackupAction) -> Result<()> {
 async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let theme = context.theme().current();
+    let is_json = context.is_json();
     match action {
         WorldBackupAction::Create {
             instance,
@@ -40,6 +122,7 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             name,
         } => {
             let stored = find(&instances, &instance)?.clone();
+            let instance_name = stored.name.clone();
             let world = world::find(context.paths(), &stored.id, &world)?.directory;
             let paths = context.paths().clone();
             let world_name = world.clone();
@@ -47,6 +130,17 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
                 backup::backup_world(&paths, &stored, &world_name, name.as_deref())
             })
             .await??;
+            if is_json {
+                return json::print(&WorldBackupCreateJson {
+                    instance: &instance_name,
+                    world: &world,
+                    name: result.name,
+                    path: path_string(&result.path),
+                    files: result.files,
+                    size: result.size,
+                });
+            }
+
             let style = Style::stdout(&theme);
             let detail = format!(
                 "({} files, {})",
@@ -67,6 +161,19 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             let stored = find(&instances, &instance)?;
             let entries =
                 backup::list_world_backups(context.paths(), &stored.id, world.as_deref())?;
+            if is_json {
+                let items: Vec<WorldBackupJson> = entries
+                    .into_iter()
+                    .map(|entry| WorldBackupJson {
+                        world: entry.world,
+                        name: entry.name,
+                        path: path_string(&entry.path),
+                        size: entry.size,
+                    })
+                    .collect();
+                return json::print(&items);
+            }
+
             if entries.is_empty() {
                 let style = Style::stdout(&theme);
                 println!("{}", style.muted("no world backups found"));
@@ -83,7 +190,27 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             Ok(out.flush()?)
         }
         WorldBackupAction::Removed => {
-            let rows: Vec<Vec<String>> = backup::list_removed_instances(context.paths())?
+            let removed = backup::list_removed_instances(context.paths())?;
+            if is_json {
+                let items: Vec<RemovedWorldBackupJson> = removed
+                    .into_iter()
+                    .flat_map(|removed| {
+                        removed
+                            .backups
+                            .into_iter()
+                            .map(move |entry| RemovedWorldBackupJson {
+                                instance: removed.name.clone(),
+                                world: entry.world,
+                                name: entry.name,
+                                path: path_string(&entry.path),
+                                size: entry.size,
+                            })
+                    })
+                    .collect();
+                return json::print(&items);
+            }
+
+            let rows: Vec<Vec<String>> = removed
                 .into_iter()
                 .flat_map(|removed| {
                     removed.backups.into_iter().map(move |entry| {
@@ -114,6 +241,14 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
                 adopted += backup::adopt_world_backups(context.paths(), entry, stored)?;
             }
 
+            if is_json {
+                return json::print(&WorldBackupAdoptJson {
+                    from: &removed,
+                    instance: &stored.name,
+                    adopted,
+                });
+            }
+
             let style = Style::stdout(&theme);
             println!(
                 "{} {} {}",
@@ -130,6 +265,7 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             yes,
         } => {
             let stored = find(&instances, &instance)?.clone();
+            let instance_name = stored.name.clone();
             let existing = world::find(context.paths(), &stored.id, &world).ok();
             let will_replace = existing.is_some();
             let world = existing.map_or(world, |found| found.directory);
@@ -150,6 +286,15 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
                 backup::restore_world(&paths, &stored, &world_name, &backup_clone)
             })
             .await??;
+            if is_json {
+                return json::print(&WorldBackupRestoreJson {
+                    instance: &instance_name,
+                    world: &world,
+                    backup: &backup_name,
+                    files: result.files,
+                });
+            }
+
             let style = Style::stdout(&theme);
             let detail = format!("({} files)", result.files);
             println!(
@@ -177,6 +322,14 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
             }
 
             backup::remove_world_backup(context.paths(), &stored.id, &world, &backup_name)?;
+            if is_json {
+                return json::print(&WorldBackupRemoveJson {
+                    instance: &stored.name,
+                    world: &world,
+                    removed: &backup_name,
+                });
+            }
+
             let style = Style::stdout(&theme);
             println!(
                 "{} {}",
@@ -190,16 +343,28 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
 
 async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result<()> {
     let theme = context.theme().current();
+    let is_json = context.is_json();
     match action {
         ConfigBackupAction::Create { instance, name } => {
             let instances = InstanceRegistry::load(context.paths())?;
             let stored = find(&instances, &instance)?.clone();
+            let instance_name = stored.name.clone();
             let paths = context.paths().clone();
             let source = stored.clone();
             let result = tokio::task::spawn_blocking(move || {
                 backup::backup_config(&paths, &source, name.as_deref())
             })
             .await??;
+            if is_json {
+                return json::print(&ConfigBackupCreateJson {
+                    instance: &instance_name,
+                    name: result.name,
+                    path: path_string(&result.path),
+                    files: result.files,
+                    size: result.size,
+                });
+            }
+
             let style = Style::stdout(&theme);
             let detail = format!(
                 "({} files, {})",
@@ -218,6 +383,18 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
         }
         ConfigBackupAction::List => {
             let entries = backup::list_config_backups(context.paths())?;
+            if is_json {
+                let items: Vec<ConfigBackupJson> = entries
+                    .into_iter()
+                    .map(|entry| ConfigBackupJson {
+                        name: entry.name,
+                        path: path_string(&entry.path),
+                        size: entry.size,
+                    })
+                    .collect();
+                return json::print(&items);
+            }
+
             if entries.is_empty() {
                 let style = Style::stdout(&theme);
                 println!("{}", style.muted("no config backups found"));
@@ -240,6 +417,7 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
         } => {
             let instances = InstanceRegistry::load(context.paths())?;
             let stored = find(&instances, &instance)?.clone();
+            let instance_name = stored.name.clone();
             let conflicts =
                 backup::config_restore_conflicts(context.paths(), &backup_name, &stored)?;
             if !conflicts.is_empty() && !yes {
@@ -260,6 +438,14 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
                 backup::restore_config(&paths, &backup_clone, &target)
             })
             .await??;
+            if is_json {
+                return json::print(&ConfigBackupRestoreJson {
+                    backup: &backup_name,
+                    instance: &instance_name,
+                    files: result.files,
+                });
+            }
+
             let style = Style::stdout(&theme);
             let detail = format!("({} files)", result.files);
             println!(
@@ -284,6 +470,12 @@ async fn execute_config(context: &Context, action: ConfigBackupAction) -> Result
             }
 
             backup::remove_config_backup(context.paths(), &backup_name)?;
+            if is_json {
+                return json::print(&ConfigBackupRemoveJson {
+                    removed: &backup_name,
+                });
+            }
+
             let style = Style::stdout(&theme);
             println!(
                 "{} {}",

@@ -84,14 +84,18 @@ fn parses_resolution_auto_no_demo_and_realms() {
 
 #[test]
 fn parses_settings_for_a_single_launch() {
+    let (action, json) = command::parse_line(
+        &command::build(),
+        &candidates(),
+        "launch main --json --player Alex --jvm-arg -Xmx4G --env A=1 --jvm-arg \"-Dkey=two words\" --env B=x=y --env A=2",
+    )
+    .unwrap();
+    assert!(json);
     assert_eq!(
-        parse(
-            "launch main --json --player Alex --jvm-arg -Xmx4G --env A=1 --jvm-arg \"-Dkey=two words\" --env B=x=y --env A=2"
-        ),
+        action,
         Action::Launch {
             instance: "main".to_owned(),
             flags: LaunchFlags {
-                json: true,
                 player: Some("Alex".to_owned()),
                 options: LaunchOptions {
                     jvm_args: vec!["-Xmx4G".to_owned(), "-Dkey=two words".to_owned()],
@@ -109,26 +113,39 @@ fn parses_settings_for_a_single_launch() {
 
 #[test]
 fn rejects_invalid_settings_for_a_single_launch() {
-    assert!(parse_err("launch main --json --json").contains("duplicate"));
+    let (action, json) = command::parse_line(
+        &command::build(),
+        &candidates(),
+        "launch main --dry-run --json",
+    )
+    .unwrap();
+    assert!(json);
+    assert_eq!(
+        action,
+        Action::Launch {
+            instance: "main".to_owned(),
+            flags: LaunchFlags {
+                dry_run: true,
+                ..LaunchFlags::default()
+            },
+        }
+    );
     assert!(parse_err("launch main --player A --player B").contains("duplicate"));
     assert!(parse_err("launch main --player").contains("expected a value"));
     assert!(parse_err("launch main --jvm-arg \"\"").contains("cannot be empty"));
     assert!(parse_err("launch main --env NAME").contains("expected KEY=VALUE"));
     assert!(parse_err("launch main --env =x").contains("name cannot be empty"));
-    assert!(parse_err("launch main --dry-run --json").contains("cannot be used together"));
 }
 
 #[test]
 fn suggests_repeatable_flags_again_and_the_others_once() {
-    let remaining = suggest("launch main --json --player A --jvm-arg -Xmx1G --env A=1 --");
+    let remaining = suggest("launch main --player A --jvm-arg -Xmx1G --env A=1 --");
 
     for repeatable in ["--jvm-arg", "--env"] {
         assert!(remaining.contains(&repeatable.to_owned()), "{repeatable}");
     }
 
-    for used in ["--json", "--player", "--dry-run"] {
-        assert!(!remaining.contains(&used.to_owned()), "{used}");
-    }
+    assert!(!remaining.contains(&"--player".to_owned()), "--player");
 
     assert!(suggest("launch main --player ").is_empty());
 }
@@ -291,14 +308,14 @@ fn a_headless_game_that_really_starts_has_a_console() {
 #[cfg(unix)]
 #[test]
 fn json_and_the_console_reserve_stdout() {
-    let reserves_stdout = |line| match parse(line) {
-        Action::Launch { flags, .. } => flags.reserves_stdout(),
+    let reserves_stdout = |line, json| match parse(line) {
+        Action::Launch { flags, .. } => flags.reserves_stdout(json),
         other => panic!("not a launch: {other:?}"),
     };
 
-    assert!(!reserves_stdout("launch main"));
-    assert!(reserves_stdout("launch main --json"));
-    assert!(reserves_stdout("launch main --headless"));
+    assert!(!reserves_stdout("launch main", false));
+    assert!(reserves_stdout("launch main", true));
+    assert!(reserves_stdout("launch main --headless", false));
 }
 
 fn flags(line: &str) -> LaunchFlags {

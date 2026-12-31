@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use kiri_command::{Command, Suggestion};
 use kiri_core::registry::instance::InstanceRegistry;
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -13,29 +14,46 @@ use crate::{
         string,
     },
     context::Context,
+    ui::json::{self, path_string},
 };
+
+#[derive(Serialize)]
+struct ConfigEditJson<'a> {
+    instance: &'a str,
+    file: &'a str,
+    path: String,
+}
 
 pub async fn execute(context: &Context, action: ConfigFileAction) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
-    let config_dir = |instance: &str| {
-        find(&instances, instance)
-            .map(|stored| context.paths().instance_game_dir(&stored.id).join("config"))
-    };
+    let is_json = context.is_json();
     match action {
         ConfigFileAction::List { instance } => {
-            let rows: Vec<Vec<String>> = config_files(&config_dir(&instance)?)
-                .into_iter()
-                .map(|file| vec![file])
-                .collect();
+            let stored = find(&instances, &instance)?;
+            let files = config_files(&context.paths().instance_game_dir(&stored.id).join("config"));
+            if is_json {
+                return json::print(&files);
+            }
+
+            let rows: Vec<Vec<String>> = files.into_iter().map(|file| vec![file]).collect();
             print_listing(&rows, "no config files", &context.theme().current())?;
         }
         ConfigFileAction::Edit { instance, file } => {
-            let path = kiri_fs::safe_join(&config_dir(&instance)?, &file)?;
+            let stored = find(&instances, &instance)?;
+            let directory = context.paths().instance_game_dir(&stored.id).join("config");
+            let path = kiri_fs::safe_join(&directory, &file)?;
             if !path.is_file() {
                 bail!("config file not found: {file}");
             }
 
             open::edit(&path).await?;
+            if is_json {
+                return json::print(&ConfigEditJson {
+                    instance: &stored.name,
+                    file: &file,
+                    path: path_string(&path),
+                });
+            }
         }
     }
 

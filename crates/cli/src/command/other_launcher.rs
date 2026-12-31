@@ -6,20 +6,40 @@ use kiri_core::{
     other_launcher::{ForeignInstance, OtherLauncher},
     registry::instance::{InstanceRegistry, validate_name},
 };
+use kiri_meta::loader::Loader;
 use kiri_registry::nameable::compare_names;
+use serde::Serialize;
 
 use crate::{
     command::{
         Ctx, Node, Words,
         action::{Action, InstanceAction},
-        content::adopt_unmanaged,
+        content::{AdoptedContent, adopt_unmanaged},
         install::verify_version,
+        instance::InstanceJson,
         listed::loader_name,
         print_listing, string,
     },
     context::Context,
     theme::Style,
+    ui::json::{self, path_string},
 };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ForeignInstanceJson<'a> {
+    name: &'a str,
+    version: &'a str,
+    loader: Option<&'a Loader>,
+    game_directory: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportFromJson {
+    instance: InstanceJson,
+    adopted: Vec<AdoptedContent>,
+}
 
 pub async fn import(
     context: &Context,
@@ -31,6 +51,19 @@ pub async fn import(
     let found = instances(launcher)?;
     let theme = context.theme().current();
     let Some(wanted) = instance else {
+        if context.is_json() {
+            let items: Vec<ForeignInstanceJson<'_>> = found
+                .iter()
+                .map(|foreign| ForeignInstanceJson {
+                    name: &foreign.name,
+                    version: &foreign.version,
+                    loader: foreign.loader.as_ref(),
+                    game_directory: path_string(&foreign.game_dir),
+                })
+                .collect();
+            return json::print(&items);
+        }
+
         let rows: Vec<Vec<String>> = found
             .into_iter()
             .map(|foreign| {
@@ -68,18 +101,29 @@ pub async fn import(
     let imported =
         tokio::task::spawn_blocking(move || registry.add_with_game_dir(instance, &game_dir))
             .await??;
-    let style = Style::stdout(&theme);
-    println!(
-        "{} {} {}",
-        style.info("imported instance"),
-        style.accent(&imported.name),
-        style.muted(&format!(
-            "({}, {})",
-            imported.version,
-            loader_name(imported.loader.as_ref())
-        )),
-    );
-    adopt_unmanaged(context, &imported.id).await
+    if !context.is_json() {
+        let style = Style::stdout(&theme);
+        println!(
+            "{} {} {}",
+            style.info("imported instance"),
+            style.accent(&imported.name),
+            style.muted(&format!(
+                "({}, {})",
+                imported.version,
+                loader_name(imported.loader.as_ref())
+            )),
+        );
+    }
+
+    let adopted = adopt_unmanaged(context, &imported.id).await?;
+    if context.is_json() {
+        return json::print(&ImportFromJson {
+            instance: InstanceJson::from_instance(&imported, context.paths()),
+            adopted,
+        });
+    }
+
+    Ok(())
 }
 
 async fn resolve_version(context: &Context, version: String) -> Result<String> {

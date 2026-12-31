@@ -13,14 +13,16 @@ use kiri_core::{
     world,
 };
 use kiri_fs::FileLock;
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, modrinth::SearchHit};
 use kiri_mods::{
     Error as ModError,
     client::ModrinthClient,
     content::{ContentFiles, ContentKind},
     manager::{InstallOutcome, ModManager, list_mods},
+    manifest::InstalledMod,
     store::Store,
 };
+use serde::Serialize;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
@@ -35,8 +37,154 @@ use crate::{
     },
     context::Context,
     theme::{Style, Theme},
-    ui::format,
+    ui::{format, json},
 };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptedContent {
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    pub count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHitJson {
+    pub project_id: String,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub downloads: u64,
+    pub categories: Vec<String>,
+    pub versions: Vec<String>,
+}
+
+impl From<SearchHit> for SearchHitJson {
+    fn from(hit: SearchHit) -> Self {
+        Self {
+            project_id: hit.project_id,
+            slug: hit.slug,
+            title: hit.title,
+            description: hit.description,
+            downloads: hit.downloads,
+            categories: hit.categories,
+            versions: hit.versions,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ContentListItemJson {
+    Managed(ManagedContentJson),
+    Unmanaged(UnmanagedContentJson),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManagedContentJson {
+    managed: bool,
+    slug: String,
+    title: String,
+    version: String,
+    filename: String,
+    sha1: String,
+    size: u64,
+    dependency: bool,
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnmanagedContentJson {
+    managed: bool,
+    filename: String,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledContentJson<'a> {
+    slug: &'a str,
+    title: &'a str,
+    version: &'a str,
+    filename: &'a str,
+    sha1: &'a str,
+    size: u64,
+    dependency: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_id: Option<&'a str>,
+}
+
+impl<'a> From<&'a InstalledMod> for InstalledContentJson<'a> {
+    fn from(entry: &'a InstalledMod) -> Self {
+        Self {
+            slug: &entry.slug,
+            title: &entry.title,
+            version: entry.version(),
+            filename: &entry.filename,
+            sha1: &entry.sha1,
+            size: entry.size,
+            dependency: entry.dependency,
+            project_id: entry
+                .modrinth
+                .as_ref()
+                .map(|source| source.project_id.as_str()),
+            version_id: entry
+                .modrinth
+                .as_ref()
+                .map(|source| source.version_id.as_str()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentUpdateItemJson<'a> {
+    slug: &'a str,
+    from_version: &'a str,
+    to_version: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentSkippedJson<'a> {
+    slug: &'a str,
+    reason: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentUpdateJson<'a> {
+    updated: Vec<ContentUpdateItemJson<'a>>,
+    up_to_date: usize,
+    skipped: Vec<ContentSkippedJson<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentToggleJson<'a> {
+    name: &'a str,
+    filename: &'a str,
+    enabled: bool,
+    changed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentRemovedJson<'a> {
+    name: &'a str,
+    filename: &'a str,
+    managed: bool,
+}
 
 const SEARCH_LIMIT: u32 = 20;
 const DESCRIPTION_MAX_CHARS: usize = 60;
@@ -118,10 +266,12 @@ pub fn content_places(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<C
 }
 
 /// Only warns when Modrinth cannot be asked, because the files work without it.
-pub async fn adopt_unmanaged(context: &Context, id: &InstanceId) -> Result<()> {
+pub async fn adopt_unmanaged(context: &Context, id: &InstanceId) -> Result<Vec<AdoptedContent>> {
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
+    let is_json = context.is_json();
     let (events, _receiver) = unbounded_channel();
+    let mut results = Vec::new();
     for place in content_places(context.paths(), id)? {
         let files = content_files(context.paths(), id, &place)?;
         let adopted = ModManager::new(context.client()?, files, &events)
@@ -129,23 +279,32 @@ pub async fn adopt_unmanaged(context: &Context, id: &InstanceId) -> Result<()> {
             .await;
         match adopted {
             Ok(adopted) if adopted.is_empty() => {}
-            Ok(adopted) => println!(
-                "{} {}",
-                style.info(&format!(
-                    "recognized {} {}(s)",
-                    adopted.len(),
-                    place.kind.name()
-                )),
-                style.muted("(they can be updated)"),
-            ),
+            Ok(adopted) => {
+                if !is_json {
+                    println!(
+                        "{} {}",
+                        style.info(&format!(
+                            "recognized {} {}(s)",
+                            adopted.len(),
+                            place.kind.name()
+                        )),
+                        style.muted("(they can be updated)"),
+                    );
+                }
+                results.push(AdoptedContent {
+                    kind: place.kind.id(),
+                    world: place.world,
+                    count: adopted.len(),
+                });
+            }
             Err(error) => {
                 tracing::warn!(%error, "could not look up the imported files, they will not get updates");
-                return Ok(());
+                return Ok(results);
             }
         }
     }
 
-    Ok(())
+    Ok(results)
 }
 
 /// The game can pick up new packs while it runs, but not new mods.
@@ -186,6 +345,11 @@ fn mod_loader(kind: ContentKind, instance: &Instance) -> Result<Option<LoaderKin
 async fn search(context: &Context, kind: ContentKind, query: &str) -> Result<()> {
     let client = ModrinthClient::new(context.client()?);
     let response = client.search(query, kind, None, None, SEARCH_LIMIT).await?;
+    if context.is_json() {
+        let hits: Vec<SearchHitJson> = response.hits.into_iter().map(SearchHitJson::from).collect();
+        return json::print(&hits);
+    }
+
     let theme = context.theme().current();
     if response.hits.is_empty() {
         let style = Style::stdout(&theme);
@@ -215,6 +379,42 @@ fn list(context: &Context, place: &ContentPlace, instance_name: &str) -> Result<
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
     let listed = list_mods(&content_files(context.paths(), &instance.id, place)?)?;
+    if context.is_json() {
+        let items: Vec<ContentListItemJson> = listed
+            .managed
+            .into_iter()
+            .map(|item| {
+                let entry = item.entry;
+                let version = entry.version().to_owned();
+                let (project_id, version_id) = match entry.modrinth {
+                    Some(source) => (Some(source.project_id), Some(source.version_id)),
+                    None => (None, None),
+                };
+                ContentListItemJson::Managed(ManagedContentJson {
+                    managed: true,
+                    slug: entry.slug,
+                    title: entry.title,
+                    version,
+                    filename: entry.filename,
+                    sha1: entry.sha1,
+                    size: entry.size,
+                    dependency: entry.dependency,
+                    enabled: item.enabled,
+                    project_id,
+                    version_id,
+                })
+            })
+            .chain(listed.unmanaged.into_iter().map(|item| {
+                ContentListItemJson::Unmanaged(UnmanagedContentJson {
+                    managed: false,
+                    filename: item.filename,
+                    enabled: item.enabled,
+                })
+            }))
+            .collect();
+        return json::print(&items);
+    }
+
     let theme = context.theme().current();
     if listed.managed.is_empty() && listed.unmanaged.is_empty() {
         let style = Style::stdout(&theme);
@@ -283,8 +483,7 @@ async fn install(
     let outcome = result?;
     let _ = summary.await?;
 
-    print_installed(outcome, place.kind, &Style::stdout(&theme));
-    Ok(())
+    print_installed(context, outcome, place.kind, &Style::stdout(&theme))
 }
 
 async fn add(
@@ -305,11 +504,24 @@ async fn add(
     .add_files(files)
     .await?;
     let theme = context.theme().current();
-    print_installed(outcome, place.kind, &Style::stdout(&theme));
-    Ok(())
+    print_installed(context, outcome, place.kind, &Style::stdout(&theme))
 }
 
-fn print_installed(outcome: InstallOutcome, kind: ContentKind, style: &Style) {
+fn print_installed(
+    context: &Context,
+    outcome: InstallOutcome,
+    kind: ContentKind,
+    style: &Style,
+) -> Result<()> {
+    if context.is_json() {
+        let items: Vec<InstalledContentJson<'_>> = outcome
+            .installed
+            .iter()
+            .map(InstalledContentJson::from)
+            .collect();
+        return json::print(&items);
+    }
+
     for entry in outcome.installed {
         let label = if entry.dependency {
             "installed dependency".to_owned()
@@ -323,6 +535,8 @@ fn print_installed(outcome: InstallOutcome, kind: ContentKind, style: &Style) {
             style.muted(entry.version()),
         );
     }
+
+    Ok(())
 }
 
 async fn update(
@@ -348,6 +562,26 @@ async fn update(
     drop(events);
     let outcome = result?;
     let _ = summary.await?;
+
+    if context.is_json() {
+        return json::print(&ContentUpdateJson {
+            updated: outcome
+                .updated
+                .iter()
+                .map(|updated| ContentUpdateItemJson {
+                    slug: &updated.slug,
+                    from_version: &updated.from_version,
+                    to_version: &updated.to_version,
+                })
+                .collect(),
+            up_to_date: outcome.up_to_date,
+            skipped: outcome
+                .skipped
+                .iter()
+                .map(|(slug, reason)| ContentSkippedJson { slug, reason })
+                .collect(),
+        });
+    }
 
     let style = Style::stdout(&theme);
     for updated in &outcome.updated {
@@ -426,6 +660,15 @@ fn toggle(
     } else {
         manager.disable(target)?
     };
+    if context.is_json() {
+        return json::print(&ContentToggleJson {
+            name: &outcome.name,
+            filename: &outcome.filename,
+            enabled: outcome.enabled,
+            changed: outcome.changed,
+        });
+    }
+
     let theme = context.theme().current();
     println!(
         "{}",
@@ -456,6 +699,14 @@ fn remove(
         &events,
     )
     .remove(project)?;
+    if context.is_json() {
+        return json::print(&ContentRemovedJson {
+            name: &removed.name,
+            filename: &removed.filename,
+            managed: removed.managed,
+        });
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     println!(

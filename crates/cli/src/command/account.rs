@@ -12,18 +12,42 @@ use kiri_auth::{
 };
 use kiri_command::Command;
 use kiri_registry::{PersistedRegistry, nameable::Nameable};
+use serde::Serialize;
 
 use crate::{
     command::{
         Node, account_names,
         action::{AccountAction, Action, RegistryAction},
+        listed::kind_of,
         registry::{self, find},
         string,
     },
     context::Context,
     theme::{Style, Theme},
-    ui::format,
+    ui::{format, json},
 };
+
+#[derive(Serialize)]
+struct AccountJson {
+    name: String,
+    kind: &'static str,
+    uuid: String,
+}
+
+impl AccountJson {
+    fn from_account(account: &Account) -> Self {
+        Self {
+            name: account.name.clone(),
+            kind: kind_of(account),
+            uuid: account.uuid.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RefreshedAccountsJson {
+    refreshed: Vec<AccountJson>,
+}
 
 pub const CLIENT_ID_VARIABLE: &str = "KIRI_MICROSOFT_CLIENT_ID";
 pub const BORROWED_CLIENT_ID: &str = "00000000402b5328";
@@ -41,7 +65,9 @@ pub async fn execute(context: &Context, action: AccountAction) -> Result<()> {
                 &mut registry,
                 action,
                 false,
+                context.is_json(),
                 &theme,
+                AccountJson::from_account,
                 async |registry, ()| add(context, registry).await,
             )
             .await?;
@@ -63,11 +89,19 @@ pub async fn execute(context: &Context, action: AccountAction) -> Result<()> {
 
 async fn add(context: &Context, registry: &mut AccountRegistry) -> Result<()> {
     let account = sign_in(context).await?;
-    let name = account.name.clone();
+    let json_entry = AccountJson::from_account(&account);
     registry.add(account)?;
+    if context.is_json() {
+        return json::print(&json_entry);
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
-    println!("{} {}", style.info("added account"), style.accent(&name));
+    println!(
+        "{} {}",
+        style.info("added account"),
+        style.accent(&json_entry.name)
+    );
     Ok(())
 }
 
@@ -127,7 +161,14 @@ async fn refresh(
             .map(|account| account.name().to_owned())
             .collect(),
     };
+    let is_json = context.is_json();
     if names.is_empty() {
+        if is_json {
+            return json::print(&RefreshedAccountsJson {
+                refreshed: Vec::new(),
+            });
+        }
+
         println!(
             "{}",
             out_style.muted("there are no Microsoft accounts to refresh")
@@ -139,15 +180,20 @@ async fn refresh(
     let auth = MicrosoftAuth::new(context.client()?, &endpoints);
     let mut login = LoginManager::load(context.paths().login_file())?;
     let mut failed = 0;
+    let mut refreshed = Vec::new();
     for name in &names {
         match registry.refresh(&auth, name).await {
             Ok(account) => {
                 let refreshed_name = account.name.clone();
-                println!(
-                    "{} {}",
-                    out_style.info("refreshed"),
-                    out_style.accent(&refreshed_name)
-                );
+                if is_json {
+                    refreshed.push(AccountJson::from_account(account));
+                } else {
+                    println!(
+                        "{} {}",
+                        out_style.info("refreshed"),
+                        out_style.accent(&refreshed_name)
+                    );
+                }
                 if login
                     .current_name()
                     .is_some_and(|current| current.eq_ignore_ascii_case(name))
@@ -176,6 +222,10 @@ async fn refresh(
             "{failed} of {} accounts could not be refreshed",
             names.len()
         );
+    }
+
+    if is_json {
+        return json::print(&RefreshedAccountsJson { refreshed });
     }
 
     Ok(())

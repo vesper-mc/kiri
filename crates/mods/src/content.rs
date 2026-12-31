@@ -31,7 +31,7 @@ impl ContentKind {
         }
     }
 
-    pub(crate) fn search_type(self) -> &'static str {
+    pub fn id(self) -> &'static str {
         match self {
             Self::Mod => "mod",
             Self::Plugin => "plugin",
@@ -39,6 +39,10 @@ impl ContentKind {
             Self::ShaderPack => "shader",
             Self::DataPack => "datapack",
         }
+    }
+
+    pub(crate) fn search_type(self) -> &'static str {
+        self.id()
     }
 
     /// Modrinth reports datapack and plugin projects as mods.

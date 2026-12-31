@@ -2,6 +2,7 @@
 pub struct GlobalFlags {
     pub verbose: u8,
     pub show_version: bool,
+    pub json: bool,
 }
 
 impl GlobalFlags {
@@ -20,6 +21,10 @@ impl GlobalFlags {
                 }
                 "-V" | "--version" => {
                     flags.show_version = true;
+                    false
+                }
+                "--json" => {
+                    flags.json = true;
                     false
                 }
                 _ => true,

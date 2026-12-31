@@ -14,7 +14,6 @@ use crate::command::{
 pub struct LaunchFlags {
     pub dry_run: bool,
     pub offline: bool,
-    pub json: bool,
     pub player: Option<String>,
     pub client: Option<String>,
     pub time_limit: Option<Duration>,
@@ -24,8 +23,8 @@ pub struct LaunchFlags {
 pub struct LaunchFlagsArg;
 
 impl LaunchFlags {
-    pub fn reserves_stdout(&self) -> bool {
-        self.json || self.has_console()
+    pub fn reserves_stdout(&self, json: bool) -> bool {
+        json || self.has_console()
     }
 
     pub fn has_console(&self) -> bool {
@@ -63,15 +62,11 @@ const HEADLESS_MODES: [(&str, HeadlessMode, &str); 2] = [
         "Render without a window, for screenshots and mods that need it",
     ),
 ];
-const FLAGS: [(&str, &str); 16] = [
+const FLAGS: [(&str, &str); 15] = [
     ("--dry-run", "Print the full command instead of running it"),
     (
         "--offline",
         "Launch using local files without network access",
-    ),
-    (
-        "--json",
-        "Print the process as one line of JSON; the game logs to stderr",
     ),
     (
         "--headless",
@@ -123,12 +118,6 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                         return Err("duplicate flag --offline".to_owned());
                     }
                     parsed.offline = true;
-                }
-                "--json" => {
-                    if parsed.json {
-                        return Err("duplicate flag --json".to_owned());
-                    }
-                    parsed.json = true;
                 }
                 "--headless" => {
                     if parsed.options.headless.is_some() {
@@ -209,10 +198,6 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                 other => return Err(format!("unknown launch flag: {other}")),
             }
         }
-        if parsed.json && parsed.dry_run {
-            return Err("--json and --dry-run cannot be used together".to_owned());
-        }
-
         if parsed.client.is_some() && parsed.player.is_some() {
             return Err("--client and --player cannot be used together".to_owned());
         }
@@ -361,7 +346,6 @@ struct ScanState<'a> {
     current_token: &'a str,
     dry_run: bool,
     offline: bool,
-    json: bool,
     headless: bool,
     player: bool,
     time_limit: bool,
@@ -374,9 +358,8 @@ struct ScanState<'a> {
 impl ScanState<'_> {
     fn can_suggest(&self, flag: &str) -> bool {
         match flag {
-            "--dry-run" => !self.dry_run && !self.json,
+            "--dry-run" => !self.dry_run,
             "--offline" => !self.offline,
-            "--json" => !self.json && !self.dry_run,
             "--headless" => !self.headless,
             "--player" | "--client" => !self.player,
             "--time-limit" => !self.time_limit,
@@ -418,7 +401,6 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         current_token,
         dry_run: false,
         offline: false,
-        json: false,
         headless: false,
         player: false,
         time_limit: false,
@@ -437,10 +419,6 @@ fn scan_state(typed: &str) -> ScanState<'_> {
             }
             "--offline" => {
                 state.offline = true;
-                index += 1;
-            }
-            "--json" => {
-                state.json = true;
                 index += 1;
             }
             "--headless" => {

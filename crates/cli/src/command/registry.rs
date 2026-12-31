@@ -4,6 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use kiri_command::Command;
 use kiri_core::Error;
 use kiri_registry::{PersistedRegistry, nameable::Nameable};
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -15,20 +16,33 @@ use crate::{
     },
     shell::suggestion,
     theme::{Style, Theme},
-    ui::format,
+    ui::{format, json},
 };
 
-pub async fn execute<R, Add>(
+#[derive(Serialize)]
+struct RemovedNameJson<'a> {
+    removed: &'a str,
+}
+
+#[derive(Serialize)]
+struct RemovedCountJson {
+    removed: usize,
+}
+
+pub async fn execute<R, Add, J>(
     registry: &mut R,
     action: RegistryAction<Add>,
     removal_needs_confirmation: bool,
+    json: bool,
     theme: &Theme,
+    to_json: impl Fn(&R::Entry) -> J,
     add: impl AsyncFnOnce(&mut R, Add) -> Result<()>,
 ) -> Result<()>
 where
     R: PersistedRegistry,
     R::Entry: Listed,
     R::Error: Into<Error>,
+    J: Serialize,
 {
     let style = Style::stdout(theme);
     match action {
@@ -42,6 +56,12 @@ where
             let removed = registry
                 .remove(&name)
                 .map_err(|error| with_hint(registry, error, &name))?;
+            if json {
+                return json::print(&RemovedNameJson {
+                    removed: removed.name(),
+                });
+            }
+
             println!(
                 "{} {}",
                 style.warning(&format!("removed {}", R::Entry::WHAT)),
@@ -50,6 +70,11 @@ where
             Ok(())
         }
         RegistryAction::List => {
+            if json {
+                let items: Vec<J> = registry.entries().iter().map(to_json).collect();
+                return json::print(&items);
+            }
+
             let rows: Vec<Vec<String>> = registry.entries().iter().map(Listed::columns).collect();
             let rendered = format::table(&rows, theme, io::stdout().is_terminal());
             let mut out = io::stdout().lock();
@@ -63,6 +88,10 @@ where
             }
 
             let count = registry.clear().map_err(Into::into)?;
+            if json {
+                return json::print(&RemovedCountJson { removed: count });
+            }
+
             println!(
                 "{}{}{}",
                 style.warning("removed "),

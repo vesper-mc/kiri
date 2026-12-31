@@ -5,6 +5,7 @@ use kiri_command::Command;
 use kiri_core::{instance::InstanceId, paths::Paths, registry::instance::InstanceRegistry};
 use kiri_mods::{manifest::ModManifest, store::Store};
 use kiri_registry::PersistedRegistry;
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -14,8 +15,14 @@ use crate::{
     },
     context::Context,
     theme::Style,
-    ui::format::file_size,
+    ui::{format::file_size, json},
 };
+
+#[derive(Serialize)]
+struct CleanJson {
+    files: usize,
+    size: u64,
+}
 
 pub fn execute(context: &Context) -> Result<()> {
     let paths = context.paths();
@@ -39,6 +46,13 @@ pub fn execute(context: &Context) -> Result<()> {
     }
 
     let cleanup = Store::new(paths.store()).remove_unused(&used)?;
+    if context.is_json() {
+        return json::print(&CleanJson {
+            files: cleanup.files,
+            size: cleanup.size,
+        });
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     println!(

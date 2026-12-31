@@ -18,7 +18,7 @@ use crate::{
     command::execute::execute,
     command::{self, Commands},
     context::Context,
-    shell::completer::{CommandCompleter, Completer},
+    shell::completer::{Completer, ShellCompleter},
     shell::history::History,
     shell::line_reader::{LineReader, Outcome},
     shell::terminal::RawGuard,
@@ -108,7 +108,7 @@ fn read_line(
 ) -> Result<Option<String>> {
     let _raw = RawGuard::enter()?;
     let mut reader = LineReader::new(
-        CommandCompleter::new(commands, candidates),
+        ShellCompleter::new(commands, candidates),
         PROMPT,
         history,
         theme,
@@ -170,16 +170,17 @@ async fn run_line(
     input: &str,
     interactive: bool,
 ) -> Flow {
-    match command::parse(commands, candidates, input) {
-        Ok(Action::Exit) => return Flow::Exit,
-        Ok(Action::Clear) if interactive => print!("{CLEAR_SCREEN}"),
-        Ok(
+    match command::parse_line(commands, candidates, input) {
+        Ok((Action::Exit, _)) => return Flow::Exit,
+        Ok((Action::Clear, _)) if interactive => print!("{CLEAR_SCREEN}"),
+        Ok((
             Action::Launch { instance: name, .. }
             | Action::Run {
                 version: Some(name),
                 ..
             },
-        ) if !interactive
+            _,
+        )) if !interactive
             && candidates
                 .instance(&name)
                 .is_some_and(|instance| instance.side.is_server()) =>
@@ -189,16 +190,17 @@ async fn run_line(
                 "this server would need stdin for its commands; start it outside the shell with `kiri launch`",
             );
         }
-        Ok(Action::Launch { flags, .. } | Action::Run { flags, .. })
-            if flags.has_console() && (flags.json || !interactive) =>
+        Ok((Action::Launch { flags, .. } | Action::Run { flags, .. }, line_json))
+            if flags.has_console() && (context.is_json() || line_json || !interactive) =>
         {
             print_error(
                 context,
                 "this headless game would need stdin for its commands; start it outside the shell with `kiri launch`",
             );
         }
-        Ok(action) => {
-            run_action(context, action).await;
+        Ok((action, line_json)) => {
+            let effective_json = context.is_json() || line_json;
+            run_action(&context.for_json(effective_json), action).await;
             *candidates = Candidates::load(context.paths().clone());
         }
         Err(message) => {

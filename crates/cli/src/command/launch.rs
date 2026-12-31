@@ -49,6 +49,7 @@ use crate::{
     stop_request::{self, INTERRUPTED, StopRequest, StopRequests, TIME_LIMIT_REACHED},
     theme::{Style, Theme},
     ui::game_log::GameLogFormatter,
+    ui::json::{self, path_string},
     ui::render::{render_redacted, render_styled},
 };
 
@@ -59,6 +60,16 @@ const EXIT_PATIENCE: Duration = Duration::from_secs(30);
 enum StopCause {
     Request(StopRequest),
     TimeLimit,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DryRunJson<'a> {
+    instance: &'a str,
+    executable: String,
+    arguments: &'a [String],
+    working_directory: String,
+    env: &'a std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -87,7 +98,7 @@ pub async fn run(context: &Context, version: Option<String>, flags: &LaunchFlags
                 loader: LoaderChoice::Vanilla,
                 side: Side::Client,
             };
-            let status = if flags.reserves_stdout() {
+            let status = if flags.reserves_stdout(context.is_json()) {
                 StatusOutput::Stderr
             } else {
                 StatusOutput::Stdout
@@ -155,10 +166,20 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
     }
 
     let Some(running) = running else {
-        println!(
-            "{}",
-            render_styled(&command, &theme, io::stdout().is_terminal())
-        );
+        if context.is_json() {
+            json::print(&DryRunJson {
+                instance: &instance.name,
+                executable: path_string(&command.executable),
+                arguments: &command.arguments,
+                working_directory: path_string(&command.working_directory),
+                env: &command.env,
+            })?;
+        } else {
+            println!(
+                "{}",
+                render_styled(&command, &theme, io::stdout().is_terminal())
+            );
+        }
         return Ok(0);
     };
 
@@ -283,14 +304,15 @@ async fn run_game(
     context: &Context,
 ) -> Result<i32> {
     let theme = context.theme().current();
-    let reserves_stdout = flags.reserves_stdout();
+    let is_json = context.is_json();
+    let reserves_stdout = flags.reserves_stdout(is_json);
     let color_stderr = io::stderr().is_terminal();
     let color_stdout = if reserves_stdout {
         color_stderr
     } else {
         io::stdout().is_terminal()
     };
-    let announces_ready = flags.json && instance.side.is_server();
+    let announces_ready = is_json && instance.side.is_server();
     let output = if color_stdout || color_stderr || announces_ready {
         Stdio::piped
     } else if reserves_stdout {
@@ -314,14 +336,14 @@ async fn run_game(
 
     let mut game = GameProcess::spawn(&command, running, output)
         .with_context(|| format!("cannot start {}", command.executable.display()))?;
-    if flags.json {
+    if is_json {
         let pid = game.id().expect("a game that was not waited for");
         let info = LaunchInfo::new(instance, pid, &command.working_directory);
-        writeln!(io::stdout(), "{}", serde_json::to_string(&info)?)?;
+        json::print(&info)?;
     }
 
     #[cfg_attr(not(unix), expect(unused_variables))]
-    let (mut prompt, commands) = if shows_prompt(flags) {
+    let (mut prompt, commands) = if shows_prompt(flags, is_json) {
         let files = GameFiles::new(&command.working_directory);
         let (prompt, commands) = ConsolePrompt::open(&instance.name, files, theme.clone())?;
         (Some(prompt), Some(commands))
@@ -425,8 +447,8 @@ async fn reach_limit(limit: Option<Duration>) {
     }
 }
 
-fn shows_prompt(flags: &LaunchFlags) -> bool {
-    flags.has_console() && !flags.json && io::stdin().is_terminal() && io::stdout().is_terminal()
+fn shows_prompt(flags: &LaunchFlags, is_json: bool) -> bool {
+    flags.has_console() && !is_json && io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
 async fn next_request(

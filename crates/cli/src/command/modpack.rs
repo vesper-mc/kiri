@@ -26,22 +26,45 @@ use kiri_mods::{
 };
 use kiri_net::download::{Download, download_file};
 use kiri_registry::PersistedRegistry;
+use serde::Serialize;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
     command::{
         FilePath, Node,
         action::{Action, LoaderChoice, ModpackAction},
-        content::adopt_unmanaged,
-        install::{StatusOutput, install, install_loader, spawn_summary},
+        content::{AdoptedContent, SearchHitJson, adopt_unmanaged},
+        install::{install, install_loader, spawn_summary},
+        instance::InstanceJson,
         instance_names,
         registry::find,
         string,
     },
     context::Context,
     theme::Style,
-    ui::format,
+    ui::{
+        format,
+        json::{self, path_string},
+    },
 };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModpackImportJson {
+    instance: InstanceJson,
+    downloaded_files: usize,
+    override_files: usize,
+    adopted: Vec<AdoptedContent>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModpackExportJson<'a> {
+    instance: &'a str,
+    path: String,
+    remote_files: usize,
+    override_files: usize,
+}
 
 const SEARCH_LIMIT: u32 = 20;
 const DESCRIPTION_MAX_CHARS: usize = 60;
@@ -77,13 +100,8 @@ async fn import_archive(
         .into());
     }
 
-    let vanilla = install(
-        context,
-        &info.mc_version,
-        Side::Client,
-        StatusOutput::Stdout,
-    )
-    .await?;
+    let status = context.status_output();
+    let vanilla = install(context, &info.mc_version, Side::Client, status).await?;
     let loader_choice = loader_choice(info.loader.as_ref());
     let loader = install_loader(
         context,
@@ -92,7 +110,7 @@ async fn import_archive(
         &loader_choice,
         Some(&vanilla),
         None,
-        StatusOutput::Stdout,
+        status,
     )
     .await?;
     let instance = Instance {
@@ -101,7 +119,7 @@ async fn import_archive(
     };
     let id = instance.id.clone();
     let game_dir = context.paths().instance_game_dir(&id);
-    registry.add(instance)?;
+    registry.add(instance.clone())?;
 
     let theme = context.theme().current();
     let (events, receiver) = unbounded_channel();
@@ -125,16 +143,29 @@ async fn import_archive(
     };
     let _ = summary.await?;
 
-    let style = Style::stdout(&theme);
-    println!(
-        "{} {} ({} files, {} overrides) in {:.1} s",
-        style.info("imported modpack"),
-        style.accent(&instance_name),
-        outcome.downloaded_files,
-        outcome.override_files,
-        stopwatch.elapsed().as_secs_f64(),
-    );
-    adopt_unmanaged(context, &id).await
+    if !context.is_json() {
+        let style = Style::stdout(&theme);
+        println!(
+            "{} {} ({} files, {} overrides) in {:.1} s",
+            style.info("imported modpack"),
+            style.accent(&instance_name),
+            outcome.downloaded_files,
+            outcome.override_files,
+            stopwatch.elapsed().as_secs_f64(),
+        );
+    }
+
+    let adopted = adopt_unmanaged(context, &id).await?;
+    if context.is_json() {
+        return json::print(&ModpackImportJson {
+            instance: InstanceJson::from_instance(&instance, context.paths()),
+            downloaded_files: outcome.downloaded_files,
+            override_files: outcome.override_files,
+            adopted,
+        });
+    }
+
+    Ok(())
 }
 
 async fn export_instance(
@@ -165,6 +196,15 @@ async fn export_instance(
     })
     .await??;
 
+    if context.is_json() {
+        return json::print(&ModpackExportJson {
+            instance: &instance.name,
+            path: path_string(&output),
+            remote_files: outcome.remote_files,
+            override_files: outcome.override_files,
+        });
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     println!(
@@ -181,6 +221,11 @@ async fn export_instance(
 async fn search(context: &Context, query: &str) -> Result<()> {
     let client = ModrinthClient::new(context.client()?);
     let response = client.search_modpacks(query, SEARCH_LIMIT).await?;
+    if context.is_json() {
+        let hits: Vec<SearchHitJson> = response.hits.into_iter().map(SearchHitJson::from).collect();
+        return json::print(&hits);
+    }
+
     let theme = context.theme().current();
     if response.hits.is_empty() {
         let style = Style::stdout(&theme);

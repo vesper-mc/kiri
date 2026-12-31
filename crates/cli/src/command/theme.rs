@@ -2,6 +2,7 @@ use std::io::{self, IsTerminal, Write};
 
 use anyhow::{Context as _, Result, bail};
 use kiri_command::Command;
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -12,7 +13,28 @@ use crate::{
     context::Context,
     shell::suggestion,
     theme::{self, Style, Theme, ThemeEntry, ThemeError},
+    ui::json,
 };
+
+#[derive(Serialize)]
+struct ThemeShowJson<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct ThemeListItemJson {
+    name: String,
+    source: &'static str,
+    active: bool,
+}
+
+#[derive(Serialize)]
+struct ThemeSetJson<'a> {
+    name: &'a str,
+    source: &'static str,
+}
 
 pub fn execute(context: &Context, action: ThemeAction) -> Result<()> {
     match action {
@@ -24,14 +46,24 @@ pub fn execute(context: &Context, action: ThemeAction) -> Result<()> {
 
 fn show(context: &Context) -> Result<()> {
     let current = context.theme().current();
+    let source = theme::load(context.paths(), &current.name)
+        .ok()
+        .map(|(_, source)| source);
+    if context.is_json() {
+        return json::print(&ThemeShowJson {
+            name: &current.name,
+            source: source.map(theme::ThemeSource::as_str),
+        });
+    }
+
     let style = Style::stdout(&current);
-    match theme::load(context.paths(), &current.name) {
-        Ok((_, source)) => println!(
+    match source {
+        Some(source) => println!(
             "{} {}",
             style.accent(&current.name),
             style.muted(&format!("({})", source.as_str())),
         ),
-        Err(_) => println!("{}", style.accent(&current.name)),
+        None => println!("{}", style.accent(&current.name)),
     }
 
     Ok(())
@@ -39,9 +71,21 @@ fn show(context: &Context) -> Result<()> {
 
 pub fn list(context: &Context, mut out: impl Write, colored: bool) -> Result<()> {
     let current = context.theme().current();
-    let style = current.style(colored);
     let active = &current.name;
     let entries = theme::list(context.paths());
+    if context.is_json() {
+        let items: Vec<ThemeListItemJson> = entries
+            .into_iter()
+            .map(|entry| ThemeListItemJson {
+                active: entry.name.eq_ignore_ascii_case(active),
+                name: entry.name,
+                source: entry.source.as_str(),
+            })
+            .collect();
+        return json::print(&items);
+    }
+
+    let style = current.style(colored);
     let name_width = entries
         .iter()
         .map(|entry| entry.name.len())
@@ -90,7 +134,7 @@ fn swatches(theme: &Theme) -> String {
 }
 
 fn set(context: &Context, name: &str) -> Result<()> {
-    let (loaded, _) = match theme::load(context.paths(), name) {
+    let (loaded, source) = match theme::load(context.paths(), name) {
         Ok(found) => found,
         Err(error @ ThemeError::NotFound(_)) => {
             let entries = theme::list(context.paths());
@@ -118,6 +162,14 @@ fn set(context: &Context, name: &str) -> Result<()> {
     theme::save_active(context.paths(), &loaded.name)
         .with_context(|| format!("could not save {}", context.paths().theme_file().display()))?;
     let name = loaded.name.clone();
+    if context.is_json() {
+        context.theme().set(loaded);
+        return json::print(&ThemeSetJson {
+            name: &name,
+            source: source.as_str(),
+        });
+    }
+
     let style = Style::stdout(&loaded);
     let message = format!("{} {}", style.info("theme set to"), style.accent(&name));
     context.theme().set(loaded);

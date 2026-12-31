@@ -4,8 +4,11 @@ use std::{
 };
 
 use anyhow::Result;
+use kiri_command::{HelpEntry, HelpPage};
 use kiri_core::install::versions;
 use kiri_loader::{fabric, forge, neoforge, paper, quilt};
+use kiri_meta::manifest::VersionKind;
+use serde::Serialize;
 
 use crate::{
     command::account,
@@ -28,8 +31,80 @@ use crate::{
     command::world,
     context::Context,
     theme::Style,
-    ui::format,
+    ui::{format, json},
 };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VersionJson<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    kind: VersionKind,
+    release_time: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoaderVersionJson<'a> {
+    version: &'a str,
+    stable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ForgeVersionJson<'a> {
+    version: &'a str,
+    maven_version: &'a str,
+    recommended: bool,
+    latest: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HelpEntryJson<'a> {
+    name: &'a str,
+    aliases: &'a [String],
+    description: Option<&'a str>,
+}
+
+impl<'a> From<&'a HelpEntry> for HelpEntryJson<'a> {
+    fn from(entry: &'a HelpEntry) -> Self {
+        Self {
+            name: &entry.name,
+            aliases: &entry.aliases,
+            description: entry.description.as_deref(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HelpPageJson<'a> {
+    path: &'a str,
+    aliases: &'a [String],
+    description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unknown: Option<&'a str>,
+    usages: &'a [String],
+    commands: Vec<HelpEntryJson<'a>>,
+    arguments: Vec<HelpEntryJson<'a>>,
+    examples: &'a [String],
+}
+
+impl<'a> From<&'a HelpPage> for HelpPageJson<'a> {
+    fn from(page: &'a HelpPage) -> Self {
+        Self {
+            path: &page.path,
+            aliases: &page.aliases,
+            description: page.description.as_deref(),
+            unknown: page.unknown.as_deref(),
+            usages: &page.usages,
+            commands: page.commands.iter().map(HelpEntryJson::from).collect(),
+            arguments: page.arguments.iter().map(HelpEntryJson::from).collect(),
+            examples: &page.examples,
+        }
+    }
+}
 
 /// Returns the game's exit code for launch/run (`INTERRUPTED` after Ctrl-C, `TIME_LIMIT_REACHED` after `--time-limit`), else 0.
 pub async fn execute(context: &Context, action: Action) -> Result<i32> {
@@ -54,11 +129,15 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
         Action::Launch { instance, flags } => launch(context, &instance, &flags).await,
         Action::Run { version, flags } => run(context, version, &flags).await,
         Action::Help(page) => {
-            let theme = context.theme().current();
-            println!(
-                "{}",
-                format::help(&page, &theme, io::stdout().is_terminal())
-            );
+            if context.is_json() {
+                json::print(&HelpPageJson::from(&page))?;
+            } else {
+                let theme = context.theme().current();
+                println!(
+                    "{}",
+                    format::help(&page, &theme, io::stdout().is_terminal())
+                );
+            }
             Ok(0)
         }
         Action::Clear | Action::Exit => Ok(0),
@@ -67,6 +146,20 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
 
 async fn list_versions(context: &Context, filter: KindFilter) -> Result<()> {
     let manifest = versions::fetch_manifest(context.client()?, context.paths()).await?;
+    if context.is_json() {
+        let entries: Vec<VersionJson<'_>> = manifest
+            .versions
+            .iter()
+            .filter(|entry| filter.allows(entry.kind))
+            .map(|entry| VersionJson {
+                id: &entry.id,
+                kind: entry.kind,
+                release_time: &entry.release_time,
+            })
+            .collect();
+        return json::print(&entries);
+    }
+
     let theme = context.theme().current();
     let colored = io::stdout().is_terminal();
     let mut out = BufWriter::new(io::stdout().lock());
@@ -84,6 +177,93 @@ async fn list_loaders(
     version: Option<String>,
 ) -> Result<()> {
     let mc_version = require_version(context, version).await?;
+    if context.is_json() {
+        return match kind {
+            LoaderKindArg::Fabric => {
+                let versions = fabric::fetch_versions(
+                    context.client()?,
+                    &context.paths().loader(),
+                    &mc_version,
+                )
+                .await?;
+                let entries: Vec<LoaderVersionJson<'_>> = versions
+                    .iter()
+                    .map(|entry| LoaderVersionJson {
+                        version: &entry.version,
+                        stable: entry.stable,
+                    })
+                    .collect();
+                json::print(&entries)
+            }
+            LoaderKindArg::Forge => {
+                let versions = forge::fetch_versions(
+                    context.client()?,
+                    &context.paths().loader(),
+                    &mc_version,
+                )
+                .await?;
+                let entries: Vec<ForgeVersionJson<'_>> = versions
+                    .iter()
+                    .map(|entry| ForgeVersionJson {
+                        version: &entry.version,
+                        maven_version: &entry.maven_version,
+                        recommended: entry.recommended,
+                        latest: entry.latest,
+                    })
+                    .collect();
+                json::print(&entries)
+            }
+            LoaderKindArg::Quilt => {
+                let versions = quilt::fetch_versions(
+                    context.client()?,
+                    &context.paths().loader(),
+                    &mc_version,
+                )
+                .await?;
+                let entries: Vec<LoaderVersionJson<'_>> = versions
+                    .iter()
+                    .map(|entry| LoaderVersionJson {
+                        version: &entry.version,
+                        stable: entry.stable,
+                    })
+                    .collect();
+                json::print(&entries)
+            }
+            LoaderKindArg::NeoForge => {
+                let versions = neoforge::fetch_versions(
+                    context.client()?,
+                    &context.paths().loader(),
+                    &mc_version,
+                )
+                .await?;
+                let entries: Vec<LoaderVersionJson<'_>> = versions
+                    .iter()
+                    .map(|entry| LoaderVersionJson {
+                        version: &entry.version,
+                        stable: entry.stable,
+                    })
+                    .collect();
+                json::print(&entries)
+            }
+            LoaderKindArg::Paper => {
+                let versions = paper::fetch_versions(
+                    context.client()?,
+                    &context.paths().loader(),
+                    &mc_version,
+                )
+                .await?;
+                let entries: Vec<LoaderVersionJson<'_>> = versions
+                    .iter()
+                    .map(|entry| LoaderVersionJson {
+                        version: &entry.version,
+                        stable: entry.stable,
+                    })
+                    .collect();
+                json::print(&entries)
+            }
+        };
+    }
+
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     let mut out = BufWriter::new(io::stdout().lock());

@@ -80,7 +80,7 @@ Run `kiri help` or `kiri help <command>` for usage details. In headless mode on 
 - [x] Local server instances (Vanilla, Fabric, Quilt)
 - [x] Log and crash report commands (`kiri log`, `kiri crash`)
 - [x] Additional server platforms (Paper, Forge, NeoForge)
-- [ ] `--json` output across all commands (currently supported on `launch` and `run`)
+- [x] `--json` output across all commands
 - [ ] Background instances with `ps`, `stop`, and `logs`
 - [ ] Java runtime management (`kiri java list`)
 - [ ] Declarative instance manifest (`kiri.toml` + `kiri sync`)

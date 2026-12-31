@@ -87,12 +87,50 @@ pub fn build() -> Commands {
     ])
 }
 
-pub fn parse(commands: &Commands, candidates: &Candidates, input: &str) -> Result<Action, String> {
-    match help_target(input) {
+pub const JSON_FLAG: &str = "--json";
+
+pub fn mask_json_flags(input: &str) -> (bool, String) {
+    let mut reader = Reader::new(input);
+    let mut found = false;
+    let mut masked = input.to_owned();
+    loop {
+        reader.skip_whitespace();
+        if reader.is_at_end() {
+            break;
+        }
+
+        let start = reader.cursor();
+        if reader.read_token().is_err() {
+            break;
+        }
+
+        let end = reader.cursor();
+        if &input[start..end] == JSON_FLAG {
+            masked.replace_range(start..end, "      ");
+            found = true;
+        }
+    }
+
+    (found, masked)
+}
+
+pub fn parse_line(
+    commands: &Commands,
+    candidates: &Candidates,
+    input: &str,
+) -> Result<(Action, bool), String> {
+    let (json, masked) = mask_json_flags(input);
+    let trimmed = masked.trim();
+    let action = match help_target(trimmed) {
         Some("") => Ok(Action::Help(commands.overview_page())),
         Some(target) => commands.help_page(candidates, target).map(Action::Help),
-        None => commands.execute(candidates, input),
-    }
+        None => commands.execute(candidates, trimmed),
+    }?;
+    Ok((action, json))
+}
+
+pub fn parse(commands: &Commands, candidates: &Candidates, input: &str) -> Result<Action, String> {
+    parse_line(commands, candidates, input).map(|(action, _)| action)
 }
 
 pub(crate) struct CommandInput;
@@ -277,7 +315,7 @@ fn run() -> Node {
                 .executes(move |ctx| running(ctx, LaunchFlags::default()))
                 .then(
                     Command::arg("flags", LaunchFlagsArg)
-                        .help("Launch flags (--client, --headless, --json, --time-limit, ...)")
+                        .help("Launch flags (--client, --headless, --time-limit, ...)")
                         .executes(move |ctx| running(ctx, ctx.get::<LaunchFlags>("flags").clone())),
                 ),
         )
@@ -299,7 +337,7 @@ fn launch() -> Node {
                 .executes(move |ctx| launching(ctx, LaunchFlags::default()))
                 .then(
                     Command::arg("flags", LaunchFlagsArg)
-                        .help("Launch flags (--client, --headless, --json, --time-limit, ...)")
+                        .help("Launch flags (--client, --headless, --time-limit, ...)")
                         .executes(move |ctx| {
                             launching(ctx, ctx.get::<LaunchFlags>("flags").clone())
                         }),

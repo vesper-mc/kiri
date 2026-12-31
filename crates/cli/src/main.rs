@@ -15,6 +15,7 @@ use kiri_cli::{
     theme::{self, SharedTheme, Style, Theme},
     ui::error_message,
     ui::format,
+    ui::json,
     ui::log_format::{LogFormat, SinceStart},
 };
 use kiri_command::quote_argv;
@@ -43,6 +44,7 @@ async fn run(
     arguments: &[String],
     warnings: Vec<String>,
     stopwatch: StopWatch,
+    output_json: bool,
 ) -> Result<i32> {
     for warning in warnings {
         tracing::warn!("{warning}");
@@ -51,7 +53,9 @@ async fn run(
     tracing::debug!("started in {:?}", stopwatch.elapsed());
 
     exit_when_terminated_without_game()?;
-    let context = Context::with_theme(paths.clone(), theme).with_config(config);
+    let context = Context::with_theme(paths.clone(), theme)
+        .with_config(config)
+        .with_json(output_json);
     if arguments.is_empty() {
         shell::run(&context).await?;
         return Ok(0);
@@ -87,6 +91,30 @@ async fn main() {
     let stopwatch = StopWatch::new();
     let (flags, arguments) = GlobalFlags::extract(env::args().skip(1));
     if flags.show_version {
+        if flags.json {
+            #[derive(serde::Serialize)]
+            struct VersionInfo<'a> {
+                name: &'static str,
+                version: &'a str,
+            }
+
+            if let Err(error) = json::print(&VersionInfo {
+                name: "kiri",
+                version: kiri_core::version(),
+            }) {
+                eprintln!(
+                    "{}",
+                    format::error_line(
+                        &error_message::describe(&error),
+                        &Theme::default(),
+                        io::stderr().is_terminal()
+                    )
+                );
+                std::process::exit(1);
+            }
+            return;
+        }
+
         let active = Paths::default_location()
             .ok()
             .map(|paths| theme::load_active(&paths).0)
@@ -156,6 +184,7 @@ async fn main() {
         &arguments,
         warnings,
         stopwatch,
+        flags.json,
     )
     .await
     {

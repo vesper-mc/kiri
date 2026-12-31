@@ -1010,3 +1010,102 @@ fn add_server_creates_a_server_with_an_optional_loader() {
     );
     assert!(parse(&build(), &candidates(), "instance add client 1.21.4 paper").is_err());
 }
+
+#[test]
+fn mask_json_flags_only_strips_unquoted_json_tokens() {
+    use kiri_cli::command::mask_json_flags;
+
+    assert_eq!(
+        mask_json_flags("--json instance list"),
+        (true, "       instance list".to_owned())
+    );
+    assert_eq!(
+        mask_json_flags("mod search \"--json\""),
+        (false, "mod search \"--json\"".to_owned())
+    );
+    assert_eq!(
+        mask_json_flags("mod search '--json' --json"),
+        (true, "mod search '--json'       ".to_owned())
+    );
+    assert_eq!(
+        mask_json_flags("mod search \\--json"),
+        (false, "mod search \\--json".to_owned())
+    );
+    assert_eq!(
+        mask_json_flags("run \"--json"),
+        (false, "run \"--json".to_owned())
+    );
+}
+
+#[test]
+fn parse_line_accepts_json_in_any_position_including_help_and_search() {
+    use kiri_cli::command::{
+        action::{ContentAction, ContentPlace},
+        parse_line,
+    };
+    use kiri_mods::content::ContentKind;
+
+    let parsed = |input| parse_line(&build(), &candidates(), input).unwrap();
+
+    assert_eq!(
+        parsed("--json versions"),
+        (Action::Versions(KindFilter::Release), true)
+    );
+    assert_eq!(
+        parsed("instance --json list"),
+        (
+            Action::Instance(InstanceAction::Registry(RegistryAction::List)),
+            true
+        )
+    );
+    assert_eq!(
+        parsed("mod search sodium --json"),
+        (
+            Action::Content(
+                ContentPlace {
+                    kind: ContentKind::Mod,
+                    world: None,
+                },
+                ContentAction::Search {
+                    query: "sodium".to_owned(),
+                },
+            ),
+            true
+        )
+    );
+    assert_eq!(
+        parsed("mod search \"--json\""),
+        (
+            Action::Content(
+                ContentPlace {
+                    kind: ContentKind::Mod,
+                    world: None,
+                },
+                ContentAction::Search {
+                    query: "--json".to_owned(),
+                },
+            ),
+            false
+        )
+    );
+    assert!(matches!(parsed("--help --json"), (Action::Help(_), true)));
+    assert!(matches!(
+        parsed("help instance --json"),
+        (Action::Help(_), true)
+    ));
+    assert_eq!(
+        parsed("instance migrate main 1.20.1 --dry-run --json"),
+        (
+            Action::Instance(InstanceAction::Migrate {
+                instance: "main".to_owned(),
+                version: "1.20.1".to_owned(),
+                loader: None,
+                to: None,
+                dry_run: true,
+                backup: false,
+                remove_incompatible: false,
+            }),
+            true
+        )
+    );
+}

@@ -1,4 +1,4 @@
-use kiri_cli::shell::completer::{CommandCompleter, Completer};
+use kiri_cli::shell::completer::{CommandCompleter, Completer, ShellCompleter};
 use kiri_command::{Command, CommandManager, Suggestion, Word};
 
 fn greetings() -> CommandManager<Vec<String>, ()> {
@@ -34,4 +34,29 @@ fn a_reference_completes_like_the_completer_itself() {
 
     assert_eq!(completer.matched("greet alex now"), 10);
     assert_eq!(matched_by(&completer, "greet alex now"), 10);
+}
+
+#[test]
+fn shell_completer_suggests_and_masks_json_flag() {
+    let commands = greetings();
+    let names = vec!["alex".to_owned(), "steve".to_owned()];
+    let completer = ShellCompleter::new(&commands, &names);
+
+    let flag = completer.suggest("greet alex --j", 14);
+    assert_eq!(flag.start, 11);
+    assert_eq!(
+        flag.items,
+        [Suggestion::described("--json", "Output as JSON")]
+    );
+
+    let after_leading = completer.suggest("--json greet s", 14);
+    assert_eq!(after_leading.start, 13);
+    assert_eq!(after_leading.items, [Suggestion::new("steve")]);
+
+    let duplicate = completer.suggest("--json greet alex --j", 21);
+    assert!(duplicate.items.is_empty());
+
+    assert_eq!(completer.matched("--json greet alex"), 17);
+    assert_eq!(completer.matched("greet alex --json"), 17);
+    assert_eq!(completer.matched("greet alex --json extra"), 17);
 }

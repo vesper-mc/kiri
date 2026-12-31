@@ -84,7 +84,9 @@ async fn run(
         things,
         command,
         needs_confirmation,
+        false,
         &Theme::default(),
+        |thing| thing.0.clone(),
         async |things, name| {
             things.add(Thing(name))?;
             Ok(())

@@ -1,4 +1,4 @@
-use std::{fs, io};
+use std::{collections::BTreeMap, fs, io};
 
 use anyhow::{Context as _, Result, bail};
 use kiri_command::{Command, Suggestion, Word};
@@ -7,6 +7,7 @@ use kiri_core::{
     options::Options, paths::Paths, registry::instance::InstanceRegistry,
 };
 use kiri_meta::side::Side;
+use serde::Serialize;
 
 use crate::{
     command::{
@@ -18,18 +19,46 @@ use crate::{
     },
     context::Context,
     theme::Style,
+    ui::json::{self, path_string},
 };
+
+#[derive(Serialize)]
+struct OptionSetJson<'a> {
+    instance: &'a str,
+    key: &'a str,
+    value: &'a str,
+}
+
+#[derive(Serialize)]
+struct DefaultSavedJson<'a> {
+    instance: &'a str,
+    path: String,
+}
+
+#[derive(Serialize)]
+struct DefaultClearedJson {
+    cleared: bool,
+}
 
 pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let paths = context.paths();
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
+    let is_json = context.is_json();
     match action {
         OptionsAction::List { instance, key } => {
-            let rows: Vec<Vec<String>> = load(paths, find(&instances, &instance)?)?
+            let entries: Vec<(String, String)> = load(paths, find(&instances, &instance)?)?
                 .into_iter()
                 .filter(|(existing, _)| key.as_ref().is_none_or(|key| key == existing))
+                .collect();
+            if is_json {
+                let map: BTreeMap<String, String> = entries.into_iter().collect();
+                return json::print(&map);
+            }
+
+            let rows: Vec<Vec<String>> = entries
+                .into_iter()
                 .map(|(key, value)| vec![key, value])
                 .collect();
             print_listing(&rows, "not set", &theme)?;
@@ -42,6 +71,14 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
             let stored = find(&instances, &instance)?;
             let _stopped = require_stopped(paths, stored)?;
             change(paths, stored, &key, &value)?;
+            if is_json {
+                return json::print(&OptionSetJson {
+                    instance: &stored.name,
+                    key: &key,
+                    value: &value,
+                });
+            }
+
             println!(
                 "{} {} {} {}",
                 style.info("set"),
@@ -66,6 +103,13 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
 
             let defaults = paths.default_options();
             Options::load(&file)?.save(&defaults)?;
+            if is_json {
+                return json::print(&DefaultSavedJson {
+                    instance: &stored.name,
+                    path: path_string(&defaults),
+                });
+            }
+
             println!(
                 "{} {}",
                 style.info("new instances now start with the options of"),
@@ -81,6 +125,10 @@ pub fn execute(context: &Context, action: OptionsAction) -> Result<()> {
                     return Err(source)
                         .with_context(|| format!("cannot remove {}", defaults.display()));
                 }
+            }
+
+            if is_json {
+                return json::print(&DefaultClearedJson { cleared: true });
             }
 
             println!(

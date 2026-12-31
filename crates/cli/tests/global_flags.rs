@@ -33,3 +33,16 @@ fn both_spellings_ask_for_the_version() {
     assert!(extract(&["versions", "--version"]).0.show_version);
     assert!(!extract(&["versions"]).0.show_version);
 }
+
+#[test]
+fn json_flag_is_extracted_from_any_position() {
+    let (leading, rest) = extract(&["--json", "instance", "list"]);
+    assert!(leading.json);
+    assert_eq!(rest, ["instance", "list"]);
+
+    let (trailing, rest) = extract(&["-v", "versions", "--json", "-V"]);
+    assert!(trailing.json);
+    assert!(trailing.show_version);
+    assert_eq!(trailing.verbose, 1);
+    assert_eq!(rest, ["versions"]);
+}
