@@ -15,6 +15,7 @@ pub mod options;
 pub mod other_launcher;
 pub mod paths;
 pub mod registry;
+pub mod running;
 pub mod server;
 pub mod time;
 pub mod world;

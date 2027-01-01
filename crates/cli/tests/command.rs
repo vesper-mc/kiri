@@ -45,6 +45,8 @@ mod options;
 mod other_launcher;
 #[path = "command/path_complete.rs"]
 mod path_complete;
+#[path = "command/process.rs"]
+mod process;
 #[path = "command/registry.rs"]
 mod registry;
 #[path = "command/server.rs"]

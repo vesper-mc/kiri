@@ -253,3 +253,15 @@ fn file_sizes_use_the_largest_fitting_unit() {
     assert_eq!(kiri_cli::ui::format::file_size(1536), "1.5 KiB");
     assert_eq!(kiri_cli::ui::format::file_size(5 << 20), "5.0 MiB");
 }
+
+#[test]
+fn durations_format_compactly() {
+    assert_eq!(format::duration(0), "0s");
+    assert_eq!(format::duration(45), "45s");
+    assert_eq!(format::duration(60), "1m");
+    assert_eq!(format::duration(125), "2m 5s");
+    assert_eq!(format::duration(3_600), "1h");
+    assert_eq!(format::duration(3_720), "1h 2m");
+    assert_eq!(format::duration(86_400), "1d");
+    assert_eq!(format::duration(90_000), "1d 1h");
+}

@@ -23,6 +23,7 @@ pub mod open;
 pub mod options;
 pub mod other_launcher;
 pub mod path_complete;
+pub mod process;
 pub mod registry;
 pub mod server;
 pub mod theme;
@@ -56,6 +57,8 @@ pub fn build() -> Commands {
         loaders(),
         run(),
         launch(),
+        process::ps_command(),
+        process::stop_command(),
         instance::command(),
         world::command(),
         client::command(),

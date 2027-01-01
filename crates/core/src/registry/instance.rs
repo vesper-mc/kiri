@@ -247,6 +247,7 @@ impl InstanceRegistry {
     fn delete(&mut self, instance: &Instance) -> Result<()> {
         delete_directory(&self.paths, instance)?;
         let _ = fs::remove_file(self.paths.instance_running_lock(&instance.id));
+        crate::running::cleanup_instance(&self.paths, &instance.id);
         self.entries.unregister(&instance.name);
         backup::mark_removed(&self.paths, instance)
     }

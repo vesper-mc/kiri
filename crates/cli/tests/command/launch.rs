@@ -447,3 +447,256 @@ fn server_worlds_backups_and_datapacks_work_end_to_end() {
     assert!(restore.status.success(), "{}", stderr(&restore));
     assert!(world_dir.join("level.dat").is_file());
 }
+
+#[cfg(unix)]
+mod background {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+
+    use serde_json::Value;
+
+    use super::*;
+
+    struct StopAllGuard(PathBuf);
+
+    impl Drop for StopAllGuard {
+        fn drop(&mut self) {
+            let _ = kiri_in(&self.0, &["stop", "--all", "--force"]);
+        }
+    }
+
+    fn wait_for_file(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !path.is_file() {
+            assert!(Instant::now() < deadline, "timed out waiting for {path:?}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn wait_for_log_containing(data_home: &Path, instance: &str, needle: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = kiri_in(data_home, &["logs", instance]);
+            let text = stdout(&output);
+            if output.status.success() && text.contains(needle) {
+                return text;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {needle:?} in logs: stdout={text:?} stderr={:?}",
+                stderr(&output)
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn background_server_lifecycle_supports_ps_logs_safeguards_and_stop() {
+        let data_home = data_home_with_installable_version("cli-bg-server-lifecycle");
+        let java = write_script(
+            &data_home,
+            "java",
+            "trap 'echo shutting-down; echo x > saved; exit 0' TERM\n\
+             echo '[Server thread/INFO]: server-out'\n\
+             echo 'server-err' >&2\n\
+             echo ok > ready\n\
+             sleep 30",
+        );
+        create_server_with_java(&data_home, java.to_str().unwrap());
+        accept_eula(&data_home, "server");
+        let _guard = StopAllGuard(data_home.clone());
+
+        let launched = kiri_in(&data_home, &["launch", "server", "--background"]);
+        assert!(launched.status.success(), "{}", stderr(&launched));
+        assert!(
+            stdout(&launched).contains("launched server"),
+            "{}",
+            stdout(&launched)
+        );
+        assert!(stdout(&launched).contains("pid "), "{}", stdout(&launched));
+
+        let game_dir = instance_dir(&data_home, "server").join(".minecraft");
+        wait_for_file(&game_dir.join("ready"));
+
+        let ps = kiri_in(&data_home, &["ps"]);
+        assert!(ps.status.success(), "{}", stderr(&ps));
+        let ps_out = stdout(&ps);
+        assert!(ps_out.contains("server"), "{ps_out}");
+        assert!(ps_out.contains("background"), "{ps_out}");
+
+        let rm_blocked = kiri_in(&data_home, &["instance", "remove", "server", "--yes"]);
+        assert!(!rm_blocked.status.success());
+        assert!(stderr(&rm_blocked).contains("is running"));
+
+        let logs = wait_for_log_containing(&data_home, "server", "server-err");
+        assert!(logs.contains("server-out"), "{logs}");
+        assert!(logs.contains("server-err"), "{logs}");
+
+        let stopped = kiri_in(&data_home, &["stop", "server"]);
+        assert!(stopped.status.success(), "{}", stderr(&stopped));
+        assert!(
+            stdout(&stopped).contains("stopped server"),
+            "{}",
+            stdout(&stopped)
+        );
+        assert!(game_dir.join("saved").is_file());
+
+        let empty_ps = kiri_in(&data_home, &["ps"]);
+        assert!(stdout(&empty_ps).contains("no running instances"));
+
+        // Archived background output log remains readable after stop.
+        let after_logs = kiri_in(&data_home, &["logs", "server"]);
+        assert!(after_logs.status.success(), "{}", stderr(&after_logs));
+        assert!(
+            stdout(&after_logs).contains("shutting-down"),
+            "{}",
+            stdout(&after_logs)
+        );
+
+        let removed = kiri_in(&data_home, &["instance", "remove", "server", "--yes"]);
+        assert!(removed.status.success(), "{}", stderr(&removed));
+    }
+
+    #[test]
+    fn multiple_background_clients_disambiguate_stop_and_support_stop_all_force() {
+        let data_home = data_home_with_game(
+            "cli-bg-clients-stop",
+            "echo \"hello $1\"; echo ok > ready; sleep 30",
+        );
+        let _guard = StopAllGuard(data_home.clone());
+
+        assert!(
+            kiri_in(
+                &data_home,
+                &["launch", "main", "--client", "Alice", "--background"]
+            )
+            .status
+            .success()
+        );
+        assert!(
+            kiri_in(
+                &data_home,
+                &["launch", "main", "--client", "Bob", "--background"]
+            )
+            .status
+            .success()
+        );
+        wait_for_file(&data_home_clients(&data_home).join("Alice/ready"));
+        wait_for_file(&data_home_clients(&data_home).join("Bob/ready"));
+
+        let ps = kiri_in(&data_home, &["ps", "main"]);
+        let ps_out = stdout(&ps);
+        assert!(ps_out.contains("client Alice"), "{ps_out}");
+        assert!(ps_out.contains("client Bob"), "{ps_out}");
+
+        let ambiguous = kiri_in(&data_home, &["stop", "main"]);
+        assert!(!ambiguous.status.success());
+        assert!(stderr(&ambiguous).contains("pass --client <name> or --all"));
+
+        let stop_alice = kiri_in(
+            &data_home,
+            &["stop", "main", "--client", "Alice", "--force"],
+        );
+        assert!(stop_alice.status.success(), "{}", stderr(&stop_alice));
+        assert!(stdout(&stop_alice).contains("killed main (client Alice)"));
+
+        let stop_bob = kiri_in(&data_home, &["stop", "main"]);
+        assert!(stop_bob.status.success(), "{}", stderr(&stop_bob));
+        assert!(stdout(&stop_bob).contains("stopped main (client Bob)"));
+
+        let stuck_home = data_home_with_game(
+            "cli-bg-stop-all-force",
+            "trap '' TERM; echo ok > ready; sleep 30",
+        );
+        let _stuck_guard = StopAllGuard(stuck_home.clone());
+        assert!(
+            kiri_in(&stuck_home, &["launch", "main", "--background"])
+                .status
+                .success()
+        );
+        wait_for_file(&instance_dir(&stuck_home, "main").join(".minecraft/ready"));
+
+        let stop_all = kiri_in(&stuck_home, &["stop", "--all", "--force"]);
+        assert!(stop_all.status.success(), "{}", stderr(&stop_all));
+        assert!(
+            stdout(&stop_all).contains("killed main"),
+            "{}",
+            stdout(&stop_all)
+        );
+        assert!(stdout(&kiri_in(&stuck_home, &["ps"])).contains("no running instances"));
+    }
+
+    #[test]
+    fn logs_follow_streams_lines_and_exits_when_process_ends() {
+        let data_home = data_home_with_game(
+            "cli-bg-logs-follow",
+            "echo first; echo second; sleep 0.4; echo third; sleep 0.1",
+        );
+        let _guard = StopAllGuard(data_home.clone());
+
+        let launched = kiri_in(&data_home, &["launch", "main", "--background"]);
+        assert!(launched.status.success(), "{}", stderr(&launched));
+
+        let followed = kiri_in(&data_home, &["log", "follow", "main", "--lines", "1"]);
+        assert!(followed.status.success(), "{}", stderr(&followed));
+        let out = stdout(&followed);
+        assert!(out.contains("third"), "{out}");
+    }
+
+    #[test]
+    fn piped_shell_allows_background_server_and_foreground_shows_in_ps() {
+        let data_home = data_home_with_server("cli-bg-shell-and-fg");
+        accept_eula(&data_home, "server");
+        let java = write_script(&data_home, "java", "echo ok > ready; sleep 30");
+        assert!(
+            kiri_in(
+                &data_home,
+                &["instance", "edit", "server", "java", java.to_str().unwrap()]
+            )
+            .status
+            .success()
+        );
+        let _guard = StopAllGuard(data_home.clone());
+
+        let shell_out = kiri_with_input(&data_home, "launch server --background\nps\n");
+        assert!(shell_out.status.success(), "{}", stderr(&shell_out));
+        assert!(
+            stdout(&shell_out).contains("launched server"),
+            "{}",
+            stdout(&shell_out)
+        );
+        assert!(
+            stdout(&shell_out).contains("background"),
+            "{}",
+            stdout(&shell_out)
+        );
+
+        let stopped = kiri_in(&data_home, &["stop", "server", "--force"]);
+        assert!(stopped.status.success(), "{}", stderr(&stopped));
+
+        // Foreground launch appears in `ps` and can be stopped via `stop`.
+        let fg_home = data_home_with_game("cli-fg-ps-stop", "echo ok > ready; sleep 30");
+        let _fg_guard = StopAllGuard(fg_home.clone());
+        let mut fg = start(&fg_home, &["launch", "main", "--json"]);
+        let mut info = String::new();
+        BufReader::new(fg.stdout.as_mut().unwrap())
+            .read_line(&mut info)
+            .unwrap();
+        assert!(info.contains("\"instance\":\"main\""), "{info}");
+        wait_for_file(&instance_dir(&fg_home, "main").join(".minecraft/ready"));
+
+        let ps = kiri_in(&fg_home, &["ps", "--json"]);
+        assert!(ps.status.success(), "{}", stderr(&ps));
+        let items: Value = serde_json::from_str(&stdout(&ps)).unwrap();
+        assert_eq!(items.as_array().unwrap().len(), 1);
+        assert_eq!(items[0]["background"], false);
+
+        let stopped = kiri_in(&fg_home, &["stop", "main"]);
+        assert!(stopped.status.success(), "{}", stderr(&stopped));
+        let _ = fg.wait_with_output().unwrap();
+        let _ = fs::remove_file(instance_dir(&fg_home, "main").join(".minecraft/ready"));
+    }
+}

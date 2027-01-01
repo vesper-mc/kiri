@@ -74,6 +74,7 @@ pub fn remove(paths: &Paths, instance: &Instance, client: &str) -> Result<()> {
     fs::remove_dir_all(&displaced).map_err(|source| Error::io(&displaced, source))?;
     drop(lock);
     let _ = fs::remove_file(paths.instance_client_lock(&instance.id, client)?);
+    crate::running::cleanup_client(paths, &instance.id, client);
     let _ = fs::remove_dir(&clients_dir);
     Ok(())
 }

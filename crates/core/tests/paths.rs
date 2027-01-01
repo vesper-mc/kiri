@@ -201,6 +201,41 @@ fn the_headless_agent_lives_in_the_data_directory() {
 }
 
 #[test]
+fn run_files_and_last_logs_live_under_runs() {
+    let paths = Paths::new("/data/kiri");
+    let run_id = kiri_core::running::RunId::parse("run-1").unwrap();
+    assert_eq!(paths.runs(), PathBuf::from("/data/kiri/runs"));
+    assert_eq!(
+        paths.run_json(&run_id),
+        PathBuf::from("/data/kiri/runs/run-1.json")
+    );
+    assert_eq!(
+        paths.run_lock(&run_id),
+        PathBuf::from("/data/kiri/runs/run-1.lock")
+    );
+    assert_eq!(
+        paths.run_log(&run_id),
+        PathBuf::from("/data/kiri/runs/run-1.log")
+    );
+    assert_eq!(
+        paths.last_run_logs_dir(&id("main")),
+        PathBuf::from("/data/kiri/runs/last/main")
+    );
+    assert_eq!(
+        paths.last_run_log(&id("main"), None).unwrap(),
+        PathBuf::from("/data/kiri/runs/last/main/output.log")
+    );
+    assert_eq!(
+        paths.last_run_log(&id("main"), Some("Alice")).unwrap(),
+        PathBuf::from("/data/kiri/runs/last/main/clients/Alice.log")
+    );
+    assert!(matches!(
+        paths.last_run_log(&id("main"), Some("../Alice")),
+        Err(Error::UnsafePath(_))
+    ));
+}
+
+#[test]
 fn loader_and_forge_paths_delegate_to_loader_paths() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(paths.root(), PathBuf::from("/data/kiri"));

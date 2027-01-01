@@ -26,6 +26,11 @@ pub enum Action {
         instance: String,
         flags: LaunchFlags,
     },
+    Ps {
+        instance: Option<String>,
+    },
+    Stop(StopAction),
+    LogTail(LogTailAction),
     Instance(InstanceAction),
     Backup(BackupAction),
     Content(ContentPlace, ContentAction),
@@ -291,6 +296,22 @@ pub enum OptionsAction {
 pub enum ConfigFileAction {
     List { instance: String },
     Edit { instance: String, file: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopAction {
+    pub instance: Option<String>,
+    pub client: Option<String>,
+    pub all: bool,
+    pub force: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogTailAction {
+    pub instance: String,
+    pub client: Option<String>,
+    pub follow: bool,
+    pub lines: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

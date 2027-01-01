@@ -8,6 +8,7 @@ use kiri_meta::{loader::LoaderKind, side::Side};
 use crate::{
     error::{Error, Result},
     instance::InstanceId,
+    running::RunId,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,5 +276,36 @@ impl Paths {
 
     pub fn cache(&self) -> PathBuf {
         self.root.get(["cache"])
+    }
+
+    pub fn runs(&self) -> PathBuf {
+        self.root.get(["runs"])
+    }
+
+    pub fn run_json(&self, id: &RunId) -> PathBuf {
+        self.root.get(["runs", &format!("{id}.json")])
+    }
+
+    pub fn run_lock(&self, id: &RunId) -> PathBuf {
+        self.root.get(["runs", &format!("{id}.lock")])
+    }
+
+    pub fn run_log(&self, id: &RunId) -> PathBuf {
+        self.root.get(["runs", &format!("{id}.log")])
+    }
+
+    pub fn last_run_logs_dir(&self, instance_id: &InstanceId) -> PathBuf {
+        self.root.get(["runs", "last", instance_id.as_str()])
+    }
+
+    pub fn last_run_log(&self, instance_id: &InstanceId, client: Option<&str>) -> Result<PathBuf> {
+        let dir = self.last_run_logs_dir(instance_id);
+        match client {
+            None => Ok(dir.join("output.log")),
+            Some(client) => {
+                let client = kiri_fs::safe_segment(client)?;
+                Ok(dir.join("clients").join(format!("{client}.log")))
+            }
+        }
     }
 }

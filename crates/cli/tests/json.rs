@@ -759,6 +759,94 @@ fn server_options_config_and_game_files_emit_json() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn background_ps_logs_and_stop_emit_json() {
+    use std::time::{Duration, Instant};
+
+    struct StopAllGuard(std::path::PathBuf);
+    impl Drop for StopAllGuard {
+        fn drop(&mut self) {
+            let _ = kiri_in(&self.0, &["stop", "--all", "--force"]);
+        }
+    }
+
+    let data_home = data_home_with_installable_version("cli-json-background");
+    let java = write_script(
+        &data_home,
+        "java",
+        "echo line-one; echo line-two; echo ok > ready; sleep 30",
+    );
+    create_instance_with_java(&data_home, java.to_str().unwrap(), &[]);
+    let _guard = StopAllGuard(data_home.clone());
+
+    assert_eq!(json_line(&data_home, &["ps", "--json"]), json!([]));
+
+    let launched = json_line(&data_home, &["launch", "main", "--background", "--json"]);
+    assert_eq!(launched["instance"], "main");
+    assert_eq!(launched["background"], true);
+    assert_eq!(launched["process"], "java");
+    assert!(launched["id"].is_string());
+    assert!(launched["pid"].as_u64().is_some());
+    assert!(launched["outputLog"].is_string());
+
+    let ready = instance_dir(&data_home, "main").join(".minecraft/ready");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.is_file() {
+        assert!(Instant::now() < deadline, "timed out waiting for ready");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let ps = json_line(&data_home, &["ps", "--json"]);
+    assert_eq!(ps.as_array().unwrap().len(), 1);
+    assert_eq!(ps[0]["id"], launched["id"]);
+    assert_eq!(ps[0]["instance"], "main");
+    assert_eq!(ps[0]["background"], true);
+    assert!(ps[0]["uptimeSeconds"].as_u64().is_some());
+    assert!(ps[0]["startedAt"].as_str().unwrap().ends_with('Z'));
+
+    let logs = json_line(&data_home, &["logs", "main", "--lines", "1", "--json"]);
+    assert_eq!(logs["instance"], "main");
+    assert_eq!(logs["running"], true);
+    assert_eq!(logs["pid"], launched["pid"]);
+    assert_eq!(logs["content"], "line-two\n");
+
+    let stopped = json_line(&data_home, &["stop", "main", "--json"]);
+    assert_eq!(stopped["stopped"].as_array().unwrap().len(), 1);
+    assert_eq!(stopped["stopped"][0]["id"], launched["id"]);
+    assert_eq!(stopped["stopped"][0]["forced"], false);
+
+    assert_eq!(
+        json_line(&data_home, &["stop", "--all", "--json"]),
+        json!({"stopped": []})
+    );
+
+    // Follow in JSON mode emits NDJSON lines and exits cleanly once finished.
+    let short_java = write_script(&data_home, "java-short", "echo alpha; echo beta");
+    json_line(
+        &data_home,
+        &[
+            "instance",
+            "edit",
+            "main",
+            "java",
+            short_java.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    let _ = json_line(&data_home, &["launch", "main", "--background", "--json"]);
+    let followed = kiri_in(&data_home, &["logs", "main", "--follow", "--json"]);
+    assert!(followed.status.success(), "{}", stderr(&followed));
+    let lines: Vec<Value> = stdout(&followed)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        vec![json!({"line": "alpha"}), json!({"line": "beta"})]
+    );
+}
+
 #[test]
 fn accounts_login_and_theme_emit_json_without_secrets() {
     let data_home = data_home_with_manifest("cli-json-account-theme");

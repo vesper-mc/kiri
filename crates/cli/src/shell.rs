@@ -174,13 +174,17 @@ async fn run_line(
         Ok((Action::Exit, _)) => return Flow::Exit,
         Ok((Action::Clear, _)) if interactive => print!("{CLEAR_SCREEN}"),
         Ok((
-            Action::Launch { instance: name, .. }
+            Action::Launch {
+                instance: name,
+                flags,
+            }
             | Action::Run {
                 version: Some(name),
-                ..
+                flags,
             },
             _,
         )) if !interactive
+            && !flags.background
             && candidates
                 .instance(&name)
                 .is_some_and(|instance| instance.side.is_server()) =>

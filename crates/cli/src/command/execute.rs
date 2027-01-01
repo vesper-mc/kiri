@@ -26,6 +26,7 @@ use crate::{
     command::login,
     command::modpack,
     command::options,
+    command::process,
     command::server,
     command::theme,
     command::version_row::VersionRow,
@@ -130,6 +131,11 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
         Action::Theme(action) => theme::execute(context, action).map(|()| 0),
         Action::Launch { instance, flags } => launch(context, &instance, &flags).await,
         Action::Run { version, flags } => run(context, version, &flags).await,
+        Action::Ps { instance } => process::execute_ps(context, instance).map(|()| 0),
+        Action::Stop(action) => process::execute_stop(context, action).await.map(|()| 0),
+        Action::LogTail(action) => game_file::execute_log_tail(context, action)
+            .await
+            .map(|()| 0),
         Action::Help(page) => {
             if context.is_json() {
                 json::print(&HelpPageJson::from(&page))?;

@@ -401,3 +401,25 @@ fn launch_client_suggests_existing_clients_and_run_client_does_not_panic() {
     assert_eq!(launch_items, vec!["Alice", "Bob"]);
     assert!(run_items.is_empty());
 }
+
+#[test]
+fn background_flag_parses_conflicts_with_time_limit_and_disables_console() {
+    let parsed = flags("launch main --background --headless --client Alice");
+    assert!(parsed.background);
+    assert!(!parsed.has_console());
+    assert_eq!(parsed.for_clients_only(), Some("--client"));
+    assert_eq!(flags("launch main --background").for_clients_only(), None);
+
+    assert!(parse_err("launch main --background --background").contains("duplicate"));
+    assert!(
+        parse_err("launch main --background --time-limit 5m").contains("cannot be used together")
+    );
+
+    let after_bg = suggest("launch main --background --");
+    assert!(!after_bg.contains(&"--background".to_owned()));
+    assert!(!after_bg.contains(&"--time-limit".to_owned()));
+
+    let after_limit = suggest("launch main --time-limit 5m --");
+    assert!(!after_limit.contains(&"--background".to_owned()));
+    assert!(!after_limit.contains(&"--time-limit".to_owned()));
+}

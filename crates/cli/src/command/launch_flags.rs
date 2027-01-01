@@ -15,6 +15,7 @@ use crate::command::{
 pub struct LaunchFlags {
     pub dry_run: bool,
     pub offline: bool,
+    pub background: bool,
     pub player: Option<String>,
     pub client: Option<String>,
     pub time_limit: Option<Duration>,
@@ -29,7 +30,7 @@ impl LaunchFlags {
     }
 
     pub fn has_console(&self) -> bool {
-        cfg!(unix) && self.options.headless.is_some() && !self.dry_run
+        cfg!(unix) && self.options.headless.is_some() && !self.dry_run && !self.background
     }
 
     pub fn for_clients_only(&self) -> Option<&'static str> {
@@ -63,11 +64,15 @@ const HEADLESS_MODES: [(&str, HeadlessMode, &str); 2] = [
         "Render without a window, for screenshots and mods that need it",
     ),
 ];
-const FLAGS: [(&str, &str); 15] = [
+const FLAGS: [(&str, &str); 16] = [
     ("--dry-run", "Print the full command instead of running it"),
     (
         "--offline",
         "Launch using local files without network access",
+    ),
+    (
+        "--background",
+        "Run in the background without attaching to the terminal",
     ),
     (
         "--headless",
@@ -119,6 +124,12 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                         return Err("duplicate flag --offline".to_owned());
                     }
                     parsed.offline = true;
+                }
+                "--background" => {
+                    if parsed.background {
+                        return Err("duplicate flag --background".to_owned());
+                    }
+                    parsed.background = true;
                 }
                 "--headless" => {
                     if parsed.options.headless.is_some() {
@@ -201,6 +212,9 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
         }
         if parsed.client.is_some() && parsed.player.is_some() {
             return Err("--client and --player cannot be used together".to_owned());
+        }
+        if parsed.background && parsed.time_limit.is_some() {
+            return Err("--background and --time-limit cannot be used together".to_owned());
         }
 
         Ok(parsed)
@@ -356,6 +370,7 @@ struct ScanState<'a> {
     current_token: &'a str,
     dry_run: bool,
     offline: bool,
+    background: bool,
     headless: bool,
     player: bool,
     time_limit: bool,
@@ -370,9 +385,10 @@ impl ScanState<'_> {
         match flag {
             "--dry-run" => !self.dry_run,
             "--offline" => !self.offline,
+            "--background" => !self.background && !self.time_limit,
             "--headless" => !self.headless,
             "--player" | "--client" => !self.player,
-            "--time-limit" => !self.time_limit,
+            "--time-limit" => !self.time_limit && !self.background,
             "--jvm-arg" | "--env" => true,
             "--demo" | "--no-demo" => !self.demo,
             "--resolution" => !self.resolution,
@@ -411,6 +427,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
         current_token,
         dry_run: false,
         offline: false,
+        background: false,
         headless: false,
         player: false,
         time_limit: false,
@@ -429,6 +446,10 @@ fn scan_state(typed: &str) -> ScanState<'_> {
             }
             "--offline" => {
                 state.offline = true;
+                index += 1;
+            }
+            "--background" => {
+                state.background = true;
                 index += 1;
             }
             "--headless" => {
