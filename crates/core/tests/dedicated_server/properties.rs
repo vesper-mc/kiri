@@ -87,6 +87,22 @@ fn a_missing_file_has_no_properties() {
 }
 
 #[test]
+fn get_returns_unescaped_values_and_ignores_comments_or_missing_keys() {
+    let file = fresh_dir("properties-get").join("server.properties");
+    fs::write(
+        &file,
+        "#level-name=commented\nlevel-name=my\\:world\nempty=\n",
+    )
+    .unwrap();
+
+    let properties = Properties::load(&file).unwrap();
+
+    assert_eq!(properties.get("level-name").as_deref(), Some("my:world"));
+    assert_eq!(properties.get("empty").as_deref(), Some(""));
+    assert_eq!(properties.get("missing"), None);
+}
+
+#[test]
 fn a_name_that_would_break_the_file_is_refused() {
     for key in ["", "a=b", "a b", "#a", "a\nb"] {
         assert!(matches!(

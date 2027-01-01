@@ -15,7 +15,10 @@ use kiri_core::{
     registry::instance::InstanceRegistry,
     world::{self, World},
 };
-use kiri_meta::nbt::{Compound, Document, Tag, Text};
+use kiri_meta::{
+    nbt::{Compound, Document, Tag, Text},
+    side::Side,
+};
 use kiri_registry::PersistedRegistry;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -66,11 +69,23 @@ fn world(directory: &str, name: &str) -> World {
     }
 }
 
+fn paths_with_server(test: &str, name: &str) -> Paths {
+    let paths = Paths::new(common::fresh_dir(test));
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+    registry
+        .add(Instance {
+            side: Side::Server,
+            ..Instance::new(name, "1.20.1")
+        })
+        .unwrap();
+    paths
+}
+
 #[test]
 fn list_shows_directories_with_the_name_from_the_game() {
     let paths = paths_with_instances("world_list", &["main"]);
     let id = common::stored(&paths, "main").id;
-    assert!(world::list(&paths, &id).unwrap().is_empty());
+    assert!(world::list(&paths, &id, Side::Client).unwrap().is_empty());
     let saves = paths.instance_saves_dir(&id);
     write_world(&saves.join("b"), "Mein Wald");
     fs::create_dir_all(saves.join("a")).unwrap();
@@ -78,7 +93,7 @@ fn list_shows_directories_with_the_name_from_the_game() {
     fs::write(saves.join("readme.txt"), "ignored").unwrap();
 
     assert_eq!(
-        world::list(&paths, &id).unwrap(),
+        world::list(&paths, &id, Side::Client).unwrap(),
         [world("a", "a"), world("b", "Mein Wald")]
     );
 }
@@ -92,15 +107,23 @@ fn find_accepts_the_directory_or_an_unambiguous_name() {
     write_world(&saves.join("b"), "Twin");
     write_world(&saves.join("c"), "Twin");
 
-    assert_eq!(world::find(&paths, &id, "b").unwrap(), world("b", "Twin"));
-    assert_eq!(world::find(&paths, &id, "wald").unwrap().directory, "a");
+    assert_eq!(
+        world::find(&paths, &id, Side::Client, "b").unwrap(),
+        world("b", "Twin")
+    );
+    assert_eq!(
+        world::find(&paths, &id, Side::Client, "wald")
+            .unwrap()
+            .directory,
+        "a"
+    );
     assert!(matches!(
-        world::find(&paths, &id, "twin"),
+        world::find(&paths, &id, Side::Client, "twin"),
         Err(Error::AmbiguousWorld { .. })
     ));
     ["missing", "../saves", ""].iter().for_each(|name| {
         assert!(matches!(
-            world::find(&paths, &id, name),
+            world::find(&paths, &id, Side::Client, name),
             Err(Error::NotFound { what: "world", .. })
         ));
     });
@@ -117,7 +140,7 @@ fn rename_changes_only_the_name_and_keeps_backups_attached() {
     world::rename(&paths, &instance, &world("w", "Old"), "Neu/🌲").unwrap();
 
     assert_eq!(
-        world::list(&paths, &instance.id).unwrap(),
+        world::list(&paths, &instance.id, Side::Client).unwrap(),
         [world("w", "Neu/🌲")]
     );
     let mut bytes = Vec::new();
@@ -289,7 +312,10 @@ fn copy_leaves_the_original_and_can_rename_the_copy() {
         world::copy(&paths, &main, &source, &main, None),
         Err(Error::AlreadyExists { .. })
     ));
-    assert_eq!(world::find(&paths, &main.id, "w").unwrap(), source);
+    assert_eq!(
+        world::find(&paths, &main.id, Side::Client, "w").unwrap(),
+        source
+    );
 }
 
 #[test]
@@ -305,29 +331,161 @@ fn remove_deletes_the_world_but_not_its_backups() {
     assert_eq!(fs::read_dir(&saves).unwrap().count(), 0);
     backup::restore_world(&paths, &instance, "w", "snap").unwrap();
     assert_eq!(
-        world::find(&paths, &instance.id, "Wald").unwrap().directory,
+        world::find(&paths, &instance.id, Side::Client, "Wald")
+            .unwrap()
+            .directory,
         "w"
     );
 }
 
 #[test]
-fn worlds_of_a_running_instance_can_be_added_but_not_changed() {
+fn worlds_of_a_running_instance_can_be_added_but_not_changed_or_read() {
     let paths = paths_with_instances("world_running", &["main"]);
     let instance = common::stored(&paths, "main");
     let saves = paths.instance_saves_dir(&instance.id);
     write_world(&saves.join("base"), "Base");
-    let found = world::find(&paths, &instance.id, "base").unwrap();
+    let extra = paths.root().join("extra");
+    write_world(&extra, "Extra");
+    let found = world::find(&paths, &instance.id, Side::Client, "base").unwrap();
     let backup = backup::backup_world(&paths, &instance, "base", None).unwrap();
+    let archive = paths.root().join("base.zip");
     let _running = hold_while_running(&paths, &instance).unwrap();
 
     let renamed = world::rename(&paths, &instance, &found, "New");
     let removed = world::remove(&paths, &instance, &found);
-    let restored = backup::restore_world(&paths, &instance, "base", &backup.name);
+    let exported = world::export(&paths, &instance, &found, &archive);
     let copied = world::copy(&paths, &instance, &found, &instance, Some("copy"));
+    let backed_up = backup::backup_world(&paths, &instance, "base", Some("live"));
+    let restored = backup::restore_world(&paths, &instance, "base", &backup.name);
+    let imported = world::import(&paths, &instance, &extra, None);
 
     assert!(matches!(renamed, Err(Error::InstanceRunning { .. })));
     assert!(matches!(removed, Err(Error::InstanceRunning { .. })));
+    assert!(matches!(exported, Err(Error::InstanceRunning { .. })));
+    assert!(matches!(copied, Err(Error::InstanceRunning { .. })));
+    assert!(matches!(backed_up, Err(Error::InstanceRunning { .. })));
     assert!(matches!(restored, Err(Error::InstanceRunning { .. })));
-    assert!(copied.is_ok());
-    assert_eq!(world::find(&paths, &instance.id, "base").unwrap(), found);
+    assert!(imported.is_ok());
+    assert!(!archive.exists());
+    assert_eq!(
+        world::find(&paths, &instance.id, Side::Client, "base").unwrap(),
+        found
+    );
+}
+
+#[test]
+fn server_worlds_live_in_the_game_dir_and_ignore_non_world_directories() {
+    let paths = paths_with_server("world_server_list", "srv");
+    let server = common::stored(&paths, "srv");
+    let game_dir = paths.instance_game_dir(&server.id);
+    write_world(&game_dir.join("world"), "Overworld");
+    write_world(&game_dir.join("world_nether"), "Nether");
+    for ignored in ["mods", "plugins", "logs", "config", ".tmp.staging"] {
+        fs::create_dir_all(game_dir.join(ignored)).unwrap();
+    }
+
+    assert_eq!(
+        world::list(&paths, &server.id, Side::Server).unwrap(),
+        [world("world", "Overworld"), world("world_nether", "Nether")]
+    );
+    assert_eq!(
+        world::find(&paths, &server.id, Side::Server, "overworld").unwrap(),
+        world("world", "Overworld")
+    );
+    for non_world in ["mods", "plugins", "logs", "config"] {
+        assert!(matches!(
+            world::find(&paths, &server.id, Side::Server, non_world),
+            Err(Error::NotFound { what: "world", .. })
+        ));
+        assert!(matches!(
+            world::export(
+                &paths,
+                &server,
+                &world(non_world, non_world),
+                &paths.root().join("bad.zip")
+            ),
+            Err(Error::NotFound { what: "world", .. })
+        ));
+        assert!(matches!(
+            world::remove(&paths, &server, &world(non_world, non_world)),
+            Err(Error::NotFound { what: "world", .. })
+        ));
+        assert!(game_dir.join(non_world).is_dir());
+    }
+}
+
+#[test]
+fn server_import_and_copy_follow_level_name_or_explicit_name() {
+    let paths = paths_with_server("world_server_import_copy", "srv");
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+    registry.add(Instance::new("client", "1.20.1")).unwrap();
+    registry
+        .add(Instance {
+            side: Side::Server,
+            ..Instance::new("other-srv", "1.20.1")
+        })
+        .unwrap();
+    let server = common::stored(&paths, "srv");
+    let other_server = common::stored(&paths, "other-srv");
+    let client = common::stored(&paths, "client");
+    let source = paths.root().join("map-dir");
+    write_world(&source, "Adventure");
+    let archive = paths.root().join("map.zip");
+    zip_file(
+        &archive,
+        &[("CustomFolder/level.dat", &level("Archive World"))],
+    );
+
+    let default_imported = world::import(&paths, &server, &source, None).unwrap();
+    assert_eq!(default_imported, world("world", "Adventure"));
+    assert!(
+        paths
+            .instance_game_dir(&server.id)
+            .join("world/level.dat")
+            .is_file()
+    );
+
+    fs::write(
+        paths.instance_server_properties(&server.id),
+        "level-name=realm\n",
+    )
+    .unwrap();
+    let property_imported = world::import(&paths, &server, &archive, None).unwrap();
+    assert_eq!(property_imported, world("realm", "Archive World"));
+
+    let explicit_imported = world::import(&paths, &server, &source, Some("sandbox")).unwrap();
+    assert_eq!(explicit_imported, world("sandbox", "sandbox"));
+
+    let to_client = world::copy(&paths, &server, &default_imported, &client, None).unwrap();
+    assert_eq!(to_client, world("world", "Adventure"));
+    assert!(
+        paths
+            .instance_saves_dir(&client.id)
+            .join("world/level.dat")
+            .is_file()
+    );
+
+    let from_client = world::copy(&paths, &client, &to_client, &other_server, None).unwrap();
+    assert_eq!(from_client, world("world", "Adventure"));
+    let exported_zip = paths.root().join("server-world.zip");
+    assert_eq!(
+        world::export(&paths, &server, &default_imported, &exported_zip).unwrap(),
+        2
+    );
+    world::rename(&paths, &server, &default_imported, "Renamed Server").unwrap();
+    assert_eq!(
+        world::find(&paths, &server.id, Side::Server, "world").unwrap(),
+        world("world", "Renamed Server")
+    );
+    let copied_explicit = world::copy(
+        &paths,
+        &server,
+        &default_imported,
+        &other_server,
+        Some("alt"),
+    )
+    .unwrap();
+    assert_eq!(copied_explicit, world("alt", "alt"));
+    world::remove(&paths, &server, &explicit_imported).unwrap();
+    assert!(!paths.instance_game_dir(&server.id).join("sandbox").exists());
 }

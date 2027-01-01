@@ -66,7 +66,7 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
     match action {
         WorldAction::List { instance } => {
             let stored = find(&instances, &instance)?;
-            let worlds = world::list(&paths, &stored.id)?;
+            let worlds = world::list(&paths, &stored.id, stored.side)?;
             if is_json {
                 let items: Vec<WorldJson> = worlds
                     .into_iter()
@@ -118,7 +118,7 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
         } => {
             let stored = find(&instances, &instance)?.clone();
             let instance_name = stored.name.clone();
-            let found = world::find(&paths, &stored.id, &world)?;
+            let found = world::find(&paths, &stored.id, stored.side, &world)?;
             let output = output.unwrap_or_else(|| {
                 PathBuf::from(format!("{}.zip", kiri_fs::to_file_name(&found.name)))
             });
@@ -160,7 +160,7 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
         } => {
             let source = find(&instances, &instance)?.clone();
             let target = find(&instances, &target)?.clone();
-            let found = world::find(&paths, &source.id, &world)?;
+            let found = world::find(&paths, &source.id, source.side, &world)?;
             let source_name = source.name.clone();
             let target_name = target.name.clone();
             let copied = tokio::task::spawn_blocking(move || {
@@ -190,7 +190,7 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
             name,
         } => {
             let stored = find(&instances, &instance)?;
-            let found = world::find(&paths, &stored.id, &world)?;
+            let found = world::find(&paths, &stored.id, stored.side, &world)?;
             world::rename(&paths, stored, &found, &name)?;
             if is_json {
                 return json::print(&WorldRenameJson {
@@ -215,7 +215,7 @@ pub async fn execute(context: &Context, action: WorldAction) -> Result<()> {
             yes,
         } => {
             let stored = find(&instances, &instance)?;
-            let found = world::find(&paths, &stored.id, &world)?;
+            let found = world::find(&paths, &stored.id, stored.side, &world)?;
             let question = format!(
                 "Delete world {} from {}? Its backups are kept.",
                 found.name, stored.name
@@ -252,7 +252,7 @@ pub(crate) fn world_names() -> Words {
     Words::new().suggests(|ctx: Ctx| {
         ctx.source
             .instance(ctx.get::<String>("instance"))
-            .and_then(|instance| world::list(&ctx.source.paths, &instance.id).ok())
+            .and_then(|instance| world::list(&ctx.source.paths, &instance.id, instance.side).ok())
             .unwrap_or_default()
             .into_iter()
             .map(|world| Suggestion::described(world.directory, world.name))

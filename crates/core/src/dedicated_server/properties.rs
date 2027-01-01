@@ -30,6 +30,12 @@ impl Properties {
         kiri_fs::write(path, contents).map_err(|source| Error::io(path, source))
     }
 
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.iter()
+            .find(|(existing, _)| *existing == key)
+            .map(|(_, value)| value)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, String)> {
         self.lines
             .iter()

@@ -8,6 +8,8 @@ mod action;
 mod backup;
 #[path = "command/candidates.rs"]
 mod candidates;
+#[path = "command/client.rs"]
+mod client;
 #[path = "command/config_file.rs"]
 mod config_file;
 #[path = "command/confirm.rs"]

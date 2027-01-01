@@ -15,6 +15,7 @@ use crate::{
     command::action::{Action, KindFilter, LoaderKindArg},
     command::backup,
     command::clean,
+    command::client,
     command::config_file,
     command::content,
     command::game_file,
@@ -117,6 +118,7 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
             content::execute(context, &place, action).await.map(|()| 0)
         }
         Action::World(action) => world::execute(context, action).await.map(|()| 0),
+        Action::Client(action) => client::execute(context, action).map(|()| 0),
         Action::Server(action) => server::execute(context, action).map(|()| 0),
         Action::Options(action) => options::execute(context, action).map(|()| 0),
         Action::ConfigFile(action) => config_file::execute(context, action).await.map(|()| 0),

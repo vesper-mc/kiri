@@ -13,7 +13,7 @@ use kiri_core::{
     world,
 };
 use kiri_fs::FileLock;
-use kiri_meta::{loader::LoaderKind, modrinth::SearchHit};
+use kiri_meta::{loader::LoaderKind, modrinth::SearchHit, side::Side};
 use kiri_mods::{
     Error as ModError,
     client::ModrinthClient,
@@ -215,6 +215,7 @@ pub async fn execute(context: &Context, place: &ContentPlace, action: ContentAct
 pub fn content_files(
     paths: &Paths,
     id: &InstanceId,
+    side: Side,
     place: &ContentPlace,
 ) -> kiri_core::Result<ContentFiles> {
     let (directory, manifest) = match (place.kind, &place.world) {
@@ -232,8 +233,8 @@ pub fn content_files(
             paths.instance_dir(id).join("shaderpacks.json"),
         ),
         (ContentKind::DataPack, world) => {
-            let world = world::find(paths, id, world.as_deref().unwrap_or_default())?;
-            let directory = paths.instance_saves_dir(id).join(world.directory);
+            let world = world::find(paths, id, side, world.as_deref().unwrap_or_default())?;
+            let directory = paths.instance_worlds_dir(id, side).join(world.directory);
             (
                 directory.join("datapacks"),
                 directory.join("kiri-datapacks.json"),
@@ -248,7 +249,11 @@ pub fn content_files(
     })
 }
 
-pub fn content_places(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<ContentPlace>> {
+pub fn content_places(
+    paths: &Paths,
+    id: &InstanceId,
+    side: Side,
+) -> kiri_core::Result<Vec<ContentPlace>> {
     let shared = [
         ContentKind::Mod,
         ContentKind::Plugin,
@@ -256,7 +261,7 @@ pub fn content_places(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<C
         ContentKind::ShaderPack,
     ]
     .map(|kind| ContentPlace { kind, world: None });
-    let datapacks = world::list(paths, id)?
+    let datapacks = world::list(paths, id, side)?
         .into_iter()
         .map(|world| ContentPlace {
             kind: ContentKind::DataPack,
@@ -266,14 +271,18 @@ pub fn content_places(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<C
 }
 
 /// Only warns when Modrinth cannot be asked, because the files work without it.
-pub async fn adopt_unmanaged(context: &Context, id: &InstanceId) -> Result<Vec<AdoptedContent>> {
+pub async fn adopt_unmanaged(
+    context: &Context,
+    id: &InstanceId,
+    side: Side,
+) -> Result<Vec<AdoptedContent>> {
     let theme = context.theme().current();
     let style = Style::stdout(&theme);
     let is_json = context.is_json();
     let (events, _receiver) = unbounded_channel();
     let mut results = Vec::new();
-    for place in content_places(context.paths(), id)? {
-        let files = content_files(context.paths(), id, &place)?;
+    for place in content_places(context.paths(), id, side)? {
+        let files = content_files(context.paths(), id, side, &place)?;
         let adopted = ModManager::new(context.client()?, files, &events)
             .adopt_unmanaged()
             .await;
@@ -378,7 +387,12 @@ async fn search(context: &Context, kind: ContentKind, query: &str) -> Result<()>
 fn list(context: &Context, place: &ContentPlace, instance_name: &str) -> Result<()> {
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, instance_name)?;
-    let listed = list_mods(&content_files(context.paths(), &instance.id, place)?)?;
+    let listed = list_mods(&content_files(
+        context.paths(),
+        &instance.id,
+        instance.side,
+        place,
+    )?)?;
     if context.is_json() {
         let items: Vec<ContentListItemJson> = listed
             .managed
@@ -474,7 +488,7 @@ async fn install(
     let summary = spawn_summary(receiver, theme.clone());
     let result = ModManager::new(
         context.client()?,
-        content_files(context.paths(), &instance.id, place)?,
+        content_files(context.paths(), &instance.id, instance.side, place)?,
         &events,
     )
     .install(project, version, &instance.version, loader)
@@ -498,7 +512,7 @@ async fn add(
     let (events, _receiver) = unbounded_channel();
     let outcome = ModManager::new(
         context.client()?,
-        content_files(context.paths(), &instance.id, place)?,
+        content_files(context.paths(), &instance.id, instance.side, place)?,
         &events,
     )
     .add_files(files)
@@ -554,7 +568,7 @@ async fn update(
     let summary = spawn_summary(receiver, theme.clone());
     let result = ModManager::new(
         context.client()?,
-        content_files(context.paths(), &instance.id, place)?,
+        content_files(context.paths(), &instance.id, instance.side, place)?,
         &events,
     )
     .update(project, &instance.version, loader)
@@ -652,7 +666,7 @@ fn toggle(
     let (events, _receiver) = unbounded_channel();
     let manager = ModManager::new(
         context.client()?,
-        content_files(context.paths(), &instance.id, place)?,
+        content_files(context.paths(), &instance.id, instance.side, place)?,
         &events,
     );
     let outcome = if enabled {
@@ -695,7 +709,7 @@ fn remove(
     let (events, _receiver) = unbounded_channel();
     let removed = ModManager::new(
         context.client()?,
-        content_files(context.paths(), &instance.id, place)?,
+        content_files(context.paths(), &instance.id, instance.side, place)?,
         &events,
     )
     .remove(project)?;
@@ -723,7 +737,13 @@ fn installed(kind: ContentKind, describe: fn(&str, bool) -> Option<String>) -> W
             .source
             .instance(ctx.get::<String>("instance"))
             .and_then(|instance| {
-                content_files(&ctx.source.paths, &instance.id, &place(ctx, kind)).ok()
+                content_files(
+                    &ctx.source.paths,
+                    &instance.id,
+                    instance.side,
+                    &place(ctx, kind),
+                )
+                .ok()
             })
             .and_then(|files| list_mods(&files).ok());
         let Some(listed) = listed else {

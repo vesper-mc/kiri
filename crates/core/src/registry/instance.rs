@@ -109,6 +109,7 @@ impl InstanceRegistry {
 
     pub fn duplicate(&mut self, source: &str, name: &str) -> Result<Instance> {
         let source = self.stored(source)?.clone();
+        let _stopped = require_stopped(&self.paths, &source)?;
         let source_dir = self.paths.instance_dir(&source.id);
         let _lock = lock_instance(&self.paths, &source, FileLock::shared)?;
         let duplicate = Instance {
@@ -127,6 +128,7 @@ impl InstanceRegistry {
 
     pub fn export(&self, source: &str, output: &Path) -> Result<usize> {
         let source = self.stored(source)?;
+        let _stopped = require_stopped(&self.paths, source)?;
         let source_dir = self.paths.instance_dir(&source.id);
         let _lock = lock_instance(&self.paths, source, FileLock::shared)?;
         let mut entries = ArchiveEntries::default();

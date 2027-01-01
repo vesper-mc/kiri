@@ -8,7 +8,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use kiri_command::{Command, Suggestion};
 use kiri_core::{
+    client,
     game_file::{self, GameFile, GameFileKind},
+    instance::Instance,
+    paths::Paths,
     registry::instance::InstanceRegistry,
     time::{iso8601_utc, utc_timestamp},
 };
@@ -18,7 +21,7 @@ use crate::{
     command::{
         Ctx, FilePath, Node, Words,
         action::{Action, GameFileAction},
-        instance_argument, open, print_listing,
+        client as client_command, instance_argument, open, print_listing,
         registry::find,
         string,
     },
@@ -61,6 +64,8 @@ struct GameFileViewJson {
 #[derive(Serialize)]
 struct GameFileExportJson<'a> {
     instance: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client: Option<&'a str>,
     file: String,
     path: String,
 }
@@ -70,9 +75,10 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
     let theme = context.theme().current();
     let is_json = context.is_json();
     match action {
-        GameFileAction::List { instance } => {
+        GameFileAction::List { instance, client } => {
             let stored = find(&instances, &instance)?;
-            let files = game_file::list(&context.paths().instance_game_dir(&stored.id), kind)?;
+            let dir = game_directory(context.paths(), stored, client.as_deref())?;
+            let files = game_file::list(&dir, kind)?;
             if is_json {
                 let items: Vec<GameFileJson> = files.iter().map(GameFileJson::from_file).collect();
                 return json::print(&items);
@@ -87,13 +93,14 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
                 .collect();
             print_listing(&rows, &format!("no {}s", kind.name()), &theme)?;
         }
-        GameFileAction::View { instance, file } => {
+        GameFileAction::View {
+            instance,
+            file,
+            client,
+        } => {
             let stored = find(&instances, &instance)?;
-            let found = game_file::find(
-                &context.paths().instance_game_dir(&stored.id),
-                kind,
-                file.as_deref(),
-            )?;
+            let dir = game_directory(context.paths(), stored, client.as_deref())?;
+            let found = game_file::find(&dir, kind, file.as_deref())?;
             if kind == GameFileKind::Screenshot {
                 open::open(&found.path)?;
                 if is_json {
@@ -121,13 +128,11 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
             instance,
             file,
             output,
+            client,
         } => {
             let stored = find(&instances, &instance)?;
-            let found = game_file::find(
-                &context.paths().instance_game_dir(&stored.id),
-                kind,
-                Some(&file),
-            )?;
+            let dir = game_directory(context.paths(), stored, client.as_deref())?;
+            let found = game_file::find(&dir, kind, Some(&file))?;
             let output = match output {
                 Some(directory) if directory.is_dir() => directory.join(&found.name),
                 Some(output) => output,
@@ -142,6 +147,7 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
             if is_json {
                 return json::print(&GameFileExportJson {
                     instance: &stored.name,
+                    client: client.as_deref(),
                     file: found.name,
                     path: path_string(&output),
                 });
@@ -161,6 +167,17 @@ pub fn execute(context: &Context, kind: GameFileKind, action: GameFileAction) ->
     Ok(())
 }
 
+fn game_directory(
+    paths: &Paths,
+    instance: &Instance,
+    client: Option<&str>,
+) -> kiri_core::Result<PathBuf> {
+    match client {
+        Some(client) => client::directory(paths, &instance.id, client),
+        None => Ok(paths.instance_game_dir(&instance.id)),
+    }
+}
+
 fn modified_seconds(file: &GameFile) -> u64 {
     file.modified
         .duration_since(UNIX_EPOCH)
@@ -178,10 +195,11 @@ fn modified_iso(file: &GameFile) -> String {
 fn file_names(kind: GameFileKind) -> Words {
     Words::new()
         .suggests(move |ctx: Ctx| {
+            let client = ctx.try_get::<String>("client").map(String::as_str);
             ctx.source
                 .instance(ctx.get::<String>("instance"))
-                .map(|instance| ctx.source.paths.instance_game_dir(&instance.id))
-                .and_then(|game_dir| game_file::list(&game_dir, kind).ok())
+                .and_then(|instance| game_directory(&ctx.source.paths, instance, client).ok())
+                .and_then(|dir| game_file::list(&dir, kind).ok())
                 .unwrap_or_default()
                 .into_iter()
                 .map(|file| {
@@ -220,20 +238,46 @@ pub(crate) fn screenshot_command() -> Node {
     .alias("screenshots")
 }
 
+fn client_arg(attach: impl FnOnce(Node) -> Node) -> Node {
+    Command::literal("--client")
+        .help("Read files of an isolated client")
+        .then(attach(
+            Command::arg("client", client_command::client_names()).help("Client name"),
+        ))
+}
+
+fn client_flag(executes: impl Fn(Ctx) -> Action + 'static) -> Node {
+    client_arg(|node| node.executes(move |ctx| Ok(executes(ctx))))
+}
+
 fn command(name: &str, kind: GameFileKind, help: &str) -> Node {
-    let viewing = move |ctx: Ctx, file| {
-        let instance = string(ctx, "instance");
-        Action::GameFile(kind, GameFileAction::View { instance, file })
+    let listing = move |ctx: Ctx, client| {
+        Action::GameFile(
+            kind,
+            GameFileAction::List {
+                instance: string(ctx, "instance"),
+                client,
+            },
+        )
     };
-    let exporting = move |ctx: Ctx, output| {
-        let instance = string(ctx, "instance");
-        let file = string(ctx, "file");
+    let viewing = move |ctx: Ctx, file, client| {
+        Action::GameFile(
+            kind,
+            GameFileAction::View {
+                instance: string(ctx, "instance"),
+                file,
+                client,
+            },
+        )
+    };
+    let exporting = move |ctx: Ctx, output, client| {
         Action::GameFile(
             kind,
             GameFileAction::Export {
-                instance,
-                file,
+                instance: string(ctx, "instance"),
+                file: string(ctx, "file"),
                 output,
+                client,
             },
         )
     };
@@ -243,10 +287,13 @@ fn command(name: &str, kind: GameFileKind, help: &str) -> Node {
             Command::literal("list")
                 .alias("ls")
                 .help("List them, newest first")
-                .then(instance_argument().executes(move |ctx| {
-                    let instance = string(ctx, "instance");
-                    Ok(Action::GameFile(kind, GameFileAction::List { instance }))
-                })),
+                .then(
+                    instance_argument()
+                        .executes(move |ctx| Ok(listing(ctx, None)))
+                        .then(client_flag(move |ctx| {
+                            listing(ctx, Some(string(ctx, "client")))
+                        })),
+                ),
         )
         .then(
             Command::literal("view")
@@ -254,31 +301,103 @@ fn command(name: &str, kind: GameFileKind, help: &str) -> Node {
                 .help("Show the newest, or the given one")
                 .then(
                     instance_argument()
-                        .executes(move |ctx| Ok(viewing(ctx, None)))
+                        .executes(move |ctx| Ok(viewing(ctx, None, None)))
                         .then(
                             Command::arg("file", file_names(kind))
                                 .help("File name")
-                                .executes(move |ctx| Ok(viewing(ctx, Some(string(ctx, "file"))))),
-                        ),
+                                .executes(move |ctx| {
+                                    Ok(viewing(ctx, Some(string(ctx, "file")), None))
+                                })
+                                .then(client_flag(move |ctx| {
+                                    viewing(
+                                        ctx,
+                                        Some(string(ctx, "file")),
+                                        Some(string(ctx, "client")),
+                                    )
+                                })),
+                        )
+                        .then(client_arg(|node| {
+                            node.executes(move |ctx| {
+                                Ok(viewing(ctx, None, Some(string(ctx, "client"))))
+                            })
+                            .then(
+                                Command::arg("file", file_names(kind))
+                                    .help("File name")
+                                    .executes(move |ctx| {
+                                        Ok(viewing(
+                                            ctx,
+                                            Some(string(ctx, "file")),
+                                            Some(string(ctx, "client")),
+                                        ))
+                                    }),
+                            )
+                        })),
                 ),
         )
         .then(
             Command::literal("export")
                 .help("Copy one out of the instance")
                 .then(
-                    instance_argument().then(
-                        Command::arg("file", file_names(kind))
-                            .help("File name")
-                            .executes(move |ctx| Ok(exporting(ctx, None)))
-                            .then(
-                                Command::arg("output", FilePath)
-                                    .help("Optional file or directory to write to")
+                    instance_argument()
+                        .then(
+                            Command::arg("file", file_names(kind))
+                                .help("File name")
+                                .executes(move |ctx| Ok(exporting(ctx, None, None)))
+                                .then(
+                                    Command::arg("output", FilePath)
+                                        .help("Optional file or directory to write to")
+                                        .executes(move |ctx| {
+                                            let output = PathBuf::from(string(ctx, "output"));
+                                            Ok(exporting(ctx, Some(output), None))
+                                        })
+                                        .then(client_flag(move |ctx| {
+                                            let output = PathBuf::from(string(ctx, "output"));
+                                            exporting(
+                                                ctx,
+                                                Some(output),
+                                                Some(string(ctx, "client")),
+                                            )
+                                        })),
+                                )
+                                .then(client_arg(|node| {
+                                    node.executes(move |ctx| {
+                                        Ok(exporting(ctx, None, Some(string(ctx, "client"))))
+                                    })
+                                    .then(
+                                        Command::arg("output", FilePath)
+                                            .help("Optional file or directory to write to")
+                                            .executes(move |ctx| {
+                                                let output = PathBuf::from(string(ctx, "output"));
+                                                Ok(exporting(
+                                                    ctx,
+                                                    Some(output),
+                                                    Some(string(ctx, "client")),
+                                                ))
+                                            }),
+                                    )
+                                })),
+                        )
+                        .then(client_arg(|node| {
+                            node.then(
+                                Command::arg("file", file_names(kind))
+                                    .help("File name")
                                     .executes(move |ctx| {
-                                        let output = PathBuf::from(string(ctx, "output"));
-                                        Ok(exporting(ctx, Some(output)))
-                                    }),
-                            ),
-                    ),
+                                        Ok(exporting(ctx, None, Some(string(ctx, "client"))))
+                                    })
+                                    .then(
+                                        Command::arg("output", FilePath)
+                                            .help("Optional file or directory to write to")
+                                            .executes(move |ctx| {
+                                                let output = PathBuf::from(string(ctx, "output"));
+                                                Ok(exporting(
+                                                    ctx,
+                                                    Some(output),
+                                                    Some(string(ctx, "client")),
+                                                ))
+                                            }),
+                                    ),
+                            )
+                        })),
                 ),
         )
 }

@@ -3,6 +3,7 @@ use std::{collections::HashSet, path::PathBuf};
 use anyhow::Result;
 use kiri_command::Command;
 use kiri_core::{instance::InstanceId, paths::Paths, registry::instance::InstanceRegistry};
+use kiri_meta::side::Side;
 use kiri_mods::{manifest::ModManifest, store::Store};
 use kiri_registry::PersistedRegistry;
 use serde::Serialize;
@@ -27,14 +28,19 @@ struct CleanJson {
 pub fn execute(context: &Context) -> Result<()> {
     let paths = context.paths();
     let registry = InstanceRegistry::load(paths)?;
-    let ids = registry
+    let targets = registry
         .entries()
         .iter()
-        .map(|instance| &instance.id)
-        .chain(registry.unreadable().iter().map(|broken| &broken.id));
+        .map(|instance| (&instance.id, instance.side))
+        .chain(
+            registry
+                .unreadable()
+                .iter()
+                .flat_map(|broken| [(&broken.id, Side::Client), (&broken.id, Side::Server)]),
+        );
     let mut used = HashSet::new();
-    for id in ids {
-        for manifest in manifests(paths, id)? {
+    for (id, side) in targets {
+        for manifest in manifests(paths, id, side)? {
             let manifest = ModManifest::load(&manifest)?;
             used.extend(
                 manifest
@@ -63,10 +69,10 @@ pub fn execute(context: &Context) -> Result<()> {
     Ok(())
 }
 
-fn manifests(paths: &Paths, id: &InstanceId) -> kiri_core::Result<Vec<PathBuf>> {
-    content_places(paths, id)?
+fn manifests(paths: &Paths, id: &InstanceId, side: Side) -> kiri_core::Result<Vec<PathBuf>> {
+    content_places(paths, id, side)?
         .iter()
-        .map(|place| content_files(paths, id, place).map(|files| files.manifest))
+        .map(|place| content_files(paths, id, side, place).map(|files| files.manifest))
         .collect()
 }
 

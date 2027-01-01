@@ -860,3 +860,115 @@ fn shell_mode_and_errors_respect_json_contract() {
     );
     assert_eq!(mixed[1], "default (bundled)");
 }
+
+#[test]
+fn clients_and_client_game_files_emit_json() {
+    let data_home = data_home_with_installable_version("cli-json-clients");
+    json_line(&data_home, &["instance", "add", "main", "1.0", "--json"]);
+    assert_eq!(
+        json_line(&data_home, &["client", "list", "main", "--json"]),
+        json!([])
+    );
+
+    let paths = kiri_core::paths::Paths::new(data_home.join("kiri"));
+    let instance = stored(&paths, "main");
+    let alice_dir = kiri_core::client::prepare_directory(&paths, &instance, "Alice").unwrap();
+    let clients = json_line(&data_home, &["client", "list", "main", "--json"]);
+    assert_eq!(
+        clients,
+        json!([{"name": "Alice", "gameDirectory": alice_dir}])
+    );
+
+    for (kind, dir, filename, body) in [
+        ("log", "logs", "latest.log", "alice log\n"),
+        ("crash", "crash-reports", "crash-1.txt", "alice crash\n"),
+        ("screenshot", "screenshots", "shot.png", "png"),
+    ] {
+        let folder = alice_dir.join(dir);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(filename), body).unwrap();
+        let listed = json_line(
+            &data_home,
+            &[kind, "list", "main", "--client", "Alice", "--json"],
+        );
+        assert_eq!(listed[0]["name"], filename);
+        if kind != "screenshot" {
+            let viewed = json_line(
+                &data_home,
+                &[kind, "view", "main", "--client", "Alice", "--json"],
+            );
+            assert_eq!(viewed["content"], body);
+        }
+
+        let target = data_home.join(format!("client-{filename}"));
+        let exported = json_line(
+            &data_home,
+            &[
+                kind,
+                "export",
+                "main",
+                filename,
+                target.to_str().unwrap(),
+                "--client",
+                "Alice",
+                "--json",
+            ],
+        );
+        assert_eq!(exported["instance"], "main");
+        assert_eq!(exported["client"], "Alice");
+        assert_eq!(exported["file"], filename);
+        assert_eq!(exported["path"], target.to_string_lossy().as_ref());
+    }
+
+    assert_eq!(
+        json_line(
+            &data_home,
+            &["client", "remove", "main", "Alice", "--yes", "--json"]
+        ),
+        json!({"instance": "main", "removed": "Alice"})
+    );
+}
+
+#[test]
+fn server_worlds_backups_and_datapacks_emit_json() {
+    let data_home = data_home_with_installable_version("cli-json-server-worlds");
+    json_line(
+        &data_home,
+        &["instance", "add-server", "srv", "1.0", "--json"],
+    );
+    let world_dir = instance_dir(&data_home, "srv").join(".minecraft/world");
+    fs::create_dir_all(&world_dir).unwrap();
+    fs::write(world_dir.join("level.dat"), LEVEL_DAT).unwrap();
+
+    assert_eq!(
+        json_line(&data_home, &["world", "list", "srv", "--json"]),
+        json!([{"directory": "world", "name": "survival"}])
+    );
+
+    let dp = data_home.join("dp.zip");
+    fs::write(&dp, "dp").unwrap();
+    let added = json_line(
+        &data_home,
+        &[
+            "datapack",
+            "add",
+            "srv",
+            "world",
+            dp.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(added[0]["slug"], "dp");
+    let listed = json_line(&data_home, &["datapack", "list", "srv", "world", "--json"]);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    let created = json_line(
+        &data_home,
+        &[
+            "backup", "world", "create", "srv", "world", "snap", "--json",
+        ],
+    );
+    assert_eq!(created["instance"], "srv");
+    assert_eq!(created["world"], "world");
+    assert_eq!(created["name"], "snap");
+}

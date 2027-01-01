@@ -14,11 +14,22 @@ use kiri_core::{
     paths::Paths,
     registry::instance::InstanceRegistry,
 };
+use kiri_meta::side::Side;
 use kiri_registry::PersistedRegistry;
 
 fn seed_instance(paths: &Paths, name: &str) {
     let mut registry = InstanceRegistry::load(paths).unwrap();
     registry.add(Instance::new(name, "1.20.1")).unwrap();
+}
+
+fn seed_server(paths: &Paths, name: &str) {
+    let mut registry = InstanceRegistry::load(paths).unwrap();
+    registry
+        .add(Instance {
+            side: Side::Server,
+            ..Instance::new(name, "1.20.1")
+        })
+        .unwrap();
 }
 
 #[test]
@@ -342,4 +353,96 @@ fn config_is_not_restored_into_a_running_instance() {
 
     assert!(matches!(restored, Err(Error::InstanceRunning { .. })));
     assert_eq!(fs::read_to_string(options).unwrap(), "fov:2");
+}
+
+#[test]
+fn running_instance_blocks_world_and_config_backups() {
+    let paths = Paths::new(common::fresh_dir("backup_running_create"));
+    seed_instance(&paths, "main");
+    let instance = common::stored(&paths, "main");
+    let world_dir = paths.instance_saves_dir(&instance.id).join("world");
+    fs::create_dir_all(&world_dir).unwrap();
+    fs::write(world_dir.join("level.dat"), "level").unwrap();
+    fs::write(paths.instance_options(&instance.id), "fov:1").unwrap();
+    let _running = hold_while_running(&paths, &instance).unwrap();
+
+    assert!(matches!(
+        backup_world(&paths, &instance, "world", Some("snap")),
+        Err(Error::InstanceRunning { .. })
+    ));
+    assert!(matches!(
+        backup_config(&paths, &instance, Some("cfg")),
+        Err(Error::InstanceRunning { .. })
+    ));
+}
+
+#[test]
+fn server_world_backup_and_restore_work_and_protect_non_world_dirs() {
+    let paths = Paths::new(common::fresh_dir("backup_server_world"));
+    seed_server(&paths, "srv");
+    let server = common::stored(&paths, "srv");
+    let game_dir = paths.instance_game_dir(&server.id);
+    let world_dir = game_dir.join("world");
+    let mods_dir = game_dir.join("mods");
+    fs::create_dir_all(&world_dir).unwrap();
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(world_dir.join("level.dat"), "server-level").unwrap();
+    fs::write(mods_dir.join("mod.jar"), "jar").unwrap();
+
+    assert!(matches!(
+        backup_world(&paths, &server, "mods", None),
+        Err(Error::NotFound { what: "world", .. })
+    ));
+
+    let backed_up = backup_world(&paths, &server, "world", Some("snap")).unwrap();
+    assert_eq!(backed_up.files, 1);
+
+    let mods_backup_dir = paths.world_backups_dir(&server.id, "mods").unwrap();
+    fs::create_dir_all(&mods_backup_dir).unwrap();
+    fs::write(
+        mods_backup_dir.join("bad.zip"),
+        common::zip_bytes(&[("level.dat", "bad")]),
+    )
+    .unwrap();
+    assert!(matches!(
+        restore_world(&paths, &server, "mods", "bad"),
+        Err(Error::NotAWorld { .. })
+    ));
+    assert!(mods_dir.join("mod.jar").is_file());
+
+    fs::write(world_dir.join("level.dat"), "edited").unwrap();
+    restore_world(&paths, &server, "world", "snap").unwrap();
+    assert_eq!(
+        fs::read_to_string(world_dir.join("level.dat")).unwrap(),
+        "server-level"
+    );
+
+    fs::remove_dir_all(&world_dir).unwrap();
+    restore_world(&paths, &server, "world", "snap").unwrap();
+    assert_eq!(
+        fs::read_to_string(world_dir.join("level.dat")).unwrap(),
+        "server-level"
+    );
+}
+
+#[test]
+fn server_config_backup_captures_server_properties() {
+    let paths = Paths::new(common::fresh_dir("backup_server_config"));
+    seed_server(&paths, "srv");
+    seed_server(&paths, "other");
+    let server = common::stored(&paths, "srv");
+    let other = common::stored(&paths, "other");
+    fs::write(
+        paths.instance_server_properties(&server.id),
+        "server-port=25570\n",
+    )
+    .unwrap();
+
+    let created = backup_config(&paths, &server, Some("srv-cfg")).unwrap();
+    assert_eq!(created.files, 1);
+    restore_config(&paths, "srv-cfg", &other).unwrap();
+    assert_eq!(
+        fs::read_to_string(paths.instance_server_properties(&other.id)).unwrap(),
+        "server-port=25570\n"
+    );
 }

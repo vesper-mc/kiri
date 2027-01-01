@@ -116,11 +116,15 @@ pub struct Context<'a, S, O> {
 
 impl<'a, S, O> Context<'a, S, O> {
     pub fn get<T: 'static>(&self, name: &str) -> &T {
+        self.try_get(name)
+            .unwrap_or_else(|| panic!("no argument `{name}` of this type"))
+    }
+
+    pub fn try_get<T: 'static>(&self, name: &str) -> Option<&T> {
         self.args
             .iter()
             .find(|(arg, _)| *arg == name)
             .and_then(|(_, value)| value.downcast_ref())
-            .unwrap_or_else(|| panic!("no argument `{name}` of this type"))
     }
 
     pub fn commands(&self) -> &'a CommandManager<S, O> {

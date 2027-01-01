@@ -1090,8 +1090,17 @@ fn a_running_instance_is_neither_removed_nor_cleared() {
         registry.clear(),
         Err(Error::InstanceRunning { .. })
     ));
+    assert!(matches!(
+        registry.duplicate("played", "copy"),
+        Err(Error::InstanceRunning { .. })
+    ));
+    assert!(matches!(
+        registry.export("played", &paths.root().join("played.zip")),
+        Err(Error::InstanceRunning { .. })
+    ));
     assert_eq!(names(&registry), ["idle", "played"]);
     assert!(paths.instance_dir(&played.id).is_dir());
+    assert!(!paths.root().join("played.zip").exists());
 
     drop(running);
     assert_eq!(registry.clear().unwrap(), 2);

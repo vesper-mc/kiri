@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use directories::ProjectDirs;
 use kiri_fs::FileManager;
 use kiri_loader::LoaderPaths;
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 
 use crate::{
     error::{Error, Result},
@@ -155,6 +155,10 @@ impl Paths {
         self.root.get(["instances", id.as_str(), ".minecraft"])
     }
 
+    pub fn instance_clients_dir(&self, id: &InstanceId) -> PathBuf {
+        self.root.get(["instances", id.as_str(), "clients"])
+    }
+
     pub fn instance_client_dir(&self, id: &InstanceId, client: &str) -> Result<PathBuf> {
         let client = kiri_fs::safe_segment(client)?;
         Ok(self.root.get(["instances", id.as_str(), "clients", client]))
@@ -186,6 +190,13 @@ impl Paths {
     pub fn instance_saves_dir(&self, id: &InstanceId) -> PathBuf {
         self.root
             .get(["instances", id.as_str(), ".minecraft", "saves"])
+    }
+
+    pub fn instance_worlds_dir(&self, id: &InstanceId, side: Side) -> PathBuf {
+        match side {
+            Side::Client => self.instance_saves_dir(id),
+            Side::Server => self.instance_game_dir(id),
+        }
     }
 
     pub fn default_options(&self) -> PathBuf {

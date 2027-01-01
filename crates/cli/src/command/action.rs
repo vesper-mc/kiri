@@ -30,6 +30,7 @@ pub enum Action {
     Backup(BackupAction),
     Content(ContentPlace, ContentAction),
     World(WorldAction),
+    Client(ClientAction),
     Clean,
     Server(ServerAction),
     Options(OptionsAction),
@@ -242,6 +243,18 @@ pub enum WorldAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientAction {
+    List {
+        instance: String,
+    },
+    Remove {
+        instance: String,
+        client: String,
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerAction {
     List {
         instance: String,
@@ -284,15 +297,18 @@ pub enum ConfigFileAction {
 pub enum GameFileAction {
     List {
         instance: String,
+        client: Option<String>,
     },
     View {
         instance: String,
         file: Option<String>,
+        client: Option<String>,
     },
     Export {
         instance: String,
         file: String,
         output: Option<PathBuf>,
+        client: Option<String>,
     },
 }
 

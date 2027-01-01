@@ -235,15 +235,215 @@ fn the_options_of_a_server_are_its_properties() {
     assert!(stderr(&default).contains("server is a server"));
 }
 
+const LEVEL_DAT: &[u8] = &[
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96, 224,
+    244, 73, 45, 75, 205, 241, 75, 204, 77, 101, 224, 40, 46, 45, 42, 203, 44, 75, 204, 97, 96, 0,
+    0, 22, 87, 195, 53, 34, 0, 0, 0,
+];
+
 #[test]
-fn a_migration_does_not_pretend_to_back_up_the_world_of_a_server() {
+fn a_server_migration_backs_up_its_world_and_properties() {
     let data_home = data_home_with_server("cli-server-migrate-backup");
+    let world_dir = instance_dir(&data_home, "server").join(".minecraft/world");
+    fs::create_dir_all(&world_dir).unwrap();
+    fs::write(world_dir.join("level.dat"), LEVEL_DAT).unwrap();
 
     let output = kiri_in(
         &data_home,
         &["instance", "migrate", "server", "1.0", "--backup"],
     );
 
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("does not cover the world of a server"));
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("backed up world"));
+    assert!(out.contains("backed up config"));
+}
+
+#[test]
+fn a_running_instance_blocks_backups_exports_and_copies() {
+    let data_home = data_home_with_game("cli-running-safeguards", "echo ready; read -r _");
+    let world_dir = instance_dir(&data_home, "main").join(".minecraft/saves/world");
+    fs::create_dir_all(&world_dir).unwrap();
+    fs::write(world_dir.join("level.dat"), LEVEL_DAT).unwrap();
+    fs::write(
+        instance_dir(&data_home, "main").join(".minecraft/options.txt"),
+        "fov:1.0\n",
+    )
+    .unwrap();
+    let mut running = start(&data_home, &["launch", "main", "--json"]);
+    let mut info = String::new();
+    BufReader::new(running.stdout.as_mut().unwrap())
+        .read_line(&mut info)
+        .unwrap();
+
+    let world_zip = data_home.join("world.zip");
+    let inst_zip = data_home.join("inst.zip");
+    let pack = data_home.join("pack.mrpack");
+    let checks = [
+        vec!["backup", "world", "create", "main", "world"],
+        vec!["backup", "config", "create", "main"],
+        vec![
+            "world",
+            "export",
+            "main",
+            "world",
+            world_zip.to_str().unwrap(),
+        ],
+        vec!["world", "copy", "main", "world", "main", "copy"],
+        vec!["instance", "duplicate", "main", "dup"],
+        vec!["instance", "export", "main", inst_zip.to_str().unwrap()],
+        vec!["modpack", "export", "main", pack.to_str().unwrap()],
+    ];
+    for args in checks {
+        let output = kiri_in(&data_home, &args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr(&output).contains("is running"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+
+    running.stdin.take().unwrap().write_all(b"\n").unwrap();
+    assert!(running.wait().unwrap().success());
+}
+
+#[test]
+fn client_lifecycle_lists_reads_game_files_and_protects_running_clients() {
+    let data_home = data_home_with_game("cli-client-lifecycle", "echo ready; read -r _");
+    let mut running = start(
+        &data_home,
+        &["launch", "main", "--client", "Alice", "--json"],
+    );
+    let mut line = String::new();
+    BufReader::new(running.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+
+    let alice_dir = data_home_clients(&data_home).join("Alice");
+    for (dir, file, body) in [
+        ("logs", "latest.log", "alice log\n"),
+        ("crash-reports", "crash-1.txt", "alice crash\n"),
+        ("screenshots", "shot.png", "png"),
+    ] {
+        fs::create_dir_all(alice_dir.join(dir)).unwrap();
+        fs::write(alice_dir.join(dir).join(file), body).unwrap();
+    }
+
+    let listed = kiri_in(&data_home, &["client", "list", "main"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(stdout(&listed).trim(), "Alice");
+
+    let log_view = kiri_in(&data_home, &["log", "view", "main", "--client", "Alice"]);
+    assert!(log_view.status.success(), "{}", stderr(&log_view));
+    assert_eq!(stdout(&log_view), "alice log\n");
+
+    let crash_view = kiri_in(&data_home, &["crash", "view", "main", "--client", "Alice"]);
+    assert!(crash_view.status.success(), "{}", stderr(&crash_view));
+    assert_eq!(stdout(&crash_view), "alice crash\n");
+
+    let shot_out = data_home.join("shot.png");
+    let shot_export = kiri_in(
+        &data_home,
+        &[
+            "screenshot",
+            "export",
+            "main",
+            "shot.png",
+            shot_out.to_str().unwrap(),
+            "--client",
+            "Alice",
+        ],
+    );
+    assert!(shot_export.status.success(), "{}", stderr(&shot_export));
+    assert_eq!(fs::read_to_string(shot_out).unwrap(), "png");
+
+    let blocked = kiri_in(&data_home, &["client", "remove", "main", "Alice", "--yes"]);
+    assert!(!blocked.status.success());
+    assert!(stderr(&blocked).contains("already running"));
+
+    running.stdin.take().unwrap().write_all(b"\n").unwrap();
+    assert!(running.wait().unwrap().success());
+
+    let removed = kiri_in(&data_home, &["client", "remove", "main", "Alice", "--yes"]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    let empty = kiri_in(&data_home, &["client", "list", "main"]);
+    assert!(stdout(&empty).contains("no clients"));
+}
+
+#[test]
+fn server_worlds_backups_and_datapacks_work_end_to_end() {
+    let data_home = data_home_with_server("cli-server-world-e2e");
+    let source = data_home.join("source-map");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("level.dat"), LEVEL_DAT).unwrap();
+
+    let imported = kiri_in(
+        &data_home,
+        &["world", "import", "server", source.to_str().unwrap()],
+    );
+    assert!(imported.status.success(), "{}", stderr(&imported));
+
+    let world_dir = instance_dir(&data_home, "server").join(".minecraft/world");
+    assert!(world_dir.join("level.dat").is_file());
+
+    let listed = kiri_in(&data_home, &["world", "list", "server"]);
+    assert!(stdout(&listed).contains("world"));
+    assert!(stdout(&listed).contains("survival"));
+
+    let exported = data_home.join("srv-world.zip");
+    let export_out = kiri_in(
+        &data_home,
+        &[
+            "world",
+            "export",
+            "server",
+            "world",
+            exported.to_str().unwrap(),
+        ],
+    );
+    assert!(export_out.status.success(), "{}", stderr(&export_out));
+    assert!(exported.is_file());
+
+    let copy_out = kiri_in(
+        &data_home,
+        &["world", "copy", "server", "world", "server", "alt"],
+    );
+    assert!(copy_out.status.success(), "{}", stderr(&copy_out));
+    let rename_out = kiri_in(
+        &data_home,
+        &["world", "rename", "server", "alt", "BackupCopy"],
+    );
+    assert!(rename_out.status.success(), "{}", stderr(&rename_out));
+
+    let dp = data_home.join("pack.zip");
+    fs::write(&dp, "dp").unwrap();
+    let dp_add = kiri_in(
+        &data_home,
+        &["datapack", "add", "server", "world", dp.to_str().unwrap()],
+    );
+    assert!(dp_add.status.success(), "{}", stderr(&dp_add));
+    let dp_list = kiri_in(&data_home, &["datapack", "list", "server", "world"]);
+    assert!(stdout(&dp_list).contains("pack"));
+
+    let bak = kiri_in(
+        &data_home,
+        &["backup", "world", "create", "server", "world", "snap"],
+    );
+    assert!(bak.status.success(), "{}", stderr(&bak));
+    let bak_list = kiri_in(&data_home, &["backup", "world", "list", "server"]);
+    assert!(stdout(&bak_list).contains("snap"));
+
+    let rm = kiri_in(&data_home, &["world", "remove", "server", "world", "--yes"]);
+    assert!(rm.status.success(), "{}", stderr(&rm));
+    assert!(!world_dir.exists());
+
+    let restore = kiri_in(
+        &data_home,
+        &[
+            "backup", "world", "restore", "server", "world", "snap", "--yes",
+        ],
+    );
+    assert!(restore.status.success(), "{}", stderr(&restore));
+    assert!(world_dir.join("level.dat").is_file());
 }

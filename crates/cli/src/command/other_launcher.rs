@@ -115,7 +115,7 @@ pub async fn import(
         );
     }
 
-    let adopted = adopt_unmanaged(context, &imported.id).await?;
+    let adopted = adopt_unmanaged(context, &imported.id, imported.side).await?;
     if context.is_json() {
         return json::print(&ImportFromJson {
             instance: InstanceJson::from_instance(&imported, context.paths()),

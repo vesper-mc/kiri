@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use kiri_command::{Argument, Command, Many, Reader, Suggestion, U32, Word, quote_argv};
 use kiri_core::{
     Error as CoreError, backup, dedicated_server,
@@ -817,10 +817,6 @@ async fn migrate(
     args: MigrateArgs,
 ) -> Result<()> {
     let existing = find(&registry, &args.instance)?.clone();
-    if args.backup && existing.side.is_server() {
-        bail!("--backup does not cover the world of a server; copy it yourself first");
-    }
-
     if let Some(target) = &args.to {
         instance::validate_name(target)?;
         if registry.entries().get(target).is_some() {
@@ -901,17 +897,16 @@ async fn migrate(
         return Ok(());
     }
 
-    let _stopped = args
-        .to
-        .is_none()
-        .then(|| require_stopped(context.paths(), &existing))
-        .transpose()?;
+    if args.to.is_some() {
+        let _ = require_stopped(context.paths(), &existing)?;
+    }
+
     let backups = if args.backup {
         let paths = context.paths().clone();
         let source = existing.clone();
         let (world_backups, config_backup) = tokio::task::spawn_blocking(move || {
             let mut worlds = Vec::new();
-            for world in world::list(&paths, &source.id)? {
+            for world in world::list(&paths, &source.id, source.side)? {
                 let result = backup::backup_world(&paths, &source, &world.directory, None)?;
                 worlds.push((world.name, result.name));
             }
@@ -957,6 +952,12 @@ async fn migrate(
     } else {
         None
     };
+
+    let _stopped = args
+        .to
+        .is_none()
+        .then(|| require_stopped(context.paths(), &existing))
+        .transpose()?;
 
     let vanilla = install(context, &args.version, existing.side, status).await?;
     let installed_loader = install_loader(
@@ -1084,8 +1085,8 @@ async fn plan_content_migrations(
 ) -> Result<Vec<ContentMigration>> {
     let (events, _receiver) = unbounded_channel();
     let mut migrations = Vec::new();
-    for place in content_places(context.paths(), &instance.id)? {
-        let files = content_files(context.paths(), &instance.id, &place)?;
+    for place in content_places(context.paths(), &instance.id, instance.side)? {
+        let files = content_files(context.paths(), &instance.id, instance.side, &place)?;
         let plan = ModManager::new(context.client()?, files, &events)
             .plan_migration(version, loader)
             .await?;
@@ -1120,7 +1121,12 @@ async fn apply_content_migration(
     let summary = spawn_summary(receiver, theme.clone());
     let result = ModManager::new(
         context.client()?,
-        content_files(context.paths(), &instance.id, &migration.place)?,
+        content_files(
+            context.paths(),
+            &instance.id,
+            instance.side,
+            &migration.place,
+        )?,
         &events,
     )
     .apply_migration(&migration.plan, migration.incompatible_action)

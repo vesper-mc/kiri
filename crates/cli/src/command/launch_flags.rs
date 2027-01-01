@@ -2,6 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use kiri_command::{Argument, Reader, Suggestion};
 use kiri_core::{
+    client,
     instance::{QuickPlay, Resolution},
     launch::{LaunchOptions, ResolutionOverride, headless::HeadlessMode},
 };
@@ -205,10 +206,18 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
         Ok(parsed)
     }
 
-    fn suggest(&self, typed: &str, _: Ctx, out: &mut Vec<Suggestion>) {
+    fn suggest(&self, typed: &str, ctx: Ctx, out: &mut Vec<Suggestion>) {
         let state = scan_state(typed);
         match state.expecting {
             Expecting::Flag => suggest_flags(&state, out),
+            Expecting::Client => {
+                let clients = ctx
+                    .try_get::<String>("instance")
+                    .and_then(|name| ctx.source.instance(name))
+                    .and_then(|instance| client::list(&ctx.source.paths, &instance.id).ok())
+                    .unwrap_or_default();
+                out.extend(clients.into_iter().map(Suggestion::new));
+            }
             Expecting::HeadlessMode => {
                 out.extend(
                     HEADLESS_MODES
@@ -335,6 +344,7 @@ fn parse_time_limit(raw: &str) -> Result<Duration, String> {
 #[derive(Clone, Copy)]
 enum Expecting {
     Flag,
+    Client,
     HeadlessMode,
     ResolutionFirst,
     QuickPlayPath,
@@ -438,7 +448,11 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                 state.player |= matches!(complete[index].0.as_str(), "--player" | "--client");
                 state.time_limit |= complete[index].0 == "--time-limit";
                 if index + 1 >= complete.len() {
-                    state.expecting = Expecting::Value;
+                    state.expecting = if complete[index].0 == "--client" {
+                        Expecting::Client
+                    } else {
+                        Expecting::Value
+                    };
                     return state;
                 }
                 index += 2;

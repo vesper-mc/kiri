@@ -123,7 +123,7 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
         } => {
             let stored = find(&instances, &instance)?.clone();
             let instance_name = stored.name.clone();
-            let world = world::find(context.paths(), &stored.id, &world)?.directory;
+            let world = world::find(context.paths(), &stored.id, stored.side, &world)?.directory;
             let paths = context.paths().clone();
             let world_name = world.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -266,7 +266,7 @@ async fn execute_world(context: &Context, action: WorldBackupAction) -> Result<(
         } => {
             let stored = find(&instances, &instance)?.clone();
             let instance_name = stored.name.clone();
-            let existing = world::find(context.paths(), &stored.id, &world).ok();
+            let existing = world::find(context.paths(), &stored.id, stored.side, &world).ok();
             let will_replace = existing.is_some();
             let world = existing.map_or(world, |found| found.directory);
             if will_replace && !yes {
@@ -493,7 +493,7 @@ fn worlds_and_backed_up_worlds() -> Words {
         let Some(instance) = ctx.source.instance(ctx.get::<String>("instance")) else {
             return Vec::new();
         };
-        if let Ok(worlds) = world::list(&ctx.source.paths, &instance.id) {
+        if let Ok(worlds) = world::list(&ctx.source.paths, &instance.id, instance.side) {
             names.extend(worlds.into_iter().map(|world| world.directory));
         }
 

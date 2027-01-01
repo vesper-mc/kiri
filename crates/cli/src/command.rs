@@ -3,6 +3,7 @@ pub mod action;
 pub mod backup;
 pub mod candidates;
 pub mod clean;
+pub mod client;
 pub mod config_file;
 pub mod confirm;
 pub mod content;
@@ -57,6 +58,7 @@ pub fn build() -> Commands {
         launch(),
         instance::command(),
         world::command(),
+        client::command(),
         backup::command(),
         content::mod_command(),
         content::plugin_command(),

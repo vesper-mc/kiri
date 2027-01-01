@@ -9,6 +9,7 @@ use anyhow::Result;
 use kiri_command::{Command, Many, Word};
 use kiri_core::{
     Error as CoreError,
+    game_lock::require_stopped,
     instance::Instance,
     registry::instance::{InstanceRegistry, validate_name},
     time::StopWatch,
@@ -155,7 +156,7 @@ async fn import_archive(
         );
     }
 
-    let adopted = adopt_unmanaged(context, &id).await?;
+    let adopted = adopt_unmanaged(context, &id, instance.side).await?;
     if context.is_json() {
         return json::print(&ModpackImportJson {
             instance: InstanceJson::from_instance(&instance, context.paths()),
@@ -175,6 +176,7 @@ async fn export_instance(
 ) -> Result<()> {
     let registry = InstanceRegistry::load(context.paths())?;
     let instance = find(&registry, instance_name)?.clone();
+    let _stopped = require_stopped(context.paths(), &instance)?;
     let output = output.unwrap_or_else(|| {
         PathBuf::from(format!("{}.mrpack", kiri_fs::to_file_name(&instance.name)))
     });

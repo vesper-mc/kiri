@@ -17,6 +17,7 @@ use crate::{
     instance::{Instance, InstanceId},
     paths::Paths,
     time::{unix_seconds, utc_timestamp},
+    world,
 };
 
 pub const CONFIG_FILES: &[&str] = &[
@@ -24,6 +25,7 @@ pub const CONFIG_FILES: &[&str] = &[
     "optionsof.txt",
     "optionsshaders.txt",
     "servers.dat",
+    "server.properties",
 ];
 pub const CONFIG_DIRS: &[&str] = &["config", "defaultconfigs"];
 
@@ -80,14 +82,17 @@ pub fn backup_world(
 ) -> Result<BackupResult> {
     let instance_dir = require_instance_dir(paths, instance)?;
     let world = kiri_fs::safe_segment(world)?;
-    let world_dir = paths.instance_saves_dir(&instance.id).join(world);
-    if !world_dir.is_dir() {
+    let world_dir = paths
+        .instance_worlds_dir(&instance.id, instance.side)
+        .join(world);
+    if !world::is_world_dir(instance.side, &world_dir) {
         return Err(Error::NotFound {
             what: "world",
             name: world.to_owned(),
         });
     }
 
+    let _stopped = require_stopped(paths, instance)?;
     let lock_path = instance_dir.join(".lock");
     let _lock = FileLock::shared(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
@@ -191,12 +196,16 @@ pub fn restore_world(
     let _stopped = require_stopped(paths, instance)?;
     let _lock = FileLock::exclusive(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 
-    let saves_dir = paths.instance_saves_dir(&instance.id);
-    let target_dir = saves_dir.join(world);
+    let worlds_dir = paths.instance_worlds_dir(&instance.id, instance.side);
+    let target_dir = worlds_dir.join(world);
+    if target_dir.exists() && !world::is_world_dir(instance.side, &target_dir) {
+        return Err(Error::NotAWorld { path: target_dir });
+    }
+
     validate_archive_entries(&mut archive, &archive_path, &target_dir)?;
 
-    fs::create_dir_all(&saves_dir).map_err(|source| Error::io(&saves_dir, source))?;
-    let staging = kiri_fs::temp_path(&saves_dir.join(format!(".tmp.{world}")), "dir");
+    fs::create_dir_all(&worlds_dir).map_err(|source| Error::io(&worlds_dir, source))?;
+    let staging = kiri_fs::temp_path(&worlds_dir.join(format!(".tmp.{world}")), "dir");
     fs::create_dir(&staging).map_err(|source| Error::io(&staging, source))?;
     let guard = DropGuard::new(staging, |dir| {
         let _ = fs::remove_dir_all(dir);
@@ -204,7 +213,7 @@ pub fn restore_world(
     let files = extract_archive_entries(&mut archive, &archive_path, "", &guard)?;
 
     let replaced = if target_dir.exists() {
-        let displaced = kiri_fs::temp_path(&saves_dir.join(format!(".replacing.{world}")), "dir");
+        let displaced = kiri_fs::temp_path(&worlds_dir.join(format!(".replacing.{world}")), "dir");
         fs::rename(&target_dir, &displaced).map_err(|source| Error::io(&target_dir, source))?;
         Some(displaced)
     } else {
@@ -328,6 +337,7 @@ pub fn backup_config(
     name: Option<&str>,
 ) -> Result<BackupResult> {
     let instance_dir = require_instance_dir(paths, instance)?;
+    let _stopped = require_stopped(paths, instance)?;
     let lock_path = instance_dir.join(".lock");
     let _lock = FileLock::shared(&lock_path).map_err(|source| Error::io(&lock_path, source))?;
 

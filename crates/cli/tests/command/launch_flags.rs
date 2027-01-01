@@ -371,3 +371,33 @@ fn flags_that_need_a_client_are_named() {
         assert_eq!(flags(line).for_clients_only(), expected, "{line}");
     }
 }
+
+#[test]
+fn launch_client_suggests_existing_clients_and_run_client_does_not_panic() {
+    use kiri_core::{client, instance::Instance, registry::instance::InstanceRegistry};
+    use kiri_registry::PersistedRegistry;
+
+    let data_home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-launch-client-suggest");
+    let _ = std::fs::remove_dir_all(&data_home);
+    let paths = Paths::new(data_home);
+    let mut registry = InstanceRegistry::load(&paths).unwrap();
+    let instance = Instance::new("main", "1.20.1");
+    registry.add(instance.clone()).unwrap();
+    client::prepare_directory(&paths, &instance, "Bob").unwrap();
+    client::prepare_directory(&paths, &instance, "Alice").unwrap();
+
+    let candidates = Candidates::load(paths);
+    let commands = command::build();
+    let launch_items: Vec<String> = commands
+        .suggest(&candidates, "launch main --client ", 21)
+        .items
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    let run_items = commands
+        .suggest(&candidates, "run 1.20.1 --client ", 20)
+        .items;
+
+    assert_eq!(launch_items, vec!["Alice", "Bob"]);
+    assert!(run_items.is_empty());
+}

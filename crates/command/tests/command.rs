@@ -9,6 +9,25 @@ fn context_get_returns_the_parsed_value() {
 }
 
 #[test]
+fn context_try_get_returns_some_when_present_and_none_when_missing_or_wrong_type() {
+    type Output = (Option<String>, Option<String>, Option<u32>);
+    let manager: CommandManager<(), Output> =
+        CommandManager::new(vec![Command::literal("run").then(
+            Command::arg("value", Word::new()).executes(|ctx| {
+                Ok((
+                    ctx.try_get::<String>("value").cloned(),
+                    ctx.try_get::<String>("missing").cloned(),
+                    ctx.try_get::<u32>("value").copied(),
+                ))
+            }),
+        )]);
+    assert_eq!(
+        manager.execute(&(), "run hello").unwrap(),
+        (Some("hello".to_owned()), None, None)
+    );
+}
+
+#[test]
 #[should_panic(expected = "no argument `missing` of this type")]
 fn context_get_panics_for_an_unknown_argument() {
     let manager: CommandManager<(), String> = CommandManager::new(vec![

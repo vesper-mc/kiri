@@ -4,7 +4,7 @@ mod common;
 
 use common::id;
 use kiri_core::{Error, paths::Paths};
-use kiri_meta::loader::LoaderKind;
+use kiri_meta::{loader::LoaderKind, side::Side};
 
 #[test]
 fn layout() {
@@ -146,6 +146,10 @@ fn instance_files_live_in_the_instance_directory() {
 fn clients_have_a_directory_and_a_lock_beside_the_game_directory() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(
+        paths.instance_clients_dir(&id("main")),
+        PathBuf::from("/data/kiri/instances/main/clients")
+    );
+    assert_eq!(
         paths.instance_client_dir(&id("main"), "Alice").unwrap(),
         PathBuf::from("/data/kiri/instances/main/clients/Alice")
     );
@@ -254,6 +258,14 @@ fn backup_and_saves_paths_follow_layout_and_validate_world_segment() {
     assert_eq!(
         paths.instance_saves_dir(&id("main")),
         PathBuf::from("/data/kiri/instances/main/.minecraft/saves")
+    );
+    assert_eq!(
+        paths.instance_worlds_dir(&id("main"), Side::Client),
+        PathBuf::from("/data/kiri/instances/main/.minecraft/saves")
+    );
+    assert_eq!(
+        paths.instance_worlds_dir(&id("main"), Side::Server),
+        PathBuf::from("/data/kiri/instances/main/.minecraft")
     );
     assert_eq!(paths.backups(), PathBuf::from("/data/kiri/backups"));
     assert_eq!(

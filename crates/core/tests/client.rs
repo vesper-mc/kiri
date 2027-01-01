@@ -5,7 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kiri_core::{client::prepare_directory, instance::Instance, paths::Paths};
+use kiri_core::{
+    Error,
+    client::{self, prepare_directory},
+    game_lock::hold_client,
+    instance::Instance,
+    paths::Paths,
+};
 
 fn write(file: &Path, contents: &str) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -91,4 +97,88 @@ fn a_name_that_leaves_the_directory_is_refused() {
     let (paths, instance, _) = setup("client-unsafe");
 
     assert!(prepare_directory(&paths, &instance, "../Alice").is_err());
+}
+
+#[test]
+fn list_returns_sorted_clients_and_ignores_staging_locks_and_hidden_entries() {
+    let (paths, instance, _) = setup("client-list");
+    assert!(client::list(&paths, &instance.id).unwrap().is_empty());
+
+    prepare_directory(&paths, &instance, "Bob").unwrap();
+    prepare_directory(&paths, &instance, "Alice").unwrap();
+    let clients_dir = paths.instance_clients_dir(&instance.id);
+    fs::create_dir_all(clients_dir.join("Ghost.new")).unwrap();
+    fs::create_dir_all(clients_dir.join(".hidden")).unwrap();
+    fs::write(clients_dir.join("Alice.lock"), "").unwrap();
+
+    assert_eq!(
+        client::list(&paths, &instance.id).unwrap(),
+        vec!["Alice".to_owned(), "Bob".to_owned()]
+    );
+}
+
+#[test]
+fn directory_checks_existence_staging_suffix_and_path_safety() {
+    let (paths, instance, _) = setup("client-directory");
+    let alice = prepare_directory(&paths, &instance, "Alice").unwrap();
+    let clients_dir = paths.instance_clients_dir(&instance.id);
+    fs::create_dir_all(clients_dir.join("Ghost.new")).unwrap();
+
+    assert_eq!(
+        client::directory(&paths, &instance.id, "Alice").unwrap(),
+        alice
+    );
+    assert!(matches!(
+        client::directory(&paths, &instance.id, "Missing"),
+        Err(Error::NotFound { what: "client", .. })
+    ));
+    assert!(matches!(
+        client::directory(&paths, &instance.id, "Ghost.new"),
+        Err(Error::NotFound { what: "client", .. })
+    ));
+    assert!(matches!(
+        client::directory(&paths, &instance.id, "../Alice"),
+        Err(Error::UnsafePath(_))
+    ));
+}
+
+#[test]
+fn remove_deletes_idle_clients_and_refuses_missing_or_running_ones() {
+    let (paths, instance, _) = setup("client-remove");
+    assert!(matches!(
+        client::remove(&paths, &instance, "Missing"),
+        Err(Error::NotFound { what: "client", .. })
+    ));
+    assert!(!paths.instance_clients_dir(&instance.id).exists());
+
+    let alice = prepare_directory(&paths, &instance, "Alice").unwrap();
+    let bob = prepare_directory(&paths, &instance, "Bob").unwrap();
+    let alice_lock = hold_client(&paths, &instance, "Alice").unwrap();
+
+    assert!(matches!(
+        client::remove(&paths, &instance, "Alice"),
+        Err(Error::ClientRunning { .. })
+    ));
+    assert!(alice.is_dir());
+
+    client::remove(&paths, &instance, "Bob").unwrap();
+    assert!(!bob.exists());
+    assert!(
+        !paths
+            .instance_client_lock(&instance.id, "Bob")
+            .unwrap()
+            .exists()
+    );
+    assert!(paths.instance_clients_dir(&instance.id).is_dir());
+
+    drop(alice_lock);
+    client::remove(&paths, &instance, "Alice").unwrap();
+    assert!(!alice.exists());
+    assert!(
+        !paths
+            .instance_client_lock(&instance.id, "Alice")
+            .unwrap()
+            .exists()
+    );
+    assert!(!paths.instance_clients_dir(&instance.id).exists());
 }
