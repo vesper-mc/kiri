@@ -112,6 +112,9 @@ pub enum Error {
         arch: &'static str,
     },
 
+    #[error("Java runtime {component} is in use by a running instance; close the game first")]
+    RuntimeInUse { component: String },
+
     #[error("unsafe path in Java runtime manifest: {path}")]
     InvalidRuntimePath { path: String },
 

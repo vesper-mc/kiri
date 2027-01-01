@@ -1341,3 +1341,41 @@ async fn forge_and_neoforge_servers_prepare_online_and_offline() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn falls_back_to_system_jvm_roots_when_mojang_has_no_runtime_and_path_is_empty() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fresh_dir("launcher-system-jvm-roots");
+    let paths = Paths::new(dir.join("kiri"));
+    let jvm_root = dir.join("jvm");
+    let jdk_bin = jvm_root.join("jdk-17/bin");
+    fs::create_dir_all(&jdk_bin).unwrap();
+    let java = jdk_bin.join("java");
+    fs::write(&java, "#!/bin/sh\necho 'openjdk version \"17.0.10\"' >&2\n").unwrap();
+    fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+    let server = vanilla_server("1.20.1", INDEX.to_owned()).await;
+    let runtime = Server::start(200, "{}").await;
+    seed_manifest_for_index(&paths, &server.url, "1.20.1", INDEX);
+    let instance = Instance::new("main", "1.20.1");
+    let (events, _receiver) = unbounded_channel();
+
+    let command = Launcher::new(&http::client().unwrap(), &paths, &events)
+        .with_runtime_index_url(&runtime.url)
+        .with_java_search(None, Some("".into()))
+        .with_java_search_roots(vec![jvm_root])
+        .prepare(
+            &instance,
+            &Account::offline("Steve").unwrap().session(),
+            &LaunchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(command.executable, java);
+    assert_eq!(
+        kiri_core::launcher::java_executable_of(&instance, &command),
+        java
+    );
+}

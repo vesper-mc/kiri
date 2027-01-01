@@ -14,11 +14,12 @@ use kiri_core::launch::console::ConsoleSocket;
 use kiri_core::{
     client,
     dedicated_server::{eula, log::ReadyWatcher},
-    game_lock::{hold_client, hold_while_running},
+    game_lock::{hold_client, hold_runtime, hold_while_running},
     game_process::GameProcess,
     instance::Instance,
+    java,
     launch::{LaunchCommand, LaunchOptions},
-    launcher::Launcher,
+    launcher::{self, Launcher},
     paths::Paths,
     registry::instance::InstanceRegistry,
     running::{self, RunId, RunningInstance, StartedProcess},
@@ -164,6 +165,8 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
     };
     drop(events);
     let command = prepared?;
+    let java_exe = launcher::java_executable_of(instance, &command);
+    let java_runtime = java::managed_component_of(context.paths(), &java_exe);
     let summary = summary.await?;
     if summary.downloaded_files > 0 {
         let style = Style::stderr(&theme);
@@ -178,7 +181,7 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
         );
     }
 
-    let Some((run_id, running)) = running else {
+    let Some((run_id, mut running)) = running else {
         if context.is_json() {
             json::print(&DryRunJson {
                 instance: &instance.name,
@@ -195,6 +198,9 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
         }
         return Ok(0);
     };
+    if let Some(component) = &java_runtime {
+        running.push(hold_runtime(context.paths(), component)?);
+    }
     let run_lock_guard = run_lock_guard.expect("run lock guard is set when running");
 
     if tracing::enabled!(tracing::Level::TRACE) {
@@ -234,6 +240,7 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
             started_at: unix_seconds(),
             game_directory: command.working_directory.clone(),
             output_log: Some(output_log.clone()),
+            java_runtime: java_runtime.clone(),
         };
         running::register(context.paths(), &record)?;
         DropGuard::dismiss(run_lock_guard);
@@ -457,6 +464,10 @@ async fn run_game(
         started_at: unix_seconds(),
         game_directory: command.working_directory.clone(),
         output_log: None,
+        java_runtime: java::managed_component_of(
+            context.paths(),
+            &launcher::java_executable_of(instance, &command),
+        ),
     };
     running::register(context.paths(), &record)?;
     DropGuard::dismiss(run_lock_guard);

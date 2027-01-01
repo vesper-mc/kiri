@@ -247,11 +247,45 @@ fn table_styles_enabled_and_disabled_cells() {
 }
 
 #[test]
+fn table_styles_java_statuses() {
+    let mocha = palettes::find("catppuccin-mocha").unwrap();
+    let rows = vec![
+        vec!["a".to_owned(), "21".to_owned(), "installed".to_owned()],
+        vec!["b".to_owned(), "17".to_owned(), "ok".to_owned()],
+        vec!["c".to_owned(), "17".to_owned(), "not installed".to_owned()],
+        vec!["d".to_owned(), "17".to_owned(), "mismatch".to_owned()],
+        vec!["e".to_owned(), "8".to_owned(), "broken".to_owned()],
+        vec!["f".to_owned(), "8".to_owned(), "missing".to_owned()],
+    ];
+
+    let colored = format::table(&rows, &mocha, true);
+    assert!(
+        colored.contains(&mocha.info.wrap("installed")),
+        "{colored:?}"
+    );
+    assert!(colored.contains(&mocha.info.wrap("ok")), "{colored:?}");
+    assert!(
+        colored.contains(&mocha.warning.wrap("not installed")),
+        "{colored:?}"
+    );
+    assert!(
+        colored.contains(&mocha.warning.wrap("mismatch")),
+        "{colored:?}"
+    );
+    assert!(colored.contains(&mocha.error.wrap("broken")), "{colored:?}");
+    assert!(
+        colored.contains(&mocha.error.wrap("missing")),
+        "{colored:?}"
+    );
+}
+
+#[test]
 fn file_sizes_use_the_largest_fitting_unit() {
     assert_eq!(kiri_cli::ui::format::file_size(0), "0 B");
     assert_eq!(kiri_cli::ui::format::file_size(1023), "1023 B");
     assert_eq!(kiri_cli::ui::format::file_size(1536), "1.5 KiB");
     assert_eq!(kiri_cli::ui::format::file_size(5 << 20), "5.0 MiB");
+    assert_eq!(kiri_cli::ui::format::file_size(3 << 30), "3.0 GiB");
 }
 
 #[test]

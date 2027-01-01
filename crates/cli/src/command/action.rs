@@ -36,6 +36,7 @@ pub enum Action {
     Content(ContentPlace, ContentAction),
     World(WorldAction),
     Client(ClientAction),
+    Java(JavaAction),
     Clean,
     Server(ServerAction),
     Options(OptionsAction),
@@ -257,6 +258,16 @@ pub enum ClientAction {
         client: String,
         yes: bool,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JavaAction {
+    List,
+    Available,
+    Install { target: String },
+    Remove { component: String, yes: bool },
+    Prune { yes: bool },
+    Check { instance: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

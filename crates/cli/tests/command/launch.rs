@@ -699,4 +699,54 @@ mod background {
         let _ = fg.wait_with_output().unwrap();
         let _ = fs::remove_file(instance_dir(&fg_home, "main").join(".minecraft/ready"));
     }
+
+    #[test]
+    fn running_instance_blocks_removal_of_its_managed_java_runtime() {
+        let data_home = data_home_with_game("cli-runtime-in-use", "echo ok > ready; sleep 30");
+        let runtime_java = data_home.join("kiri/runtimes/java-runtime-delta/bin/java");
+        fs::create_dir_all(runtime_java.parent().unwrap()).unwrap();
+        let orig_java = data_home.join("java");
+        fs::copy(&orig_java, &runtime_java).unwrap();
+        assert!(
+            kiri_in(
+                &data_home,
+                &[
+                    "instance",
+                    "edit",
+                    "main",
+                    "java",
+                    runtime_java.to_str().unwrap()
+                ]
+            )
+            .status
+            .success()
+        );
+        let _guard = StopAllGuard(data_home.clone());
+
+        let launched = kiri_in(&data_home, &["launch", "main", "--offline", "--background"]);
+        assert!(launched.status.success(), "{}", stderr(&launched));
+        wait_for_file(&instance_dir(&data_home, "main").join(".minecraft/ready"));
+
+        let blocked = kiri_in(
+            &data_home,
+            &["java", "remove", "java-runtime-delta", "--yes"],
+        );
+        assert!(!blocked.status.success());
+        assert!(
+            stderr(&blocked).contains("in use by a running instance"),
+            "{}",
+            stderr(&blocked)
+        );
+        assert!(data_home.join("kiri/runtimes/java-runtime-delta").is_dir());
+
+        let stopped = kiri_in(&data_home, &["stop", "main", "--force"]);
+        assert!(stopped.status.success(), "{}", stderr(&stopped));
+
+        let removed = kiri_in(
+            &data_home,
+            &["java", "remove", "java-runtime-delta", "--yes"],
+        );
+        assert!(removed.status.success(), "{}", stderr(&removed));
+        assert!(!data_home.join("kiri/runtimes/java-runtime-delta").exists());
+    }
 }

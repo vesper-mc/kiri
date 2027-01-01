@@ -11,6 +11,7 @@ pub mod execute;
 pub mod game_file;
 pub mod install;
 pub mod instance;
+pub mod java;
 pub mod launch;
 pub mod launch_flags;
 pub mod launch_info;
@@ -75,6 +76,7 @@ pub fn build() -> Commands {
         game_file::log_command(),
         game_file::crash_command(),
         game_file::screenshot_command(),
+        java::command(),
         clean::command(),
         account::command(),
         login::command(),

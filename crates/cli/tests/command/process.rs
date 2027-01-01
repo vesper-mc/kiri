@@ -118,6 +118,7 @@ fn stop_suggests_live_running_instances_and_clients() {
             started_at: unix_seconds(),
             game_directory: dir.join("game"),
             output_log: None,
+            java_runtime: None,
         },
     )
     .unwrap();

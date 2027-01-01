@@ -94,6 +94,14 @@ fn runtime_files_live_in_runtimes_and_cache() {
         PathBuf::from("/data/kiri/runtimes/java-runtime-delta")
     );
     assert_eq!(
+        paths.runtime_lock("java-runtime-delta"),
+        PathBuf::from("/data/kiri/runtimes/.running.java-runtime-delta")
+    );
+    assert_eq!(
+        paths.runtime_index_cache(),
+        PathBuf::from("/data/kiri/cache/java_runtime_index.json")
+    );
+    assert_eq!(
         paths.runtime_manifest("java-runtime-delta"),
         PathBuf::from("/data/kiri/cache/runtime_java-runtime-delta.json")
     );

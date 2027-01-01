@@ -5,8 +5,11 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use kiri_core::{
-    Error, dedicated_server, install::Installer, install::runtime::RuntimeInstaller,
-    install::versions, launch::java, time::StopWatch,
+    Error, dedicated_server,
+    install::{Installer, runtime::RuntimeInstaller, versions},
+    java::{LEGACY_JAVA_MAJOR_VERSION, LEGACY_RUNTIME_COMPONENT},
+    launch::java,
+    time::StopWatch,
 };
 use kiri_loader::{
     fabric::{self, FabricInstaller},
@@ -35,9 +38,6 @@ use crate::{
     ui::progress::Bar,
     ui::summary::{DownloadSummary, summarize, summarize_with_bar},
 };
-
-const LEGACY_RUNTIME_COMPONENT: &str = "jre-legacy";
-const LEGACY_JAVA_MAJOR_VERSION: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusOutput {
@@ -293,9 +293,10 @@ async fn resolve_java_executable(
     drop(events);
     let _ = summary.await?;
     match installed {
-        Err(Error::RuntimeUnavailable { .. }) => java::find(
+        Err(Error::RuntimeUnavailable { .. }) => java::find_in(
             env::var_os("JAVA_HOME").as_deref(),
             env::var_os("PATH").as_deref(),
+            &java::system_jvm_roots(),
             major_version,
         )
         .await

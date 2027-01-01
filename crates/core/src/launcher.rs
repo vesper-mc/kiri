@@ -21,15 +21,16 @@ use kiri_net::event::EventSender;
 use crate::{
     dedicated_server::{self, ServerLaunch, ServerTarget},
     error::{Error, Result},
-    install::{Installer, assets, runtime::RuntimeInstaller, versions},
+    install::{
+        Installer, assets,
+        runtime::{LEGACY_JAVA_MAJOR_VERSION, LEGACY_RUNTIME_COMPONENT, RuntimeInstaller},
+        versions,
+    },
     instance::Instance,
     launch::{Launch, LaunchCommand, LaunchOptions, headless, java, profile},
     paths::Paths,
     time::{StopWatch, truncate_to_millis},
 };
-
-const LEGACY_RUNTIME_COMPONENT: &str = "jre-legacy";
-const LEGACY_JAVA_MAJOR_VERSION: u32 = 8;
 
 pub struct Launcher<'a> {
     client: &'a reqwest::Client,
@@ -37,6 +38,7 @@ pub struct Launcher<'a> {
     events: &'a EventSender,
     java_home: Option<OsString>,
     path: Option<OsString>,
+    java_search_roots: Vec<PathBuf>,
     offline: bool,
     manifest_url: Option<&'a str>,
     runtime_index_url: Option<&'a str>,
@@ -55,6 +57,7 @@ impl<'a> Launcher<'a> {
             events,
             java_home: env::var_os("JAVA_HOME"),
             path: env::var_os("PATH"),
+            java_search_roots: java::system_jvm_roots(),
             offline: false,
             manifest_url: None,
             runtime_index_url: None,
@@ -81,6 +84,14 @@ impl<'a> Launcher<'a> {
         Self {
             java_home,
             path,
+            java_search_roots: Vec::new(),
+            ..self
+        }
+    }
+
+    pub fn with_java_search_roots(self, java_search_roots: Vec<PathBuf>) -> Self {
+        Self {
+            java_search_roots,
             ..self
         }
     }
@@ -524,9 +535,10 @@ impl<'a> Launcher<'a> {
                 return Ok(java);
             }
 
-            return java::find(
+            return java::find_in(
                 self.java_home.as_deref(),
                 self.path.as_deref(),
+                &self.java_search_roots,
                 major_version,
             )
             .await
@@ -535,9 +547,10 @@ impl<'a> Launcher<'a> {
 
         let installed = runtime.install(component).await;
         match installed {
-            Err(Error::RuntimeUnavailable { .. }) => java::find(
+            Err(Error::RuntimeUnavailable { .. }) => java::find_in(
                 self.java_home.as_deref(),
                 self.path.as_deref(),
+                &self.java_search_roots,
                 major_version,
             )
             .await
@@ -551,9 +564,10 @@ impl<'a> Launcher<'a> {
                     return Ok(java);
                 }
 
-                java::find(
+                java::find_in(
                     self.java_home.as_deref(),
                     self.path.as_deref(),
+                    &self.java_search_roots,
                     major_version,
                 )
                 .await
@@ -562,4 +576,15 @@ impl<'a> Launcher<'a> {
             installed => installed,
         }
     }
+}
+
+pub fn java_executable_of(instance: &Instance, command: &LaunchCommand) -> PathBuf {
+    if instance.wrapper_command.is_empty() {
+        return command.executable.clone();
+    }
+
+    command
+        .arguments
+        .get(instance.wrapper_command.len() - 1)
+        .map_or_else(|| command.executable.clone(), PathBuf::from)
 }

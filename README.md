@@ -6,7 +6,7 @@ A fast, lightweight Minecraft launcher for the terminal.
 
 ## Why Kiri
 
-- **Fast and self-repairing** — starts instantly and uses minimal disk and memory. Game files, libraries, assets, Java runtimes, and downloaded mods/packs are shared across instances and automatically verified, with full `--offline` support and running-instance safeguards.
+- **Fast and self-repairing** — starts instantly and uses minimal disk and memory. Game files, libraries, assets, Java runtimes (`kiri java`), and downloaded mods/packs are shared across instances and automatically verified, with full `--offline` support and running-instance safeguards.
 - **Built-in mod loaders & migration** — Fabric, Forge, Quilt, and NeoForge install automatically with no separate installer windows. Migrate instances across versions or loaders with `kiri instance migrate` without losing worlds, or import existing setups from Prism Launcher and the official launcher.
 - **Content, worlds, and files** — search, install, update, and toggle Modrinth mods, resource packs, shader packs, world datapacks, and `.mrpack` modpacks (`kiri clean` prunes unused files). Manage worlds, multiplayer server lists, `options.txt`, mod configs, logs, crash reports, screenshots, and world or config backups.
 - **Local dedicated servers** — create Vanilla, Fabric, Quilt, Paper, Forge, and NeoForge servers with `kiri instance add-server`, preconfigured for localhost (`127.0.0.1`, `online-mode=false`), with `kiri plugin` management for Paper, `server.properties` editing via `kiri options`, and `--json` readiness events.
@@ -70,6 +70,10 @@ kiri stop local
 # Run headless (Minecraft 26.3+), with isolated offline clients or a time limit
 kiri launch test --headless --client bot1 --time-limit 5m
 
+# Manage Java runtimes
+kiri java list
+kiri java check survival
+
 # Sign in with Microsoft (or stay offline)
 kiri account add
 kiri login offline
@@ -85,7 +89,7 @@ Run `kiri help` or `kiri help <command>` for usage details. In headless mode on 
 - [x] Additional server platforms (Paper, Forge, NeoForge)
 - [x] `--json` output across all commands
 - [x] Background instances with `ps`, `stop`, and `logs`
-- [ ] Java runtime management (`kiri java list`)
+- [x] Java runtime management (`kiri java list`)
 - [ ] Declarative instance manifest (`kiri.toml` + `kiri sync`)
 - [ ] Graphical interface
 

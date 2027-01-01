@@ -1943,7 +1943,7 @@ fn edit_command() -> Node {
                         .help("Java executable to use instead of the Mojang runtime")
                         .then(default_value(InstanceSetting::Java(None)))
                         .then(
-                            Command::arg("path", FilePath)
+                            Command::arg("path", crate::command::java::JavaPath)
                                 .help("Path of the Java executable")
                                 .executes(|ctx| {
                                     Ok(set(

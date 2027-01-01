@@ -109,6 +109,8 @@ pub struct RunningInstance {
     pub game_directory: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_log: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java_runtime: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

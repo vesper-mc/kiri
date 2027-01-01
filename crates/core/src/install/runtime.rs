@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     fs, io,
     mem::DropGuard,
     path::{Component, Path, PathBuf},
@@ -11,7 +12,7 @@ use std::{
 
 use kiri_meta::{
     rules::Environment,
-    runtime::{RuntimeEntry, RuntimeIndex, RuntimeManifest},
+    runtime::{RuntimeEntry, RuntimeIndex, RuntimeManifest, RuntimeVersion},
 };
 use kiri_net::{
     cache,
@@ -24,9 +25,190 @@ use crate::{
     paths::Paths,
 };
 
+pub const LEGACY_RUNTIME_COMPONENT: &str = "jre-legacy";
+pub const LEGACY_JAVA_MAJOR_VERSION: u32 = 8;
+
 const INDEX_URL: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
-const INDEX_FILE: &str = "java_runtime_index.json";
 const INDEX_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailableRuntime {
+    pub component: String,
+    pub version: Option<String>,
+    pub major_version: Option<u32>,
+    pub released: Option<String>,
+    pub installed: bool,
+}
+
+pub async fn fetch_index(client: &reqwest::Client, paths: &Paths) -> Result<RuntimeIndex> {
+    fetch_index_from(client, paths, INDEX_URL).await
+}
+
+pub async fn fetch_index_from(
+    client: &reqwest::Client,
+    paths: &Paths,
+    url: &str,
+) -> Result<RuntimeIndex> {
+    Ok(cache::load_or_fetch(client, url, &paths.runtime_index_cache(), INDEX_MAX_AGE).await?)
+}
+
+/// Whatever the cache holds, however old; `None` when there is no readable cache.
+pub fn cached_index(paths: &Paths) -> Option<RuntimeIndex> {
+    let contents = fs::read(paths.runtime_index_cache()).ok()?;
+    serde_json::from_slice(&contents).ok()
+}
+
+pub fn installed_components(paths: &Paths) -> Result<Vec<String>> {
+    let directory = paths.runtimes();
+    let listing = match fs::read_dir(&directory) {
+        Ok(listing) => listing,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(Error::io(directory, source)),
+    };
+
+    let mut components = Vec::new();
+    for entry in listing {
+        let entry = entry.map_err(|source| Error::io(&directory, source))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|source| Error::io(entry.path(), source))?;
+        if !file_type.is_dir() {
+            continue;
+        }
+
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.starts_with('.') {
+            components.push(name);
+        }
+    }
+
+    components.sort_unstable();
+    Ok(components)
+}
+
+pub fn find_installed_in(
+    paths: &Paths,
+    environment: &Environment<'_>,
+    component: &str,
+) -> Result<Option<PathBuf>> {
+    kiri_fs::safe_segment(component)?;
+    let root = paths.runtime(component);
+    if !root.is_dir() {
+        return Ok(None);
+    }
+
+    let manifest_path = paths.runtime_manifest(component);
+    if let Ok(bytes) = fs::read(manifest_path)
+        && let Ok(manifest) = serde_json::from_slice::<RuntimeManifest>(&bytes)
+        && let Some(Ok(java)) = find_java(&manifest, &root, environment)
+        && java.is_file()
+    {
+        return Ok(Some(java));
+    }
+
+    Ok(installed_java_candidates(environment)
+        .iter()
+        .map(|relative| root.join(relative))
+        .find(|candidate| candidate.is_file()))
+}
+
+pub fn available_in(
+    index: &RuntimeIndex,
+    paths: &Paths,
+    environment: &Environment<'_>,
+) -> Result<Vec<AvailableRuntime>> {
+    let Some(components) =
+        platform_name(environment).and_then(|platform| index.platforms.get(platform))
+    else {
+        return Ok(Vec::new());
+    };
+
+    let mut runtimes = Vec::new();
+    for (component, releases) in components {
+        let Some(release) = releases.first() else {
+            continue;
+        };
+        let major_version = release
+            .version
+            .as_ref()
+            .and_then(RuntimeVersion::major_version);
+        let version = release.version.as_ref().map(|version| version.name.clone());
+        let released = release
+            .version
+            .as_ref()
+            .and_then(|version| version.released.clone());
+        let installed = find_installed_in(paths, environment, component)?.is_some();
+        runtimes.push(AvailableRuntime {
+            component: component.clone(),
+            version,
+            major_version,
+            released,
+            installed,
+        });
+    }
+
+    runtimes.sort_by(|left, right| {
+        (Reverse(left.major_version.unwrap_or(0)), &left.component)
+            .cmp(&(Reverse(right.major_version.unwrap_or(0)), &right.component))
+    });
+    Ok(runtimes)
+}
+
+pub fn resolve_component(
+    index: &RuntimeIndex,
+    environment: &Environment<'_>,
+    target: &str,
+) -> Result<String> {
+    if let Ok(major) = target.parse::<u32>() {
+        if major == 0 {
+            return Err(Error::RuntimeUnavailable {
+                component: format!("Java {target}"),
+                os: environment.os,
+                arch: environment.arch,
+            });
+        }
+
+        let best = platform_name(environment)
+            .and_then(|platform| index.platforms.get(platform))
+            .and_then(|components| {
+                components
+                    .iter()
+                    .filter_map(|(component, releases)| {
+                        let release = releases.first()?;
+                        let version = release.version.as_ref()?;
+                        (version.major_version() == Some(major)).then_some((
+                            !component.ends_with("-snapshot"),
+                            version.released.as_deref().unwrap_or(""),
+                            component.as_str(),
+                        ))
+                    })
+                    .max()
+                    .map(|(_, _, component)| component.to_owned())
+            });
+        return best.ok_or_else(|| Error::RuntimeUnavailable {
+            component: format!("Java {major}"),
+            os: environment.os,
+            arch: environment.arch,
+        });
+    }
+
+    kiri_fs::safe_segment(target)?;
+    let exists = platform_name(environment)
+        .and_then(|platform| index.platforms.get(platform))
+        .and_then(|components| components.get(target))
+        .is_some_and(|releases| !releases.is_empty());
+    if exists {
+        Ok(target.to_owned())
+    } else {
+        Err(Error::RuntimeUnavailable {
+            component: target.to_owned(),
+            os: environment.os,
+            arch: environment.arch,
+        })
+    }
+}
 
 pub struct RuntimeInstaller<'a> {
     client: &'a reqwest::Client,
@@ -79,35 +261,16 @@ impl<'a> RuntimeInstaller<'a> {
     }
 
     pub fn find_installed(&self, component: &str) -> Result<Option<PathBuf>> {
-        kiri_fs::safe_segment(component)?;
-        let root = self.paths.runtime(component);
-        if !root.is_dir() {
-            return Ok(None);
-        }
+        find_installed_in(self.paths, &self.environment, component)
+    }
 
-        let manifest_path = self.paths.runtime_manifest(component);
-        if let Ok(bytes) = fs::read(manifest_path)
-            && let Ok(manifest) = serde_json::from_slice::<RuntimeManifest>(&bytes)
-            && let Some(Ok(java)) = find_java(&manifest, &root, &self.environment)
-            && java.is_file()
-        {
-            return Ok(Some(java));
-        }
-
-        Ok(installed_java_candidates(&self.environment)
-            .iter()
-            .map(|relative| root.join(relative))
-            .find(|candidate| candidate.is_file()))
+    pub async fn available(&self) -> Result<Vec<AvailableRuntime>> {
+        let index = fetch_index_from(self.client, self.paths, self.index_url).await?;
+        available_in(&index, self.paths, &self.environment)
     }
 
     async fn fetch_manifest(&self, component: &str) -> Result<RuntimeManifest> {
-        let index: RuntimeIndex = cache::load_or_fetch(
-            self.client,
-            self.index_url,
-            &self.paths.cache().join(INDEX_FILE),
-            INDEX_MAX_AGE,
-        )
-        .await?;
+        let index = fetch_index_from(self.client, self.paths, self.index_url).await?;
         let release = platform_name(&self.environment)
             .and_then(|platform| index.platforms.get(platform))
             .and_then(|components| components.get(component))
@@ -130,7 +293,7 @@ impl<'a> RuntimeInstaller<'a> {
     }
 }
 
-fn platform_name(environment: &Environment<'_>) -> Option<&'static str> {
+pub fn platform_name(environment: &Environment<'_>) -> Option<&'static str> {
     match (environment.os, environment.arch) {
         ("linux", "x86_64") => Some("linux"),
         ("linux", "x86") => Some("linux-i386"),

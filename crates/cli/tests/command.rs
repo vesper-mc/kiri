@@ -22,6 +22,8 @@ mod game_file;
 mod install;
 #[path = "command/instance.rs"]
 mod instance;
+#[path = "command/java.rs"]
+mod java;
 #[cfg(unix)]
 #[path = "command/launch.rs"]
 mod launch;
@@ -62,10 +64,10 @@ use std::fs;
 
 use kiri_cli::{
     command::action::{
-        AccountAction, Action, EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, KindFilter,
-        LoaderChoice, LoaderKindArg, LoginAction, RegistryAction, ThemeAction,
+        AccountAction, Action, EnvEdit, InstanceAction, InstanceAdd, InstanceSetting, JavaAction,
+        KindFilter, LoaderChoice, LoaderKindArg, LoginAction, RegistryAction, ThemeAction,
     },
-    command::candidates::{AccountCandidate, Candidates},
+    command::candidates::{AccountCandidate, Candidates, JavaPathCandidate, RuntimeCandidate},
     command::launch_flags::LaunchFlags,
     command::{build, parse},
 };
@@ -648,6 +650,108 @@ fn free_text_arguments_are_hinted_instead_of_completed() {
     assert_eq!(expected("instance add "), ["<name>"]);
     assert_eq!(expected("instance edit main memory "), ["<mib>"]);
     assert!(suggested("instance edit main java ").contains(&"Cargo.toml".to_owned()));
+}
+
+#[test]
+fn java_commands_parse_aliases_and_suggest_candidates() {
+    assert_eq!(action("java list"), Action::Java(JavaAction::List));
+    assert_eq!(action("runtime ls"), Action::Java(JavaAction::List));
+    assert_eq!(
+        action("runtimes available"),
+        Action::Java(JavaAction::Available)
+    );
+    assert_eq!(action("java avail"), Action::Java(JavaAction::Available));
+    assert_eq!(
+        action("java install 21"),
+        Action::Java(JavaAction::Install {
+            target: "21".to_owned()
+        })
+    );
+    assert_eq!(
+        action("java i java-runtime-delta"),
+        Action::Java(JavaAction::Install {
+            target: "java-runtime-delta".to_owned()
+        })
+    );
+    assert_eq!(
+        action("java remove java-runtime-delta"),
+        Action::Java(JavaAction::Remove {
+            component: "java-runtime-delta".to_owned(),
+            yes: false
+        })
+    );
+    assert_eq!(
+        action("java rm java-runtime-delta -y"),
+        Action::Java(JavaAction::Remove {
+            component: "java-runtime-delta".to_owned(),
+            yes: true
+        })
+    );
+    assert_eq!(
+        action("java uninstall jre-legacy --yes"),
+        Action::Java(JavaAction::Remove {
+            component: "jre-legacy".to_owned(),
+            yes: true
+        })
+    );
+    assert_eq!(
+        action("java prune"),
+        Action::Java(JavaAction::Prune { yes: false })
+    );
+    assert_eq!(
+        action("java prune --yes"),
+        Action::Java(JavaAction::Prune { yes: true })
+    );
+    assert_eq!(
+        action("java check"),
+        Action::Java(JavaAction::Check { instance: None })
+    );
+    assert_eq!(
+        action("java check main"),
+        Action::Java(JavaAction::Check {
+            instance: Some("main".to_owned())
+        })
+    );
+
+    let mut populated = candidates();
+    populated.installed_runtimes = vec!["java-runtime-delta".to_owned()];
+    populated.available_runtimes = vec![
+        RuntimeCandidate {
+            component: "java-runtime-delta".to_owned(),
+            version: Some("21.0.13".to_owned()),
+            major_version: Some(21),
+        },
+        RuntimeCandidate {
+            component: "java-runtime-gamma".to_owned(),
+            version: Some("17.0.15".to_owned()),
+            major_version: Some(17),
+        },
+    ];
+    populated.java_paths = vec![JavaPathCandidate {
+        path: "/opt/jdk-21/bin/java".to_owned(),
+        description: "managed · java-runtime-delta (21.0.13)".to_owned(),
+    }];
+    let commands = build();
+    let suggest_with = |input: &str| -> Vec<String> {
+        commands
+            .suggest(&populated, input, input.len())
+            .items
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
+    };
+
+    assert_eq!(
+        suggest_with("java install "),
+        vec!["java-runtime-delta", "java-runtime-gamma", "21", "17"]
+    );
+    assert_eq!(suggest_with("java remove "), vec!["java-runtime-delta"]);
+    assert_eq!(suggest_with("java check "), vec!["main", "play"]);
+
+    let java_path_suggestions = suggest_with("instance edit main java ");
+    assert_eq!(java_path_suggestions[0], "default");
+    assert_eq!(java_path_suggestions[1], "/opt/jdk-21/bin/java");
+    assert!(java_path_suggestions.contains(&"Cargo.toml".to_owned()));
 }
 
 #[test]

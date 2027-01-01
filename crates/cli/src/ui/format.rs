@@ -236,8 +236,9 @@ fn style_table_cell(column: usize, raw: &str, padded: &str, style: &Style<'_>) -
             "offline" => style.muted(padded),
             _ => style.text(padded),
         },
-        _ if raw == "enabled" => style.info(padded),
-        _ if raw == "disabled" => style.error(padded),
+        _ if matches!(raw, "enabled" | "installed" | "ok") => style.info(padded),
+        _ if matches!(raw, "not installed" | "mismatch") => style.warning(padded),
+        _ if matches!(raw, "disabled" | "broken" | "missing") => style.error(padded),
         _ if raw == "vanilla" || is_hex_uuid(raw) => style.muted(padded),
         _ if raw.starts_with("fabric") || raw.starts_with("forge") => style.service(padded),
         _ => style.muted(padded),
@@ -251,8 +252,11 @@ fn is_hex_uuid(value: &str) -> bool {
 pub fn file_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     let bytes_f = bytes as f64;
-    if bytes >= 1024 * 1024 {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.1} GiB", bytes_f / GIB)
+    } else if bytes >= 1024 * 1024 {
         format!("{:.1} MiB", bytes_f / MIB)
     } else if bytes >= 1024 {
         format!("{:.1} KiB", bytes_f / KIB)

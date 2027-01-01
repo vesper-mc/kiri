@@ -9,6 +9,7 @@ pub mod game_lock;
 pub mod game_process;
 pub mod install;
 pub mod instance;
+pub mod java;
 pub mod launch;
 pub mod launcher;
 pub mod options;

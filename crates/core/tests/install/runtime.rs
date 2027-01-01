@@ -1,8 +1,15 @@
 use std::{fs, path::PathBuf};
 
 use crate::common::{Server, drain, fresh_dir};
-use kiri_core::{Error, install::runtime::RuntimeInstaller, paths::Paths};
-use kiri_meta::rules::Environment;
+use kiri_core::{
+    Error,
+    install::runtime::{
+        self, AvailableRuntime, RuntimeInstaller, available_in, installed_components,
+        resolve_component,
+    },
+    paths::Paths,
+};
+use kiri_meta::{rules::Environment, runtime::RuntimeIndex};
 use kiri_net::{event::Event, http};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -485,4 +492,139 @@ fn find_installed_falls_back_to_conventional_paths_without_manifest_cache() {
     assert_eq!(found_linux, Some(linux_java));
     assert_eq!(found_mac, Some(mac_java));
     assert_eq!(missing, None);
+}
+
+fn sample_index() -> RuntimeIndex {
+    serde_json::from_value(json!({
+        "linux": {
+            "jre-legacy": [{
+                "manifest": { "sha1": "aa", "size": 1, "url": "https://example.invalid/8" },
+                "version": { "name": "8u202", "released": "2019-01-01T00:00:00+00:00" }
+            }],
+            "java-runtime-beta": [{
+                "manifest": { "sha1": "bb", "size": 1, "url": "https://example.invalid/17-beta" },
+                "version": { "name": "17.0.1", "released": "2021-10-19T00:00:00+00:00" }
+            }],
+            "java-runtime-gamma": [{
+                "manifest": { "sha1": "cc", "size": 1, "url": "https://example.invalid/17-gamma" },
+                "version": { "name": "17.0.15", "released": "2025-04-15T00:00:00+00:00" }
+            }],
+            "java-runtime-gamma-snapshot": [{
+                "manifest": { "sha1": "dd", "size": 1, "url": "https://example.invalid/17-snap" },
+                "version": { "name": "17.0.16", "released": "2026-01-01T00:00:00+00:00" }
+            }],
+            "java-runtime-delta": [{
+                "manifest": { "sha1": "ee", "size": 1, "url": "https://example.invalid/21" },
+                "version": { "name": "21.0.13", "released": "2026-11-30T00:00:00+00:00" }
+            }],
+            "minecraft-java-exe": []
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn installed_components_lists_runtime_directories_and_skips_dotfiles() {
+    let paths = Paths::new(fresh_dir("runtime-installed-components"));
+    assert_eq!(installed_components(&paths).unwrap(), Vec::<String>::new());
+
+    fs::create_dir_all(paths.runtime("jre-legacy")).unwrap();
+    fs::create_dir_all(paths.runtime("java-runtime-delta")).unwrap();
+    fs::create_dir_all(paths.runtimes().join(".removing.old")).unwrap();
+    fs::write(paths.runtimes().join(".running.jre-legacy"), "").unwrap();
+    fs::write(paths.runtimes().join("stray-file"), "").unwrap();
+
+    assert_eq!(
+        installed_components(&paths).unwrap(),
+        vec!["java-runtime-delta", "jre-legacy"]
+    );
+}
+
+#[test]
+fn available_in_filters_empty_sorts_newest_major_first_and_marks_installed() {
+    let paths = Paths::new(fresh_dir("runtime-available-in"));
+    let java = paths.runtime("java-runtime-delta").join("bin/java");
+    fs::create_dir_all(java.parent().unwrap()).unwrap();
+    fs::write(&java, JAVA).unwrap();
+    let index = sample_index();
+
+    let available = available_in(&index, &paths, &LINUX).unwrap();
+
+    let summary: Vec<(&str, Option<u32>, bool)> = available
+        .iter()
+        .map(|entry| {
+            (
+                entry.component.as_str(),
+                entry.major_version,
+                entry.installed,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("java-runtime-delta", Some(21), true),
+            ("java-runtime-beta", Some(17), false),
+            ("java-runtime-gamma", Some(17), false),
+            ("java-runtime-gamma-snapshot", Some(17), false),
+            ("jre-legacy", Some(8), false),
+        ]
+    );
+    assert_eq!(
+        available[0],
+        AvailableRuntime {
+            component: "java-runtime-delta".to_owned(),
+            version: Some("21.0.13".to_owned()),
+            major_version: Some(21),
+            released: Some("2026-11-30T00:00:00+00:00".to_owned()),
+            installed: true,
+        }
+    );
+    assert!(
+        available_in(&index, &paths, &environment("linux", "arm64"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn resolve_component_matches_names_and_prefers_non_snapshot_newest_major() {
+    let index = sample_index();
+
+    assert_eq!(
+        resolve_component(&index, &LINUX, "17").unwrap(),
+        "java-runtime-gamma"
+    );
+    assert_eq!(
+        resolve_component(&index, &LINUX, "8").unwrap(),
+        "jre-legacy"
+    );
+    assert_eq!(
+        resolve_component(&index, &LINUX, "java-runtime-beta").unwrap(),
+        "java-runtime-beta"
+    );
+    assert!(matches!(
+        resolve_component(&index, &LINUX, "0"),
+        Err(Error::RuntimeUnavailable { .. })
+    ));
+    assert!(matches!(
+        resolve_component(&index, &LINUX, "99"),
+        Err(Error::RuntimeUnavailable { .. })
+    ));
+    assert!(matches!(
+        resolve_component(&index, &LINUX, "minecraft-java-exe"),
+        Err(Error::RuntimeUnavailable { .. })
+    ));
+    assert!(matches!(
+        resolve_component(&index, &LINUX, "unknown"),
+        Err(Error::RuntimeUnavailable { .. })
+    ));
+    assert!(matches!(
+        resolve_component(&index, &LINUX, "../escape"),
+        Err(Error::UnsafePath(_))
+    ));
+    assert_eq!(runtime::platform_name(&LINUX), Some("linux"));
+    assert_eq!(runtime::platform_name(&MAC_ARM), Some("mac-os-arm64"));
+    assert_eq!(runtime::platform_name(&WINDOWS), Some("windows-x64"));
+    assert_eq!(runtime::platform_name(&environment("linux", "arm64")), None);
 }

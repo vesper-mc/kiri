@@ -131,6 +131,15 @@ impl Paths {
         self.root.get(["runtimes", component])
     }
 
+    pub fn runtime_lock(&self, component: &str) -> PathBuf {
+        self.root
+            .get(["runtimes", &format!(".running.{component}")])
+    }
+
+    pub fn runtime_index_cache(&self) -> PathBuf {
+        self.root.get(["cache", "java_runtime_index.json"])
+    }
+
     pub fn runtime_manifest(&self, component: &str) -> PathBuf {
         self.root
             .get(["cache", &format!("runtime_{component}.json")])

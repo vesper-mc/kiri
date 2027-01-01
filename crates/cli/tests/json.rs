@@ -1060,3 +1060,135 @@ fn server_worlds_backups_and_datapacks_emit_json() {
     assert_eq!(created["world"], "world");
     assert_eq!(created["name"], "snap");
 }
+
+#[cfg(unix)]
+#[test]
+fn java_commands_emit_json() {
+    use kiri_core::install::runtime::platform_name;
+    use kiri_meta::rules::Environment;
+
+    let Some(platform) = platform_name(&Environment::host()) else {
+        return;
+    };
+    let data_home = data_home_with_installable_version("cli-json-java");
+    const JAVA_BIN: &str = "#!/bin/sh\necho 'openjdk version \"21.0.13\"' >&2\necho 'OpenJDK Runtime Environment Microsoft-1' >&2\n";
+    let exe_rel = if cfg!(target_os = "macos") {
+        "jre.bundle/Contents/Home/bin/java"
+    } else {
+        "bin/java"
+    };
+    let java_sha = sha1_hex(JAVA_BIN);
+    let url = serve_in_background(move |url| {
+        let manifest = json!({
+            "files": {
+                exe_rel: {
+                    "type": "file",
+                    "executable": true,
+                    "downloads": {
+                        "raw": {
+                            "sha1": java_sha,
+                            "size": JAVA_BIN.len(),
+                            "url": format!("{url}/java-bin")
+                        }
+                    }
+                }
+            }
+        })
+        .to_string();
+        vec![
+            ("/manifest.json".to_owned(), manifest),
+            ("/java-bin".to_owned(), JAVA_BIN.to_owned()),
+        ]
+    });
+    let manifest_text = json!({
+        "files": {
+            exe_rel: {
+                "type": "file",
+                "executable": true,
+                "downloads": {
+                    "raw": {
+                        "sha1": sha1_hex(JAVA_BIN),
+                        "size": JAVA_BIN.len(),
+                        "url": format!("{url}/java-bin")
+                    }
+                }
+            }
+        }
+    })
+    .to_string();
+    let index = json!({
+        platform: {
+            "java-runtime-delta": [{
+                "manifest": {
+                    "sha1": sha1_hex(&manifest_text),
+                    "size": manifest_text.len(),
+                    "url": format!("{url}/manifest.json")
+                },
+                "version": { "name": "21.0.13", "released": "2026-11-30T00:00:00+00:00" }
+            }]
+        }
+    });
+    fs::write(
+        data_home.join("kiri/cache/java_runtime_index.json"),
+        index.to_string(),
+    )
+    .unwrap();
+
+    let available = json_line(&data_home, &["java", "available", "--json"]);
+    assert_eq!(available[0]["component"], "java-runtime-delta");
+    assert_eq!(available[0]["majorVersion"], 21);
+    assert_eq!(available[0]["installed"], false);
+
+    let installed = json_line(&data_home, &["java", "install", "21", "--json"]);
+    assert_eq!(installed["component"], "java-runtime-delta");
+    assert_eq!(installed["version"], "21.0.13");
+    assert_eq!(installed["majorVersion"], 21);
+    assert_eq!(installed["vendor"], "Microsoft");
+
+    let listed = json_line(&data_home, &["java", "list", "--json"]);
+    assert_eq!(listed["managed"][0]["component"], "java-runtime-delta");
+    assert_eq!(listed["managed"][0]["healthy"], true);
+    assert!(listed["system"].is_array());
+
+    json_line(&data_home, &["instance", "add", "main", "1.0", "--json"]);
+    let ver_json = data_home.join("kiri/versions/1.0/1.0.json");
+    fs::create_dir_all(ver_json.parent().unwrap()).unwrap();
+    fs::write(
+        &ver_json,
+        json!({
+            "id": "1.0",
+            "javaVersion": { "component": "java-runtime-delta", "majorVersion": 21 }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let checked_all = json_line(&data_home, &["java", "check", "--json"]);
+    assert_eq!(checked_all.as_array().unwrap().len(), 1);
+    assert_eq!(checked_all[0]["status"], "ok");
+
+    let checked_one = json_line(&data_home, &["java", "check", "main", "--json"]);
+    assert_eq!(checked_one["instance"], "main");
+    assert_eq!(checked_one["source"]["kind"], "managed");
+    assert_eq!(checked_one["source"]["component"], "java-runtime-delta");
+
+    let pruned_empty = json_line(&data_home, &["java", "prune", "--yes", "--json"]);
+    assert_eq!(pruned_empty, json!({"removed": [], "size": 0}));
+
+    let removed = json_line(
+        &data_home,
+        &["java", "remove", "java-runtime-delta", "--yes", "--json"],
+    );
+    assert_eq!(removed["removed"], "java-runtime-delta");
+    assert!(removed["size"].as_u64().unwrap() > 0);
+
+    // Prune removes an unused runtime
+    json_line(
+        &data_home,
+        &["java", "install", "java-runtime-delta", "--json"],
+    );
+    fs::remove_file(&ver_json).unwrap();
+    let pruned = json_line(&data_home, &["java", "prune", "--yes", "--json"]);
+    assert_eq!(pruned["removed"][0]["component"], "java-runtime-delta");
+    assert!(pruned["size"].as_u64().unwrap() > 0);
+}

@@ -43,10 +43,19 @@ fn started_process_and_running_instance_round_trip_json() {
         started_at: 1_700_000_000,
         game_directory: "/tmp/game".into(),
         output_log: Some("/tmp/runs/run_1.log".into()),
+        java_runtime: Some("java-runtime-delta".to_owned()),
     };
     let encoded = serde_json::to_string(&record).unwrap();
     let decoded: RunningInstance = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, record);
+
+    let mut without_runtime = serde_json::to_value(&record).unwrap();
+    without_runtime
+        .as_object_mut()
+        .unwrap()
+        .remove("javaRuntime");
+    let decoded_without: RunningInstance = serde_json::from_value(without_runtime).unwrap();
+    assert_eq!(decoded_without.java_runtime, None);
 }
 
 #[test]
@@ -168,6 +177,7 @@ mod unix {
             started_at: unix_seconds(),
             game_directory: game_dir,
             output_log: Some(log_path.clone()),
+            java_runtime: None,
         };
         running::register(&paths, &record).unwrap();
         process.detach();
@@ -221,6 +231,7 @@ mod unix {
             started_at: unix_seconds(),
             game_directory: game_dir,
             output_log: Some(log_path.clone()),
+            java_runtime: None,
         };
         running::register(&paths, &record).unwrap();
         process.detach();
@@ -280,6 +291,7 @@ mod unix {
             started_at: unix_seconds(),
             game_directory: game_dir.clone(),
             output_log: Some(grace_log),
+            java_runtime: None,
         };
         running::register(&paths, &grace).unwrap();
         grace_proc.detach();
@@ -310,6 +322,7 @@ mod unix {
             started_at: unix_seconds(),
             game_directory: game_dir,
             output_log: None,
+            java_runtime: None,
         };
         running::register(&paths, &stuck).unwrap();
         stuck_proc.detach();
