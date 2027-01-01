@@ -17,7 +17,7 @@ A fast, lightweight Minecraft launcher for the terminal.
 
 Download a prebuilt archive (Linux or Windows `x86_64`, with `.sha256` checksums) from the [GitHub Releases](https://github.com/vesper-mc/kiri/releases) page and place the `kiri` binary on your `PATH`.
 
-Or build and install from source with [Cargo](https://rustup.rs/) (requires Rust 1.100+):
+Or build and install from source with [Cargo](https://rustup.rs/) (requires Rust 1.101+):
 
 ```sh
 git clone https://github.com/vesper-mc/kiri.git
