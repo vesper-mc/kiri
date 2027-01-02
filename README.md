@@ -8,6 +8,7 @@ A fast, lightweight Minecraft launcher for the terminal.
 
 - **Fast and self-repairing** — starts instantly and uses minimal disk and memory. Game files, libraries, assets, Java runtimes (`kiri java`), and downloaded mods/packs are shared across instances and automatically verified, with full `--offline` support and running-instance safeguards.
 - **Built-in mod loaders & migration** — Fabric, Forge, Quilt, and NeoForge install automatically with no separate installer windows. Migrate instances across versions or loaders with `kiri instance migrate` without losing worlds, or import existing setups from Prism Launcher and the official launcher.
+- **Declarative manifests** — describe one or many instances (settings, loaders, mods, plugins, packs, datapacks, options, multiplayer servers, and config overrides) in a `kiri.toml` file, preview or apply changes with `kiri sync`, validate with `kiri manifest check`, and export existing setups with `kiri manifest export`.
 - **Content, worlds, and files** — search, install, update, and toggle Modrinth mods, resource packs, shader packs, world datapacks, and `.mrpack` modpacks (`kiri clean` prunes unused files). Manage worlds, multiplayer server lists, `options.txt`, mod configs, logs, crash reports, screenshots, and world or config backups.
 - **Local dedicated servers** — create Vanilla, Fabric, Quilt, Paper, Forge, and NeoForge servers with `kiri instance add-server`, preconfigured for localhost (`127.0.0.1`, `online-mode=false`), with `kiri plugin` management for Paper, `server.properties` editing via `kiri options`, and `--json` readiness events.
 - **Headless mode & automation** — run Minecraft 26.3+ without a window, sound, or rendering (`--headless [full-rate|offscreen]`), control the game over an interactive or piped console (Unix), launch multiple isolated `--client` sessions sharing mods/packs, run detached in the `--background` with `ps`, `logs`, and `stop`, set `--time-limit`, and emit `--json` process metadata.
@@ -74,6 +75,12 @@ kiri launch test --headless --client bot1 --time-limit 5m
 kiri java list
 kiri java check survival
 
+# Declarative manifests (kiri.toml)
+kiri manifest export survival
+kiri manifest check
+kiri sync --dry-run
+kiri sync
+
 # Sign in with Microsoft (or stay offline)
 kiri account add
 kiri login offline
@@ -90,7 +97,7 @@ Run `kiri help` or `kiri help <command>` for usage details. In headless mode on 
 - [x] `--json` output across all commands
 - [x] Background instances with `ps`, `stop`, and `logs`
 - [x] Java runtime management (`kiri java list`)
-- [ ] Declarative instance manifest (`kiri.toml` + `kiri sync`)
+- [x] Declarative instance manifest (`kiri.toml` + `kiri sync`)
 - [ ] Graphical interface
 
 ## License

@@ -328,6 +328,7 @@ async fn export_round_trip_separates_remote_mods_overrides_and_exclusions() {
             version_number: "0.5.8".to_owned(),
             url: Some(managed_url.clone()),
             sha512: None,
+            dependencies: None,
         }),
     });
     manifest.save(&manifest_path).unwrap();

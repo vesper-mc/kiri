@@ -30,6 +30,24 @@ pub enum Error {
     #[error("invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[error("invalid TOML: {0}")]
+    Toml(#[from] toml::de::Error),
+
+    #[error("cannot serialize TOML: {0}")]
+    TomlSerialize(#[from] toml::ser::Error),
+
+    #[error("invalid manifest: {reason}")]
+    InvalidManifest { reason: String },
+
+    #[error(
+        "instance {name} is a {existing} instance, but manifest declares a {declared} instance"
+    )]
+    ManifestSideMismatch {
+        name: String,
+        existing: &'static str,
+        declared: &'static str,
+    },
+
     #[error("cannot read zip {}: {source}", path.display())]
     Zip {
         path: PathBuf,

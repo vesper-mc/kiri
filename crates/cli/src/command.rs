@@ -18,6 +18,7 @@ pub mod launch_info;
 pub mod listed;
 pub mod loader_tag;
 pub mod login;
+pub mod manifest;
 pub mod migrate_flags;
 pub mod modpack;
 pub mod open;
@@ -27,6 +28,7 @@ pub mod path_complete;
 pub mod process;
 pub mod registry;
 pub mod server;
+pub mod sync;
 pub mod theme;
 pub mod version_row;
 pub mod world;
@@ -70,6 +72,8 @@ pub fn build() -> Commands {
         content::shader_pack_command(),
         content::data_pack_command(),
         modpack::command(),
+        sync::command(),
+        manifest::command(),
         server::command(),
         options::command(),
         config_file::command(),

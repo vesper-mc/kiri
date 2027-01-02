@@ -43,6 +43,8 @@ pub enum Action {
     ConfigFile(ConfigFileAction),
     GameFile(GameFileKind, GameFileAction),
     Modpack(ModpackAction),
+    Sync(SyncAction),
+    Manifest(ManifestAction),
     Account(AccountAction),
     Login(LoginAction),
     Theme(ThemeAction),
@@ -401,6 +403,30 @@ pub enum ModpackAction {
     Install {
         project: String,
         name: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncAction {
+    pub path: Option<PathBuf>,
+    pub instances: Vec<String>,
+    pub dry_run: bool,
+    pub keep_extra: bool,
+    pub upgrade: bool,
+    pub offline: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ManifestAction {
+    Check {
+        path: Option<PathBuf>,
+    },
+    Export {
+        instance: Option<String>,
+        all: bool,
+        output: Option<PathBuf>,
+        unpinned: bool,
+        include_options: bool,
     },
 }
 

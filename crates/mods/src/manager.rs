@@ -717,7 +717,7 @@ impl<'a> ModManager<'a> {
         planned.iter().try_for_each(|item| self.link(&item.entry))
     }
 
-    fn link(&self, entry: &InstalledMod) -> Result<()> {
+    pub(crate) fn link(&self, entry: &InstalledMod) -> Result<()> {
         let directory = &self.files.directory;
         fs::create_dir_all(directory).map_err(|source| Error::io(directory, source))?;
         let target = directory.join(&entry.filename);
@@ -736,6 +736,8 @@ impl<'a> ModManager<'a> {
             if item.preserve_disabled {
                 let enabled_path = self.files.directory.join(&new_filename);
                 let disabled_path = self.files.directory.join(disabled_filename(&new_filename));
+                #[cfg(windows)]
+                let _ = remove_if_present(&disabled_path);
                 fs::rename(&enabled_path, &disabled_path)
                     .map_err(|source| Error::io(&enabled_path, source))?;
             }

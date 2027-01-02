@@ -53,6 +53,8 @@ mod process;
 mod registry;
 #[path = "command/server.rs"]
 mod server;
+#[path = "command/sync.rs"]
+mod sync;
 #[path = "command/theme.rs"]
 mod theme;
 #[path = "command/version_row.rs"]

@@ -241,6 +241,7 @@ fn mod_update_and_remove_suggest_installed_slugs() {
             version_number: "0.5.8".to_owned(),
             url: None,
             sha512: None,
+            dependencies: None,
         }),
     });
     manifest.save(&mods_json).unwrap();
@@ -286,6 +287,7 @@ fn mod_enable_and_disable_suggest_matching_state_mods() {
             version_number: "0.5.8".to_owned(),
             url: None,
             sha512: None,
+            dependencies: None,
         }),
     });
     manifest.upsert(InstalledMod {
@@ -301,6 +303,7 @@ fn mod_enable_and_disable_suggest_matching_state_mods() {
             version_number: "0.11.2".to_owned(),
             url: None,
             sha512: None,
+            dependencies: None,
         }),
     });
     manifest.save(&mods_json).unwrap();

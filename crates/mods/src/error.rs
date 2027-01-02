@@ -87,6 +87,12 @@ pub enum Error {
 
     #[error("version {version} of {slug} has no downloadable file")]
     NoVersionFile { slug: String, version: String },
+
+    #[error("duplicate {kind} entry in manifest: {name}")]
+    DuplicateEntry { kind: &'static str, name: String },
+
+    #[error("{name} is not available locally; run without --offline to download it")]
+    OfflineUnavailable { name: String },
 }
 
 impl Error {

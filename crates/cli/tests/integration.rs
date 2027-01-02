@@ -732,4 +732,130 @@ mod lifecycle {
             "{game_out}"
         );
     }
+
+    #[test]
+    fn declarative_manifest_sync_from_cwd_export_and_offline_launch() {
+        let (data_home, _) = fresh_data_home_with_server("cli-integration-declarative-sync");
+        let java = write_echo_args_java(&data_home, "java");
+
+        let project_dir = data_home.join("project");
+        fs::create_dir_all(project_dir.join("overrides/config")).unwrap();
+        fs::write(
+            project_dir.join("overrides/config/pack.toml"),
+            "difficulty = \"hard\"\n",
+        )
+        .unwrap();
+        fs::write(
+            project_dir.join("kiri.toml"),
+            format!(
+                r#"
+name = "declared"
+description = "Managed by kiri.toml"
+version = "1.20.1"
+memory = 2048
+java = {:?}
+jvm_args = ["-Dpack=declared"]
+overrides = "overrides"
+
+[env]
+PACK_MODE = "sync"
+
+[options]
+fov = 0.75
+
+[files]
+"config/inline.toml" = {{ content = "ready = true\n" }}
+
+[[servers]]
+name = "Local"
+address = "127.0.0.1:25565"
+"#,
+                java.display().to_string()
+            ),
+        )
+        .unwrap();
+
+        let run_in_project = |args: &[&str]| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_kiri"))
+                .args(args)
+                .current_dir(&project_dir)
+                .env("KIRI_DATA_DIR", data_home.join("kiri"))
+                .env("HTTPS_PROXY", "http://127.0.0.1:1")
+                .output()
+                .unwrap()
+        };
+
+        // Bare `kiri manifest check` and `kiri sync` pick up ./kiri.toml from cwd!
+        let checked = run_in_project(&["manifest", "check"]);
+        assert!(checked.status.success(), "{}", stderr(&checked));
+        assert!(
+            stdout(&checked).contains("valid manifest"),
+            "{}",
+            stdout(&checked)
+        );
+
+        let dry = run_in_project(&["sync", "--dry-run"]);
+        assert!(dry.status.success(), "{}", stderr(&dry));
+        assert!(
+            stdout(&dry).contains("would create instance declared"),
+            "{}",
+            stdout(&dry)
+        );
+        assert!(!is_instance(&data_home, "declared"));
+
+        let synced = run_in_project(&["sync"]);
+        assert!(synced.status.success(), "{}", stderr(&synced));
+        assert!(
+            stdout(&synced).contains("created instance declared"),
+            "{}",
+            stdout(&synced)
+        );
+        assert!(is_instance(&data_home, "declared"));
+
+        let game_dir = instance_dir(&data_home, "declared").join(".minecraft");
+        assert_eq!(
+            fs::read_to_string(game_dir.join("config/pack.toml")).unwrap(),
+            "difficulty = \"hard\"\n"
+        );
+        assert_eq!(
+            fs::read_to_string(game_dir.join("config/inline.toml")).unwrap(),
+            "ready = true\n"
+        );
+
+        // Re-sync offline after clearing cache -> completely up to date!
+        let _ = fs::remove_dir_all(data_home.join("kiri/cache"));
+        let resync = run_in_project(&["sync", "--offline"]);
+        assert!(resync.status.success(), "{}", stderr(&resync));
+        assert!(
+            stdout(&resync).contains("up to date declared"),
+            "{}",
+            stdout(&resync)
+        );
+
+        // Launch the synced instance offline and verify JVM args & memory applied!
+        let launched = kiri_in(&data_home, &["launch", "declared", "--offline"]);
+        assert!(launched.status.success(), "{}", stderr(&launched));
+        let out = stdout(&launched);
+        assert!(out.contains("-Xmx2048M"), "{out}");
+        assert!(out.contains("-Dpack=declared"), "{out}");
+
+        // Export back to a fresh manifest and verify `manifest check` passes on the exported file.
+        let exported = data_home.join("exported.toml");
+        let exp = kiri_in(
+            &data_home,
+            &[
+                "manifest",
+                "export",
+                "declared",
+                exported.to_str().unwrap(),
+                "--include-options",
+            ],
+        );
+        assert!(exp.status.success(), "{}", stderr(&exp));
+        let check_exp = kiri_in(
+            &data_home,
+            &["manifest", "check", exported.to_str().unwrap()],
+        );
+        assert!(check_exp.status.success(), "{}", stderr(&check_exp));
+    }
 }

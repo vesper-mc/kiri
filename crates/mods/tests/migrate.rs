@@ -89,6 +89,7 @@ fn seed_mod(mods_dir: &std::path::Path, manifest: &mut ModManifest, item: SeedMo
             version_number: item.version_number.to_owned(),
             url: None,
             sha512: None,
+            dependencies: None,
         }),
     });
 }

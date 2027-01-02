@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-use kiri_meta::modrinth::{ProjectVersion, VersionFile};
+use kiri_meta::modrinth::{DependencyType, ProjectVersion, VersionFile};
 use kiri_registry::{Registry, nameable::Nameable};
 use serde::{Deserialize, Serialize};
 
@@ -16,16 +16,36 @@ pub struct ModrinthSource {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha512: Option<String>,
+    /// Required dependency project IDs recorded at install time (`None` for legacy entries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<Vec<String>>,
 }
 
 impl ModrinthSource {
     pub(crate) fn new(version: &ProjectVersion, file: &VersionFile) -> Self {
+        let mut dependencies: Vec<String> = version
+            .dependencies
+            .iter()
+            .filter(|dep| dep.dependency_type == DependencyType::Required)
+            .filter_map(|dep| dep.project_id.clone())
+            .collect();
+        dependencies.sort_unstable();
+        dependencies.dedup();
         Self {
             project_id: version.project_id.clone(),
             version_id: version.id.clone(),
             version_number: version.version_number.clone(),
             url: Some(file.url.clone()),
             sha512: file.hashes.sha512.clone(),
+            dependencies: Some(dependencies),
+        }
+    }
+
+    pub(crate) fn record_dependency(&mut self, project_id: &str) {
+        let deps = self.dependencies.get_or_insert_with(Vec::new);
+        if !deps.iter().any(|existing| existing == project_id) {
+            deps.push(project_id.to_owned());
+            deps.sort_unstable();
         }
     }
 }

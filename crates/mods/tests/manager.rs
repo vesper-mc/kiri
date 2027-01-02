@@ -360,6 +360,7 @@ fn sample_installed_mod(project_id: &str, slug: &str, filename: &str) -> Install
             version_number: "1.0.0".to_owned(),
             url: None,
             sha512: None,
+            dependencies: None,
         }),
     }
 }

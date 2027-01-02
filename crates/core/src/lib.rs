@@ -12,6 +12,7 @@ pub mod instance;
 pub mod java;
 pub mod launch;
 pub mod launcher;
+pub mod manifest;
 pub mod options;
 pub mod other_launcher;
 pub mod paths;

@@ -4,7 +4,7 @@ use std::fs;
 
 use kiri_core::{
     Error,
-    server::{self, Server},
+    server::{self, Server, UpsertOutcome},
 };
 use kiri_meta::nbt::{Compound, Document, List, Tag, Text};
 
@@ -78,4 +78,59 @@ fn a_damaged_list_is_reported_and_left_alone() {
         Err(Error::Nbt { .. })
     ));
     assert_eq!(fs::read_to_string(&file).unwrap(), "damaged");
+}
+
+#[test]
+fn upsert_adds_updates_and_preserves_extra_fields_and_hidden_entries() {
+    let file = common::fresh_dir("server_upsert").join("servers.dat");
+    let mut known = Compound::default();
+    known.insert("name", Tag::String(Text::from("Home")));
+    known.insert("ip", Tag::String(Text::from("old.local")));
+    known.insert("icon", Tag::String(Text::from("keep-me")));
+    let mut hidden = Compound::default();
+    hidden.insert("name", Tag::String(Text::from("Home")));
+    hidden.insert("ip", Tag::String(Text::from("hidden.local")));
+    hidden.insert("hidden", Tag::Byte(1));
+    let mut root = Compound::default();
+    root.insert("servers", Tag::List(List::of_compounds([known, hidden])));
+    fs::write(&file, Document::new(root).to_bytes().unwrap()).unwrap();
+
+    let outcomes = server::upsert_many(
+        &file,
+        &[
+            server("Home", "new.local:25565"),
+            server("Other", "example.org"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        outcomes,
+        vec![
+            UpsertOutcome::Updated {
+                previous_address: "old.local".to_owned(),
+            },
+            UpsertOutcome::Added,
+        ]
+    );
+    assert_eq!(
+        server::list(&file).unwrap(),
+        [
+            server("Home", "new.local:25565"),
+            server("Other", "example.org")
+        ]
+    );
+
+    // Repeating the same upsert is a no-op and preserves icon + hidden entry.
+    assert_eq!(
+        server::upsert(&file, &server("Home", "new.local:25565")).unwrap(),
+        UpsertOutcome::Unchanged
+    );
+    let stored = Document::from_bytes(&fs::read(&file).unwrap()).unwrap();
+    let Some(Tag::List(servers)) = stored.root.get("servers") else {
+        panic!("no server list");
+    };
+    let entries: Vec<_> = servers.compounds().collect();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].string("icon").unwrap(), "keep-me");
+    assert_eq!(entries[1].string("ip").unwrap(), "hidden.local");
 }

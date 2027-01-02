@@ -1192,3 +1192,119 @@ fn java_commands_emit_json() {
     assert_eq!(pruned["removed"][0]["component"], "java-runtime-delta");
     assert!(pruned["size"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn sync_and_manifest_commands_emit_single_line_json() {
+    let data_home = data_home_with_installable_version("cli-json-sync-manifest");
+    let pack_dir = data_home.join("pack");
+    fs::create_dir_all(&pack_dir).unwrap();
+    let manifest_file = pack_dir.join("kiri.toml");
+    fs::write(
+        &manifest_file,
+        r#"
+name = "survival"
+version = "1.0"
+memory = 2048
+
+[options]
+fov = 0.5
+
+[files]
+"config/test.toml" = { content = "a = 1\n" }
+
+[[servers]]
+name = "Local"
+address = "127.0.0.1:25565"
+"#,
+    )
+    .unwrap();
+
+    let checked = json_line(
+        &data_home,
+        &[
+            "manifest",
+            "check",
+            manifest_file.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(checked["valid"], true);
+    assert_eq!(checked["layout"], "single");
+    assert_eq!(checked["instances"][0]["name"], "survival");
+    assert_eq!(checked["instances"][0]["options"], 1);
+    assert_eq!(checked["instances"][0]["servers"], 1);
+    assert_eq!(checked["instances"][0]["files"], 1);
+
+    let dry = json_line(
+        &data_home,
+        &[
+            "sync",
+            manifest_file.to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["instances"][0]["name"], "survival");
+    assert_eq!(dry["instances"][0]["action"], "created");
+    assert_eq!(
+        dry["instances"][0]["files"]["created"],
+        json!(["config/test.toml"])
+    );
+    assert!(!is_instance(&data_home, "survival"));
+
+    let created = json_line(
+        &data_home,
+        &["sync", manifest_file.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(created["dryRun"], false);
+    assert_eq!(created["instances"][0]["action"], "created");
+    assert!(is_instance(&data_home, "survival"));
+
+    let unchanged = json_line(
+        &data_home,
+        &["sync", manifest_file.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(unchanged["instances"][0]["action"], "unchanged");
+    assert_eq!(unchanged["instances"][0]["options"]["unchanged"], 1);
+    assert_eq!(unchanged["instances"][0]["servers"]["unchanged"], 1);
+    assert_eq!(unchanged["instances"][0]["files"]["unchanged"], 1);
+
+    let exported_one = data_home.join("out-single.toml");
+    let game_dir = instance_dir(&data_home, "survival").join(".minecraft");
+    fs::create_dir_all(game_dir.join("resourcepacks")).unwrap();
+    fs::write(game_dir.join("resourcepacks/manual.zip"), b"manual").unwrap();
+    let exp = json_line(
+        &data_home,
+        &[
+            "manifest",
+            "export",
+            "survival",
+            exported_one.to_str().unwrap(),
+            "--include-options",
+            "--json",
+        ],
+    );
+    assert_eq!(exp["layout"], "single");
+    assert_eq!(exp["instances"], json!(["survival"]));
+    assert_eq!(exp["skipped"][0]["kind"], "resourcepack");
+    assert_eq!(exp["skipped"][0]["name"], "manual.zip");
+    assert_eq!(exp["skipped"][0]["reason"], "unmanaged file");
+    assert!(exported_one.is_file());
+
+    let exported_all = data_home.join("out-multi.toml");
+    let exp_all = json_line(
+        &data_home,
+        &[
+            "manifest",
+            "export",
+            "--all",
+            exported_all.to_str().unwrap(),
+            "--unpinned",
+            "--json",
+        ],
+    );
+    assert_eq!(exp_all["layout"], "multi");
+    assert_eq!(exp_all["instances"], json!(["survival"]));
+    assert!(exported_all.is_file());
+}
