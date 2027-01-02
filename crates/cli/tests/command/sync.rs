@@ -65,11 +65,13 @@ impl MockServer {
                     if read == 0 {
                         break;
                     }
+
                     received.extend_from_slice(&buf[..read]);
                     if received.windows(4).any(|w| w == b"\r\n\r\n") {
                         break;
                     }
                 }
+
                 let text = String::from_utf8_lossy(&received);
                 let path = text
                     .split_whitespace()
@@ -490,7 +492,6 @@ address = "127.0.0.1:25565"
         modrinth_url: Some(modrinth.url.clone()),
     };
 
-    // 1. Dry-run makes zero mutations on disk.
     execute_with_endpoints(
         &context,
         SyncAction {
@@ -510,7 +511,6 @@ address = "127.0.0.1:25565"
             .is_none()
     );
 
-    // 2. Real sync creates the instance and installs everything.
     execute_with_endpoints(
         &context,
         SyncAction {
@@ -561,7 +561,6 @@ address = "127.0.0.1:25565"
     assert_eq!(opts.get("fov").map(String::as_str), Some("0.5"));
     assert_eq!(opts.get("renderDistance").map(String::as_str), Some("16"));
 
-    // 3. Second sync is idempotent and makes ZERO Modrinth requests.
     let reqs_after_first = modrinth.request_count();
     execute_with_endpoints(
         &context,
@@ -575,8 +574,6 @@ address = "127.0.0.1:25565"
     .unwrap();
     assert_eq!(modrinth.request_count(), reqs_after_first);
 
-    // 4. Export manifest and verify pinned versions, disabled flag, dep exclusion, servers & datapacks.
-    // Drop an unmanaged jar too to verify export skips it cleanly and sync leaves it untouched.
     fs::write(game_dir.join("mods/manual.jar"), b"unmanaged").unwrap();
     let exported_path = data_home.join("exported.toml");
     manifest::execute(
@@ -615,7 +612,6 @@ address = "127.0.0.1:25565"
     );
     assert_eq!(exp_inst.options.get("fov").map(String::as_str), Some("0.5"));
 
-    // 5. Update manifest: remove `extra`, enable `lithium`, add local mod, bump memory.
     fs::write(
         &manifest_path,
         r#"
@@ -639,7 +635,6 @@ terralith = "2.5.0"
     )
     .unwrap();
 
-    // First with --keep-extra: `extra` is NOT removed!
     execute_with_endpoints(
         &context,
         SyncAction {
@@ -657,7 +652,6 @@ terralith = "2.5.0"
     assert!(game_dir.join("mods/manual.jar").is_file());
     assert_eq!(stored(&paths, "survival").max_memory_mib, Some(6144));
 
-    // Now without --keep-extra: `extra` IS pruned, while `fabric-api` (dep of sodium) & `manual.jar` stay!
     execute_with_endpoints(
         &context,
         SyncAction {
@@ -672,7 +666,6 @@ terralith = "2.5.0"
     assert!(game_dir.join("mods/fapi-0.110.0.jar").is_file());
     assert!(game_dir.join("mods/manual.jar").is_file());
 
-    // 6. Publish lithium 0.15.0 -> normal sync keeps 0.14.0, --upgrade upgrades to 0.15.0!
     *lithium_state.lock().unwrap() = ("v-lit-2", "0.15.0", "lithium-0.15.0.jar", b"lithium-v2");
     execute_with_endpoints(
         &context,
@@ -700,7 +693,6 @@ terralith = "2.5.0"
     assert!(!game_dir.join("mods/lithium-0.14.0.jar").exists());
     assert!(game_dir.join("mods/lithium-0.15.0.jar").is_file());
 
-    // 7. Offline self-repair: delete sodium.jar and run sync --offline!
     fs::remove_file(game_dir.join("mods/sodium-0.6.5.jar")).unwrap();
     execute_with_endpoints(
         &context,
@@ -715,7 +707,6 @@ terralith = "2.5.0"
     .unwrap();
     assert!(game_dir.join("mods/sodium-0.6.5.jar").is_file());
 
-    // 8. Running-instance safeguard: real sync blocked, dry-run still allowed!
     let live_lock = hold_while_running(&paths, &stored(&paths, "survival")).unwrap();
     let running_err = execute_with_endpoints(
         &context,
@@ -747,7 +738,6 @@ terralith = "2.5.0"
     .unwrap();
     drop(live_lock);
 
-    // Verify mods.json contains expected slugs cleanly.
     let final_manifest = ModManifest::load(&paths.instance_mods_json(&inst.id)).unwrap();
     assert!(final_manifest.get("sodium").is_some());
     assert!(final_manifest.get("lithium").is_some());
@@ -755,7 +745,6 @@ terralith = "2.5.0"
     assert!(final_manifest.get("custom").is_some());
     assert!(final_manifest.get("extra").is_none());
 
-    // 9. Switching Fabric -> Vanilla in kiri.toml prunes all managed mods & orphaned deps, leaving manual.jar untouched!
     fs::write(
         &manifest_path,
         r#"
@@ -810,7 +799,6 @@ async fn fresh_instance_creation_rolls_back_when_mod_download_fails() {
                 )
                 .into_bytes(),
             ),
-            // Download returns HTTP 500 during Phase 2!
             "/files/broken.jar" => (500, Vec::new()),
             _ => (404, Vec::new()),
         }
@@ -892,7 +880,6 @@ address = "127.0.0.1:25570"
     let context = Context::new(paths.clone());
     let endpoints = SyncEndpoints::default();
 
-    // Sync only --instance local-server.
     execute_with_endpoints(
         &context,
         SyncAction {
@@ -914,7 +901,6 @@ address = "127.0.0.1:25570"
     assert_eq!(props.get("motd").as_deref(), Some("Kiri Test Server"));
     assert_eq!(props.get("server-ip").as_deref(), Some("127.0.0.1"));
 
-    // Sync all -> creates `player` too.
     execute_with_endpoints(
         &context,
         SyncAction {
@@ -933,7 +919,6 @@ address = "127.0.0.1:25570"
             .is_some()
     );
 
-    // Export --all into a multi-instance kiri.toml and validate it with `manifest check`.
     let exported_all = data_home.join("all.toml");
     manifest::execute(
         &context,
@@ -957,7 +942,6 @@ address = "127.0.0.1:25570"
     assert_eq!(loaded.layout, ManifestLayout::Multi);
     assert_eq!(loaded.instances.len(), 2);
 
-    // Side mismatch on existing instance fails cleanly.
     let mismatch_path = data_home.join("mismatch.toml");
     fs::write(
         &mismatch_path,
@@ -1016,7 +1000,6 @@ version = "1.0"
 "#,
     )
     .unwrap();
-    // Directory path resolves `<dir>/kiri.toml`!
     manifest::execute(
         &context,
         ManifestAction::Check {
@@ -1025,7 +1008,6 @@ version = "1.0"
     )
     .unwrap();
 
-    // `sync <path> --instance ` suggests instances directly from the manifest!
     let multi = data_home.join("suggest-multi.toml");
     fs::write(
         &multi,

@@ -1,7 +1,7 @@
 use crate::common::serve_in_background;
 use kiri_auth::microsoft::{Endpoints, MicrosoftAuth};
 use kiri_cli::{
-    command::account::{BORROWED_CLIENT_ID, client_id, sign_in_prompt, sign_in_prompt_styled},
+    command::account::{BORROWED_CLIENT_ID, client_id, sign_in_prompt_styled},
     theme::palettes,
 };
 use kiri_net::http;
@@ -55,7 +55,7 @@ async fn sign_in_prompt_includes_the_clickable_link_and_the_code() {
 
     MicrosoftAuth::new(&client, &endpoints)
         .sign_in("my-client", |code| {
-            prompt = Some(sign_in_prompt(code));
+            prompt = Some(sign_in_prompt_styled(code, &mocha, false));
             styled = Some(sign_in_prompt_styled(code, &mocha, true));
         })
         .await

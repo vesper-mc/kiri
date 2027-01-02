@@ -30,6 +30,7 @@ fn zip_binary(entries: &[(&str, &[u8])]) -> Vec<u8> {
         writer.start_file(*name, options).unwrap();
         writer.write_all(contents).unwrap();
     }
+
     writer.finish().unwrap().into_inner()
 }
 

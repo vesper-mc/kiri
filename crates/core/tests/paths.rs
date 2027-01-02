@@ -10,10 +10,6 @@ use kiri_meta::{loader::LoaderKind, side::Side};
 fn layout() {
     let paths = Paths::new("/data/kiri");
     assert_eq!(
-        paths.version_dir("1.20.1"),
-        PathBuf::from("/data/kiri/versions/1.20.1")
-    );
-    assert_eq!(
         paths.instance_dir(&id("main")),
         PathBuf::from("/data/kiri/instances/main")
     );

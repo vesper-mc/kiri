@@ -152,6 +152,7 @@ pub async fn execute(context: &Context, action: Action) -> Result<i32> {
                     format::help(&page, &theme, io::stdout().is_terminal())
                 );
             }
+
             Ok(0)
         }
         Action::Clear | Action::Exit => Ok(0),

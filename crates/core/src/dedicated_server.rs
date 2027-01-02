@@ -184,9 +184,11 @@ impl ServerLaunch<'_> {
                         entries.push(text(&path));
                     }
                 }
+
                 if *include_server_jar && seen.insert(server_jar.to_path_buf()) {
                     entries.push(text(server_jar));
                 }
+
                 Ok(vec![
                     "-cp".to_owned(),
                     entries.join(separator),

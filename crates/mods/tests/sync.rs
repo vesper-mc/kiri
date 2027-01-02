@@ -184,7 +184,6 @@ async fn installs_resolves_deps_toggles_and_is_idempotent_with_zero_requests() {
     assert!(mods_dir.join("lithium-0.14.0.jar.disabled").is_file());
     assert!(mods_dir.join("fabric-api-0.110.0.jar").is_file());
 
-    // Re-syncing makes ZERO HTTP requests (even online) and produces zero changes!
     let count_before = server.requests().len();
     let second = manager
         .plan_sync(
@@ -199,7 +198,6 @@ async fn installs_resolves_deps_toggles_and_is_idempotent_with_zero_requests() {
     assert_eq!(second.unchanged.len(), 2);
     assert_eq!(server.requests().len(), count_before);
 
-    // Offline re-sync also succeeds with zero changes and keeps fabric-api alive.
     let offline = manager
         .plan_sync(
             &desired,
@@ -215,7 +213,6 @@ async fn installs_resolves_deps_toggles_and_is_idempotent_with_zero_requests() {
     assert!(!offline.has_changes());
     assert!(offline.orphaned_dependencies.is_empty());
 
-    // Toggling lithium from disabled -> enabled makes ZERO HTTP requests.
     let mut toggled_desired = desired.clone();
     toggled_desired[1].enabled = true;
     let toggle_plan = manager
@@ -235,7 +232,6 @@ async fn installs_resolves_deps_toggles_and_is_idempotent_with_zero_requests() {
     assert!(mods_dir.join("lithium-0.14.0.jar").is_file());
     assert!(!mods_dir.join("lithium-0.14.0.jar.disabled").exists());
 
-    // Deleting sodium's jar on disk repairs from the local store even in offline mode!
     fs::remove_file(mods_dir.join("sodium-0.6.5.jar")).unwrap();
     let repair_plan = manager
         .plan_sync(
@@ -341,7 +337,6 @@ async fn prunes_extras_and_orphans_respects_keep_extra_and_demotes_shared_deps()
     )
     .with_base_url(&server.url);
 
-    // Install sodium + explicit fabric-api + extra, plus drop an unmanaged jar.
     let initial = vec![
         DesiredContent {
             key: "sodium".to_owned(),
@@ -371,8 +366,6 @@ async fn prunes_extras_and_orphans_respects_keep_extra_and_demotes_shared_deps()
     manager.apply_sync(&p1).await.unwrap();
     fs::write(mods_dir.join("manual.jar"), b"unmanaged").unwrap();
 
-    // Remove `extra` and `fabric-api` from manifest, keeping `sodium`.
-    // With keep_extra=true: nothing is removed!
     let only_sodium = vec![initial[0].clone()];
     let keep_plan = manager
         .plan_sync(
@@ -390,7 +383,6 @@ async fn prunes_extras_and_orphans_respects_keep_extra_and_demotes_shared_deps()
     assert!(keep_plan.orphaned_dependencies.is_empty());
     assert_eq!(keep_plan.unmanaged.len(), 1);
 
-    // Without keep_extra: `extra` is removed, `fabric-api` is demoted to dependency=true (kept because sodium needs it), `manual.jar` stays!
     let prune_plan = manager
         .plan_sync(
             &only_sodium,
@@ -419,7 +411,6 @@ async fn prunes_extras_and_orphans_respects_keep_extra_and_demotes_shared_deps()
             .dependency
     );
 
-    // Now remove `sodium` too -> both `sodium` and orphaned `fabric-api` are removed (even offline!), `manual.jar` untouched!
     let empty_plan = manager
         .plan_sync(
             &[],
@@ -554,7 +545,6 @@ async fn upgrade_and_platform_change_and_transitive_dep_preservation() {
     )
     .with_base_url(&server.url);
 
-    // Install unpinned lithium (0.14.0) and lib-b (which installs lib-c).
     let initial = vec![
         DesiredContent {
             key: "lithium".to_owned(),
@@ -580,11 +570,8 @@ async fn upgrade_and_platform_change_and_transitive_dep_preservation() {
     assert!(mods_dir.join("lib-b.jar").is_file());
     assert!(mods_dir.join("lib-c.jar").is_file());
 
-    // Now publish lithium 0.15.0 on the mock server.
     *latest_lit.lock().unwrap() = ("v-lit-2", "0.15.0", "lithium-0.15.0.jar", b"lit2");
 
-    // Without upgrade=true, lithium stays at 0.14.0; also replace explicit lib-b with mod-a (which depends on lib-b -> lib-c!).
-    // lib-c MUST NOT be pruned as an orphan!
     let next = vec![
         DesiredContent {
             key: "lithium".to_owned(),
@@ -616,7 +603,6 @@ async fn upgrade_and_platform_change_and_transitive_dep_preservation() {
     assert!(mods_dir.join("lib-b.jar").is_file());
     assert!(mods_dir.join("lib-c.jar").is_file());
 
-    // With upgrade=true, lithium upgrades to 0.15.0!
     let p3 = manager
         .plan_sync(
             &next,
@@ -635,7 +621,6 @@ async fn upgrade_and_platform_change_and_transitive_dep_preservation() {
     assert!(!mods_dir.join("lithium-0.14.0.jar").exists());
     assert!(mods_dir.join("lithium-0.15.0.jar").is_file());
 
-    // Manually delete a dependency (lib-c) from manifest & disk -> re-sync repairs missing dep!
     manager.remove("lib-c").unwrap();
     assert!(!mods_dir.join("lib-c.jar").exists());
     let p4 = manager
@@ -652,7 +637,6 @@ async fn upgrade_and_platform_change_and_transitive_dep_preservation() {
     manager.apply_sync(&p4).await.unwrap();
     assert!(mods_dir.join("lib-c.jar").is_file());
 
-    // platform_changed=true forces re-resolution of unpinned mods even when upgrade=false!
     *latest_lit.lock().unwrap() = ("v-lit-3", "0.16.0", "lithium-0.16.0.jar", b"lit3");
     let p5 = manager
         .plan_sync(
@@ -694,7 +678,6 @@ async fn local_files_sync_update_toggle_and_guard_unmanaged_conflicts() {
         enabled: true,
     }];
 
-    // Works completely offline!
     let offline_opts = SyncOptions {
         offline: true,
         ..SyncOptions::default()
@@ -707,7 +690,6 @@ async fn local_files_sync_update_toggle_and_guard_unmanaged_conflicts() {
     manager.apply_sync(&p1).await.unwrap();
     assert_eq!(fs::read(mods_dir.join("custom.jar")).unwrap(), b"v1-bytes");
 
-    // Idempotent.
     let p2 = manager
         .plan_sync(&desired, "1.21.4", Some(LoaderKind::Fabric), offline_opts)
         .await
@@ -715,7 +697,6 @@ async fn local_files_sync_update_toggle_and_guard_unmanaged_conflicts() {
     assert!(!p2.has_changes());
     assert_eq!(p2.unchanged.len(), 1);
 
-    // Updating local file bytes triggers update.
     fs::write(&local_jar, b"v2-bytes").unwrap();
     let p3 = manager
         .plan_sync(&desired, "1.21.4", Some(LoaderKind::Fabric), offline_opts)
@@ -725,7 +706,6 @@ async fn local_files_sync_update_toggle_and_guard_unmanaged_conflicts() {
     manager.apply_sync(&p3).await.unwrap();
     assert_eq!(fs::read(mods_dir.join("custom.jar")).unwrap(), b"v2-bytes");
 
-    // Conflict with an unrelated unmanaged file of the same name fails safely.
     fs::write(mods_dir.join("other.jar"), b"unmanaged-bytes").unwrap();
     let other_src = src_dir.join("other.jar");
     fs::write(&other_src, b"different-bytes").unwrap();
@@ -825,4 +805,156 @@ async fn rejects_duplicate_modrinth_project_and_offline_missing_mod() {
         )
         .await;
     assert!(matches!(dup_err, Err(Error::DuplicateEntry { .. })));
+}
+
+async fn serve_single_mod() -> common::Server {
+    let base_url = Arc::new(Mutex::new(String::new()));
+    let base_for_server = Arc::clone(&base_url);
+    let server = common::Server::serve(move |path| {
+        let url = base_for_server.lock().unwrap().clone();
+        match path {
+            "/project/sodium" | "/project/p-sodium" => {
+                (200, project_json("p-sodium", "sodium", "Sodium"))
+            }
+            p if p.starts_with("/project/p-sodium/version") => (
+                200,
+                format!(
+                    "[{}]",
+                    version_entry(VersionSpec {
+                        id: "v-sod-1",
+                        project_id: "p-sodium",
+                        number: "0.6.5",
+                        filename: "sodium.jar",
+                        url: &format!("{url}/files/sodium.jar"),
+                        bytes: b"sod",
+                        dependencies: "[]",
+                    })
+                )
+                .into_bytes(),
+            ),
+            "/files/sodium.jar" => (200, b"sod".to_vec()),
+            _ => (404, Vec::new()),
+        }
+    })
+    .await;
+    *base_url.lock().unwrap() = server.url.clone();
+    server
+}
+
+fn sodium_from_modrinth() -> Vec<DesiredContent> {
+    vec![DesiredContent {
+        key: "sodium".to_owned(),
+        source: DesiredSource::Modrinth { version: None },
+        enabled: true,
+    }]
+}
+
+#[tokio::test]
+async fn replacing_a_local_file_by_a_project_with_the_same_filename_keeps_the_new_file() {
+    let dir = common::fresh_dir("mods_sync_same_filename");
+    let mods_dir = dir.join("mods");
+    let manifest_path = dir.join("mods.json");
+    let local_jar = dir.join("sodium.jar");
+    fs::write(&local_jar, b"local build").unwrap();
+    let server = serve_single_mod().await;
+    let http = reqwest::Client::new();
+    let (events, _rx) = unbounded_channel();
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), manifest_path.clone()),
+        &events,
+    )
+    .with_base_url(&server.url);
+    let sync = async |desired: &[DesiredContent]| {
+        let plan = manager
+            .plan_sync(
+                desired,
+                "1.21.4",
+                Some(LoaderKind::Fabric),
+                SyncOptions::default(),
+            )
+            .await
+            .unwrap();
+        manager.apply_sync(&plan).await.unwrap()
+    };
+    sync(&[DesiredContent {
+        key: "my-sodium".to_owned(),
+        source: DesiredSource::LocalFile(local_jar),
+        enabled: true,
+    }])
+    .await;
+
+    let outcome = sync(&sodium_from_modrinth()).await;
+
+    assert_eq!((outcome.installed, outcome.removed), (1, 1));
+    assert_eq!(fs::read(mods_dir.join("sodium.jar")).unwrap(), b"sod");
+    let manifest = ModManifest::load(&manifest_path).unwrap();
+    assert!(manifest.get("sodium").is_some());
+    assert!(manifest.get("my-sodium").is_none());
+}
+
+#[tokio::test]
+async fn installing_over_an_unmanaged_disabled_copy_leaves_one_file() {
+    let dir = common::fresh_dir("mods_sync_disabled_copy");
+    let mods_dir = dir.join("mods");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("sodium.jar.disabled"), b"sod").unwrap();
+    let server = serve_single_mod().await;
+    let http = reqwest::Client::new();
+    let (events, _rx) = unbounded_channel();
+    let manager = ModManager::new(
+        &http,
+        common::mod_files(mods_dir.clone(), dir.join("mods.json")),
+        &events,
+    )
+    .with_base_url(&server.url);
+    let plan = async || {
+        manager
+            .plan_sync(
+                &sodium_from_modrinth(),
+                "1.21.4",
+                Some(LoaderKind::Fabric),
+                SyncOptions::default(),
+            )
+            .await
+    };
+
+    manager.apply_sync(&plan().await.unwrap()).await.unwrap();
+
+    assert!(mods_dir.join("sodium.jar").is_file());
+    assert!(!mods_dir.join("sodium.jar.disabled").exists());
+    assert!(!plan().await.unwrap().has_changes());
+}
+
+#[tokio::test]
+async fn a_project_does_not_overwrite_a_different_unmanaged_file() {
+    for existing in ["sodium.jar", "sodium.jar.disabled"] {
+        let dir = common::fresh_dir("mods_sync_unmanaged_guard");
+        let mods_dir = dir.join("mods");
+        fs::create_dir_all(&mods_dir).unwrap();
+        fs::write(mods_dir.join(existing), b"my own build").unwrap();
+        let server = serve_single_mod().await;
+        let http = reqwest::Client::new();
+        let (events, _rx) = unbounded_channel();
+        let manager = ModManager::new(
+            &http,
+            common::mod_files(mods_dir.clone(), dir.join("mods.json")),
+            &events,
+        )
+        .with_base_url(&server.url);
+
+        let planned = manager
+            .plan_sync(
+                &sodium_from_modrinth(),
+                "1.21.4",
+                Some(LoaderKind::Fabric),
+                SyncOptions::default(),
+            )
+            .await;
+
+        assert!(
+            matches!(planned, Err(Error::FileExists { .. })),
+            "{existing}: {planned:?}"
+        );
+    }
 }

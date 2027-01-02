@@ -46,6 +46,5 @@ fn tracks_json_mode_and_clones_for_json_preserving_client() {
     assert_eq!(plain.status_output(), StatusOutput::Stdout);
     assert!(json_context.is_json());
     assert_eq!(plain.paths(), json_context.paths());
-    // Client is cloned into the new OnceCell so it stays initialized.
     assert!(!std::ptr::eq(client, plain.client().unwrap()));
 }

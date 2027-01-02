@@ -356,6 +356,7 @@ fn ensure_side_supported_allows_all_server_loaders_and_rejects_paper_client() {
         assert!(ensure_side_supported(kind, Side::Client).is_ok());
         assert!(ensure_side_supported(kind, Side::Server).is_ok());
     }
+
     assert!(ensure_side_supported(LoaderKind::Paper, Side::Server).is_ok());
     assert!(ensure_side_supported(LoaderKind::Paper, Side::Client).is_err());
 }

@@ -63,6 +63,7 @@ impl<S, O> CommandManager<S, O> {
             };
             return Err(at(input, parsed.cursor, message));
         }
+
         let Some(node) = parsed.nodes.last() else {
             return Err(at(input, input.len(), "Unknown command"));
         };
@@ -119,6 +120,7 @@ impl<S, O> CommandManager<S, O> {
                     .map(|flag| Suggestion::described(*flag, FLAG_DESCRIPTION)),
             );
         }
+
         collected.finish(partial.start)
     }
 
@@ -148,6 +150,7 @@ impl<S, O> CommandManager<S, O> {
         if reader.is_at_end() {
             return parsed;
         }
+
         let start = reader.cursor();
         let word = reader.read_word();
         let mut best: Option<Parsed<S, O>> = None;
@@ -197,6 +200,7 @@ impl<S, O> CommandManager<S, O> {
                 _ => Some(next),
             };
         }
+
         best.unwrap_or(Parsed {
             cursor: start,
             errors,
@@ -318,6 +322,7 @@ impl Collected {
             });
             self.items.dedup_by(|a, b| a.text == b.text);
         }
+
         Completion {
             start,
             items: self.items,

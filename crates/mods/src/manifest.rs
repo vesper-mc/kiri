@@ -144,6 +144,10 @@ impl ModManifest {
             .find(|entry| entry.project_id() == Some(project_id))
     }
 
+    pub(crate) fn get_by_filename(&self, filename: &str) -> Option<&InstalledMod> {
+        self.entries.iter().find(|entry| entry.filename == filename)
+    }
+
     pub fn upsert(&mut self, entry: InstalledMod) -> Option<InstalledMod> {
         let same_slug = self.entries.unregister(&entry.slug);
         let same_project = entry
@@ -161,11 +165,7 @@ impl ModManifest {
     }
 
     fn remove_by_filename(&mut self, filename: &str) -> Option<InstalledMod> {
-        let slug = self
-            .entries
-            .iter()
-            .find(|entry| entry.filename == filename)
-            .map(|entry| entry.slug.clone())?;
+        let slug = self.get_by_filename(filename)?.slug.clone();
         self.entries.unregister(&slug)
     }
 

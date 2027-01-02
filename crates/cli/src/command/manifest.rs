@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use kiri_app::content::{ContentPlace, content_files};
 use kiri_command::{Argument, Command, Reader, Suggestion};
 use kiri_core::{
     Error as CoreError,
@@ -26,9 +27,8 @@ use serde::Serialize;
 use crate::{
     command::{
         Ctx, FilePath, Node,
-        action::{Action, ContentPlace, ManifestAction},
+        action::{Action, ManifestAction},
         candidates::Candidates,
-        content::content_files,
         instance_argument, path_complete,
         registry::find,
         string,
@@ -219,6 +219,7 @@ fn verify_referenced_paths(base_dir: &Path, instance: &InstanceManifest) -> Resu
             }
         }
     }
+
     for map in instance.datapacks.values() {
         for spec in map.values() {
             if let ContentSource::File(path) = &spec.source {
@@ -262,6 +263,7 @@ fn export(
         if stored.is_empty() {
             bail!("no instances to export");
         }
+
         stored.sort_by(|left, right| left.name.cmp(&right.name));
         let mut exported = Vec::with_capacity(stored.len());
         for instance in stored {
@@ -273,6 +275,7 @@ fn export(
                 &mut skipped,
             )?);
         }
+
         Manifest::multi(exported)
     } else {
         let name = instance_name.ok_or_else(|| anyhow::anyhow!("missing instance name"))?;
@@ -361,6 +364,7 @@ fn build_exported_instance(
             skipped,
         )?;
     }
+
     if loader_kind.is_some_and(LoaderKind::is_plugin_loader) {
         manifest.plugins = export_content(
             paths,
@@ -373,6 +377,7 @@ fn build_exported_instance(
             skipped,
         )?;
     }
+
     if instance.side.is_client() {
         manifest.resourcepacks = export_content(
             paths,
@@ -425,6 +430,7 @@ fn export_content(
         if item.entry.dependency {
             continue;
         }
+
         match &item.entry.modrinth {
             Some(source) => {
                 let version = pinned.then(|| source.version_number.clone());
@@ -501,12 +507,14 @@ impl Argument<Candidates, Action> for ExportTailArg {
                     if parsed.unpinned {
                         return Err("duplicate flag --unpinned".to_owned());
                     }
+
                     parsed.unpinned = true;
                 }
                 "--include-options" => {
                     if parsed.include_options {
                         return Err("duplicate flag --include-options".to_owned());
                     }
+
                     parsed.include_options = true;
                 }
                 other if other.starts_with('-') => {
@@ -518,9 +526,11 @@ impl Argument<Candidates, Action> for ExportTailArg {
                             "unexpected argument '{other}': only one output path is allowed"
                         ));
                     }
+
                     if other.trim().is_empty() {
                         return Err("output path cannot be empty".to_owned());
                     }
+
                     parsed.output = Some(PathBuf::from(other));
                 }
             }

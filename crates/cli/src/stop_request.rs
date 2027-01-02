@@ -53,6 +53,7 @@ impl StopRequests {
             _ = self.interrupt.recv() => StopRequest::Interrupt,
             _ = self.terminate.recv() => StopRequest::Terminate,
         }
+
         #[cfg(windows)]
         {
             self.interrupt.recv().await;

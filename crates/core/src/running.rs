@@ -27,9 +27,10 @@ use crate::{
 };
 
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
-#[cfg(unix)]
+#[cfg(not(windows))]
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
-#[cfg(unix)]
+#[cfg(windows)]
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const KILL_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -149,47 +150,21 @@ pub fn unregister(paths: &Paths, run: &RunningInstance) {
 }
 
 pub fn is_alive(paths: &Paths, run: &RunningInstance) -> Result<bool> {
-    let lock_path = paths.run_lock(&run.id);
-    #[cfg(unix)]
-    {
-        if !lock_path.exists() {
-            return Ok(false);
-        }
-
-        match FileLock::try_exclusive(&lock_path) {
-            Ok(None) => Ok(true),
-            Ok(Some(_)) => Ok(false),
-            Err(source) => Err(Error::io(lock_path, source)),
-        }
-    }
+    let is_held = is_lock_held(&paths.run_lock(&run.id))?;
     #[cfg(windows)]
-    {
-        if lock_path.exists() {
-            match FileLock::try_exclusive(&lock_path) {
-                Ok(None) => return Ok(true),
-                Ok(Some(_)) => {}
-                Err(source) => return Err(Error::io(lock_path, source)),
-            }
-        }
+    let is_held = is_held || (run.background && windows_pid_alive(run.pid));
+    Ok(is_held)
+}
 
-        if run.background {
-            return Ok(windows_pid_alive(run.pid));
-        }
-
-        Ok(false)
+/// A shared probe, so that processes that check the same run at once do not take each other for the game.
+fn is_lock_held(lock_path: &Path) -> Result<bool> {
+    if !lock_path.exists() {
+        return Ok(false);
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        if !lock_path.exists() {
-            return Ok(false);
-        }
 
-        match FileLock::try_exclusive(&lock_path) {
-            Ok(None) => Ok(true),
-            Ok(Some(_)) => Ok(false),
-            Err(source) => Err(Error::io(lock_path, source)),
-        }
-    }
+    FileLock::try_shared(lock_path)
+        .map(|lock| lock.is_none())
+        .map_err(|source| Error::io(lock_path, source))
 }
 
 #[cfg(windows)]
@@ -247,6 +222,7 @@ pub fn list(paths: &Paths) -> Result<Vec<RunningInstance>> {
             if let Some(current_name) = names.get(&run.instance_id) {
                 run.instance.clone_from(current_name);
             }
+
             runs.push(run);
         } else {
             prune_run(paths, &run);
@@ -270,85 +246,58 @@ pub fn list(paths: &Paths) -> Result<Vec<RunningInstance>> {
     Ok(runs)
 }
 
+/// A game that survives even the kill stays listed and is an error.
 pub async fn stop(
     paths: &Paths,
     run: &RunningInstance,
     force: bool,
     patience: Duration,
 ) -> Result<StopOutcome> {
+    if !is_alive(paths, run)? {
+        prune_run(paths, run);
+        return Ok(StopOutcome {
+            run: run.clone(),
+            forced: false,
+        });
+    }
+
     #[cfg(unix)]
-    {
-        let lock_path = paths.run_lock(&run.id);
-        if !lock_path.exists() {
-            prune_run(paths, run);
-            return Ok(StopOutcome {
-                run: run.clone(),
-                forced: false,
-            });
-        }
-
-        if FileLock::try_exclusive(&lock_path)
-            .map_err(|source| Error::io(&lock_path, source))?
-            .is_some()
-        {
-            prune_run(paths, run);
-            return Ok(StopOutcome {
-                run: run.clone(),
-                forced: false,
-            });
-        }
-
-        if force {
-            signal_run(run, Signal::KILL)
-                .map_err(|source| Error::io(paths.run_json(&run.id), source))?;
-            let _ = wait_lock_free(&lock_path, KILL_WAIT).await;
-            prune_run(paths, run);
-            return Ok(StopOutcome {
-                run: run.clone(),
-                forced: true,
-            });
-        }
-
+    let has_exited = if force {
+        false
+    } else {
         signal_run(run, Signal::TERM)
             .map_err(|source| Error::io(paths.run_json(&run.id), source))?;
-        let forced = if wait_lock_free(&lock_path, patience).await? {
-            false
-        } else {
-            signal_run(run, Signal::KILL)
-                .map_err(|source| Error::io(paths.run_json(&run.id), source))?;
-            let _ = wait_lock_free(&lock_path, KILL_WAIT).await;
-            true
-        };
-        prune_run(paths, run);
-        Ok(StopOutcome {
-            run: run.clone(),
-            forced,
-        })
-    }
-    #[cfg(windows)]
-    {
+        wait_for_exit(paths, run, patience).await?
+    };
+    #[cfg(not(unix))]
+    let has_exited = {
         let _ = (force, patience);
+        false
+    };
+    if !has_exited {
+        #[cfg(unix)]
+        signal_run(run, Signal::KILL)
+            .map_err(|source| Error::io(paths.run_json(&run.id), source))?;
+        #[cfg(windows)]
         let _ = tokio::process::Command::new("taskkill")
             .args(["/PID", &run.pid.to_string(), "/T", "/F"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
             .await;
-        prune_run(paths, run);
-        Ok(StopOutcome {
-            run: run.clone(),
-            forced: true,
-        })
+        if !wait_for_exit(paths, run, KILL_WAIT).await? {
+            return Err(Error::StillRunning {
+                name: run.instance.clone(),
+                pid: run.pid,
+            });
+        }
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (force, patience);
-        prune_run(paths, run);
-        Ok(StopOutcome {
-            run: run.clone(),
-            forced: false,
-        })
-    }
+
+    prune_run(paths, run);
+    Ok(StopOutcome {
+        run: run.clone(),
+        forced: !has_exited,
+    })
 }
 
 pub fn cleanup_instance(paths: &Paths, instance_id: &InstanceId) {
@@ -431,18 +380,10 @@ fn signal_run(run: &RunningInstance, signal: Signal) -> io::Result<()> {
     }
 }
 
-#[cfg(unix)]
-async fn wait_lock_free(lock_path: &Path, limit: Duration) -> Result<bool> {
+async fn wait_for_exit(paths: &Paths, run: &RunningInstance, limit: Duration) -> Result<bool> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
-        if !lock_path.exists() {
-            return Ok(true);
-        }
-
-        if FileLock::try_exclusive(lock_path)
-            .map_err(|source| Error::io(lock_path, source))?
-            .is_some()
-        {
+        if !is_alive(paths, run)? {
             return Ok(true);
         }
 

@@ -785,7 +785,6 @@ address = "127.0.0.1:25565"
                 .unwrap()
         };
 
-        // Bare `kiri manifest check` and `kiri sync` pick up ./kiri.toml from cwd!
         let checked = run_in_project(&["manifest", "check"]);
         assert!(checked.status.success(), "{}", stderr(&checked));
         assert!(
@@ -822,7 +821,6 @@ address = "127.0.0.1:25565"
             "ready = true\n"
         );
 
-        // Re-sync offline after clearing cache -> completely up to date!
         let _ = fs::remove_dir_all(data_home.join("kiri/cache"));
         let resync = run_in_project(&["sync", "--offline"]);
         assert!(resync.status.success(), "{}", stderr(&resync));
@@ -832,14 +830,12 @@ address = "127.0.0.1:25565"
             stdout(&resync)
         );
 
-        // Launch the synced instance offline and verify JVM args & memory applied!
         let launched = kiri_in(&data_home, &["launch", "declared", "--offline"]);
         assert!(launched.status.success(), "{}", stderr(&launched));
         let out = stdout(&launched);
         assert!(out.contains("-Xmx2048M"), "{out}");
         assert!(out.contains("-Dpack=declared"), "{out}");
 
-        // Export back to a fresh manifest and verify `manifest check` passes on the exported file.
         let exported = data_home.join("exported.toml");
         let exp = kiri_in(
             &data_home,

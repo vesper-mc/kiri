@@ -28,25 +28,6 @@ fn relative_manager_is_rooted_one_level_deeper() {
 }
 
 #[test]
-fn mk_file_creates_parents_and_keeps_existing_contents() {
-    let files = FileManager::new(fresh_dir("file-mk-file"));
-    let created = files.mk_file(["a", "b", "log.txt"]).unwrap();
-    assert!(created.is_file());
-
-    fs::write(&created, "kept").unwrap();
-    files.mk_file(["a", "b", "log.txt"]).unwrap();
-    assert_eq!(fs::read_to_string(created).unwrap(), "kept");
-}
-
-#[test]
-fn mkdirs_creates_nested_directories() {
-    let files = FileManager::new(fresh_dir("file-mkdirs"));
-    let created = files.mkdirs(["a", "b", "c"]).unwrap();
-    assert!(created.is_dir());
-    assert_eq!(created, files.get(["a", "b", "c"]));
-}
-
-#[test]
 fn write_creates_and_replaces_without_leaving_a_temp_file() {
     let dir = fresh_dir("file-write");
     let target = dir.join("data.json");

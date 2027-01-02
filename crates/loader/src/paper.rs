@@ -221,6 +221,7 @@ impl<'a> PaperInstaller<'a> {
             if let Some(parent) = profile_clone.parent() {
                 fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
             }
+
             kiri_fs::write(&profile_clone, &bytes)
                 .map_err(|source| Error::io(&profile_clone, source))
         })
@@ -283,5 +284,6 @@ pub fn seed_vanilla_cache(
     {
         return;
     }
+
     let _ = kiri_fs::link_or_copy(&source, &target);
 }

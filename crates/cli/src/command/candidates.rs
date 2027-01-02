@@ -97,6 +97,7 @@ impl Candidates {
                 });
             }
         }
+
         for candidate in java::discover_candidates(
             env::var_os("JAVA_HOME").as_deref(),
             env::var_os("PATH").as_deref(),
@@ -113,6 +114,7 @@ impl Candidates {
                 description: description.to_owned(),
             });
         }
+
         Self {
             versions: releases
                 .into_iter()

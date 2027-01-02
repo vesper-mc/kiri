@@ -92,6 +92,31 @@ fn list_prunes_broken_json_when_unlocked() {
     assert!(!paths.run_lock(&id).exists());
 }
 
+#[test]
+fn a_dead_run_is_not_alive_while_someone_else_checks_it() {
+    let paths = Paths::new(common::fresh_dir("running-concurrent-check"));
+    fs::create_dir_all(paths.runs()).unwrap();
+    let id = RunId::parse("dead1").unwrap();
+    let run = RunningInstance {
+        id: id.clone(),
+        instance_id: InstanceId::parse("inst1").unwrap(),
+        instance: "main".to_owned(),
+        side: Side::Client,
+        client: None,
+        pid: 1,
+        pgid: None,
+        process: StartedProcess::Java,
+        background: false,
+        started_at: 1_700_000_000,
+        game_directory: "/tmp/game".into(),
+        output_log: None,
+        java_runtime: None,
+    };
+    let _other_check = kiri_fs::FileLock::shared(paths.run_lock(&id)).unwrap();
+
+    assert!(!running::is_alive(&paths, &run).unwrap());
+}
+
 #[cfg(unix)]
 mod unix {
     use std::{
@@ -265,7 +290,6 @@ mod unix {
         let game_dir = paths.instance_game_dir(&instance.id);
         fs::create_dir_all(&game_dir).unwrap();
 
-        // Graceful exit on SIGTERM
         let ready_grace = game_dir.join("ready-grace");
         let saved = game_dir.join("saved");
         let grace_id = RunId::generate();
@@ -301,7 +325,6 @@ mod unix {
         assert!(!grace_outcome.forced);
         assert!(saved.is_file());
 
-        // Stuck process ignores SIGTERM -> killed after short patience
         let ready_stuck = game_dir.join("ready-stuck");
         let stuck_id = RunId::generate();
         let stuck_lock = running::hold_run_lock(&paths, &stuck_id).unwrap();
@@ -335,6 +358,39 @@ mod unix {
         assert!(!running::is_alive(&paths, &stuck).unwrap());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_game_that_survives_the_kill_stays_listed() {
+        let (paths, instance) = setup_instance("running-survives-kill");
+        let id = RunId::generate();
+        let _survivor = running::hold_run_lock(&paths, &id).unwrap();
+        let mut decoy = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let run = RunningInstance {
+            id,
+            instance_id: instance.id.clone(),
+            instance: instance.name.clone(),
+            side: Side::Client,
+            client: None,
+            pid: decoy.id(),
+            pgid: None,
+            process: StartedProcess::Java,
+            background: true,
+            started_at: unix_seconds(),
+            game_directory: paths.instance_game_dir(&instance.id),
+            output_log: None,
+            java_runtime: None,
+        };
+        running::register(&paths, &run).unwrap();
+
+        let stopped = running::stop(&paths, &run, true, PATIENT).await;
+        decoy.wait().unwrap();
+
+        assert!(stopped.is_err());
+        assert_eq!(running::list(&paths).unwrap(), [run]);
+    }
+
     #[tokio::test]
     async fn dropping_un_detached_background_process_kills_it() {
         let (paths, instance) = setup_instance("running-drop-kills");
@@ -357,6 +413,7 @@ mod unix {
             if FileLock::try_exclusive(&lock_path).unwrap().is_some() {
                 break;
             }
+
             assert!(
                 Instant::now() < deadline,
                 "child lock stayed held after drop"

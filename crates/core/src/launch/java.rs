@@ -47,10 +47,6 @@ pub fn parse_version(version_output: &str) -> Option<&str> {
 }
 
 /// Reads the major version from the `java -version` banner: `"1.8.0_292"` is 8, `"17.0.1"` is 17.
-pub fn parse_major_version(version_output: &str) -> Option<u32> {
-    parse_version(version_output).and_then(parse_version_major)
-}
-
 pub fn parse_vendor(version_output: &str) -> Option<String> {
     let lower = version_output.to_ascii_lowercase();
     let vendor =
@@ -102,8 +98,10 @@ pub fn system_jvm_roots() -> Vec<PathBuf> {
                 home.join(".asdf/installs/java"),
             ]);
         }
+
         roots
     }
+
     #[cfg(target_os = "macos")]
     {
         let mut roots = vec![
@@ -118,8 +116,10 @@ pub fn system_jvm_roots() -> Vec<PathBuf> {
                 home.join(".jdks"),
             ]);
         }
+
         roots
     }
+
     #[cfg(windows)]
     {
         let mut roots = Vec::new();
@@ -136,17 +136,22 @@ pub fn system_jvm_roots() -> Vec<PathBuf> {
                 base.join("Semeru"),
             ]);
         }
+
         if let Some(program_files_x86) = env::var_os("ProgramFiles(x86)") {
             roots.push(PathBuf::from(program_files_x86).join("Java"));
         }
+
         if let Some(home) = home {
             roots.push(home.join(".jdks"));
         }
+
         if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
             roots.push(PathBuf::from(local_app_data).join("Programs/Eclipse Adoptium"));
         }
+
         roots
     }
+
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = home;
@@ -348,6 +353,7 @@ fn sorted_child_dirs(root: &Path) -> Vec<PathBuf> {
             if !file_type.is_dir() && !(file_type.is_symlink() && path.is_dir()) {
                 return None;
             }
+
             Some((file_type.is_symlink(), path))
         })
         .collect();

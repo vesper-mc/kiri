@@ -405,6 +405,7 @@ async fn install(context: &Context, target: &str) -> Result<()> {
                 return anyhow!("{error}\n{label}: {}", shown.join(", "));
             }
         }
+
         error.into()
     })?;
 
@@ -568,6 +569,7 @@ async fn prune(context: &Context, yes: bool) -> Result<()> {
                 Err(error) => return Err(error),
             }
         }
+
         kiri_core::Result::Ok(outcomes)
     })
     .await??;
@@ -605,6 +607,7 @@ async fn prune(context: &Context, yes: bool) -> Result<()> {
             style.accent(&removed_names.join(", ")),
         );
     }
+
     Ok(())
 }
 
@@ -636,6 +639,7 @@ async fn check(context: &Context, instance: Option<String>) -> Result<()> {
     while let Some(joined) = checks.join_next().await {
         results.push(joined??);
     }
+
     results.sort_unstable_by_key(|(index, _)| *index);
     let reports: Vec<JavaCheck> = results.into_iter().map(|(_, report)| report).collect();
 
@@ -715,6 +719,7 @@ fn print_check_detail(report: &JavaCheck, theme: &Theme) {
             )),
         ));
     }
+
     if let Some(note) = &report.note {
         rows.push(("note", style.muted(note)));
     }
@@ -786,12 +791,14 @@ fn install_targets() -> Words {
                     majors.insert(major);
                 }
             }
+
             for major in majors.into_iter().rev() {
                 items.push(Suggestion::described(
                     major.to_string(),
                     format!("Latest Mojang Java {major}"),
                 ));
             }
+
             items
         })
         .preserve_order()

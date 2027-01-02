@@ -159,6 +159,7 @@ pub fn runtime_usage(paths: &Paths) -> Result<BTreeMap<String, Vec<String>>> {
                     .or_default()
                     .push(instance.name.clone());
             }
+
             continue;
         }
 
@@ -229,6 +230,7 @@ pub async fn list_with(
                 (index, probed)
             });
         }
+
         managed_entries.push(ManagedRuntime {
             component,
             executable,
@@ -285,7 +287,7 @@ pub fn remove(paths: &Paths, component: &str) -> Result<RemovedRuntime> {
         });
     }
 
-    let lock = game_lock::require_runtime_unused(paths, component)?;
+    let _locks = game_lock::require_runtime_unused(paths, component)?;
     if !root.is_dir() {
         return Err(Error::NotFound {
             what: "Java runtime",
@@ -309,9 +311,6 @@ pub fn remove(paths: &Paths, component: &str) -> Result<RemovedRuntime> {
         tracing::warn!(%source, "could not remove cached manifest {}", manifest.display());
     }
 
-    drop(lock);
-    let _ = fs::remove_file(paths.runtime_lock(component));
-    let _ = fs::remove_dir(paths.runtimes());
     Ok(RemovedRuntime {
         component: component.to_owned(),
         size,

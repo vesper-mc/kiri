@@ -1,14 +1,14 @@
 use anyhow::Result;
+use kiri_app::Error as AppError;
 use kiri_auth::{
-    account::{Account, Session},
-    login::LoginManager,
-    microsoft::{Endpoints, MicrosoftAuth},
-    registry::AccountRegistry,
+    Error as AuthError, account::Session, login::LoginManager, registry::AccountRegistry,
 };
 use kiri_command::Command;
+use kiri_core::Error as CoreError;
 use serde::Serialize;
 
 use crate::{
+    app::unwrap_layer,
     command::{
         Node, account_names,
         action::{Action, LoginAction},
@@ -147,45 +147,37 @@ fn show(context: &Context, manager: &LoginManager, style: &Style<'_>) -> Result<
 
 /// Dry run skips refresh and hides the access token; offline returns an offline session.
 pub async fn session(context: &Context, dry_run: bool, offline: bool) -> Result<Session> {
-    let mut manager = LoginManager::load(context.paths().login_file())?;
+    let paths = context.paths();
     let offline_username = context.config().offline_username();
-    let Some(name) = manager.current_name().map(str::to_owned) else {
-        return Ok(Account::offline(offline_username)?.session());
+    let found = if offline {
+        kiri_app::login::offline_session(paths, offline_username)
+    } else if dry_run {
+        let is_logged_in = LoginManager::load(paths.login_file())?
+            .current_name()
+            .is_some();
+        kiri_app::login::current_account(paths, offline_username).map(|account| {
+            let session = account.session();
+            if is_logged_in {
+                Session {
+                    access_token: HIDDEN_ACCESS_TOKEN.to_owned(),
+                    ..session
+                }
+            } else {
+                session
+            }
+        })
+    } else {
+        kiri_app::login::session(context.client()?, paths, offline_username).await
     };
-
-    let mut accounts = AccountRegistry::load(context.paths().accounts_file())?;
-    if offline {
-        return match manager
-            .current(&accounts)
-            .map_err(|error| with_hint(&accounts, error, &name))?
-        {
-            Some(account) => Ok(Account::offline(&account.name)?.session()),
-            None => Ok(Account::offline(offline_username)?.session()),
-        };
-    }
-
-    if dry_run {
-        return match manager
-            .current(&accounts)
-            .map_err(|error| with_hint(&accounts, error, &name))?
-        {
-            Some(account) => Ok(Session {
-                access_token: HIDDEN_ACCESS_TOKEN.to_owned(),
-                ..account.session()
-            }),
-            None => Ok(Account::offline(offline_username)?.session()),
-        };
-    }
-
-    let endpoints = Endpoints::production();
-    let auth = MicrosoftAuth::new(context.client()?, &endpoints);
-    match manager.session(&mut accounts, &auth).await {
+    match found {
         Ok(session) => Ok(session),
-        Err(error @ kiri_auth::Error::Http { .. }) => {
-            tracing::warn!(%error, "could not refresh account {name}; playing offline");
-            Ok(Account::offline(&name)?.session())
+        Err(AppError::Core(CoreError::Auth(error @ AuthError::NotFound { .. }))) => {
+            let accounts = AccountRegistry::load(paths.accounts_file())?;
+            let manager = LoginManager::load(paths.login_file())?;
+            let name = manager.current_name().unwrap_or(offline_username);
+            Err(with_hint(&accounts, error, name))
         }
-        Err(error) => Err(with_hint(&accounts, error, &name)),
+        Err(error) => Err(unwrap_layer(error)),
     }
 }
 

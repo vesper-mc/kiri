@@ -105,28 +105,6 @@ impl FileManager {
         path
     }
 
-    pub fn mk_file(
-        &self,
-        segments: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> io::Result<PathBuf> {
-        let file = self.get(segments);
-        if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        OpenOptions::new().create(true).append(true).open(&file)?;
-        Ok(file)
-    }
-
-    pub fn mkdirs(
-        &self,
-        segments: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> io::Result<PathBuf> {
-        let directory = self.get(segments);
-        fs::create_dir_all(&directory)?;
-        Ok(directory)
-    }
-
     pub fn relative(&self, path: impl AsRef<Path>) -> Self {
         Self::new(self.root.join(path))
     }

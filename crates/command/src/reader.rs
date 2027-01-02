@@ -110,6 +110,7 @@ impl<'a> Reader<'a> {
                 None => token.push(c),
             }
         }
+
         self.cursor += end;
         (token, quote.is_some())
     }

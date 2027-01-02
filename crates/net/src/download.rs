@@ -316,6 +316,7 @@ impl Transfer<'_> {
             if let Some(hasher) = &mut hasher {
                 hasher.update(&chunk);
             }
+
             out.write_all(&chunk).await.map_err(io_error)?;
             *received += chunk.len() as u64;
             let _ = self.events.send(Event::BytesDownloaded {
@@ -427,8 +428,10 @@ fn hash_matches(file: &mut File, checksum: Checksum<'_>) -> io::Result<bool> {
         if read == 0 {
             break;
         }
+
         hasher.update(&buffer[..read]);
     }
+
     let expected = match checksum {
         Checksum::Sha1(expected) | Checksum::Sha256(expected) => expected,
     };

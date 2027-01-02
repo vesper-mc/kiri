@@ -47,21 +47,23 @@ pub fn require_stopped(paths: &Paths, instance: &Instance) -> Result<FileLock> {
     }
 }
 
+/// Waits while a runtime is removed. None can be removed while the returned lock is held.
+pub fn hold_runtimes(paths: &Paths) -> Result<FileLock> {
+    create_runtimes_dir(paths)?;
+    let path = paths.runtimes_lock();
+    FileLock::shared(&path).map_err(|source| Error::io(path, source))
+}
+
 /// Multiple running instances can share a managed Java runtime.
 pub fn hold_runtime(paths: &Paths, component: &str) -> Result<FileLock> {
     kiri_fs::safe_segment(component)?;
-    let runtimes = paths.runtimes();
-    fs::create_dir_all(&runtimes).map_err(|source| Error::io(&runtimes, source))?;
+    create_runtimes_dir(paths)?;
     let path = paths.runtime_lock(component);
-    FileLock::try_shared(&path)
-        .map_err(|source| Error::io(path, source))?
-        .ok_or_else(|| Error::RuntimeInUse {
-            component: component.to_owned(),
-        })
+    FileLock::shared(&path).map_err(|source| Error::io(path, source))
 }
 
-/// Ensures no live instance is using this managed runtime and prevents new launches until dropped.
-pub fn require_runtime_unused(paths: &Paths, component: &str) -> Result<FileLock> {
+/// Ensures nothing uses or installs this managed runtime and prevents both until dropped.
+pub fn require_runtime_unused(paths: &Paths, component: &str) -> Result<[FileLock; 2]> {
     kiri_fs::safe_segment(component)?;
     if has_live_run_using_runtime(paths, component)? {
         return Err(Error::RuntimeInUse {
@@ -69,16 +71,23 @@ pub fn require_runtime_unused(paths: &Paths, component: &str) -> Result<FileLock
         });
     }
 
-    let runtimes = paths.runtimes();
-    fs::create_dir_all(&runtimes).map_err(|source| Error::io(&runtimes, source))?;
+    create_runtimes_dir(paths)?;
+    let all_path = paths.runtimes_lock();
+    let all = FileLock::try_exclusive(&all_path)
+        .map_err(|source| Error::io(all_path, source))?
+        .ok_or(Error::RuntimesBusy)?;
     let path = paths.runtime_lock(component);
-    match FileLock::try_exclusive(&path) {
-        Ok(Some(lock)) => Ok(lock),
-        Ok(None) => Err(Error::RuntimeInUse {
+    let runtime = FileLock::try_exclusive(&path)
+        .map_err(|source| Error::io(path, source))?
+        .ok_or_else(|| Error::RuntimeInUse {
             component: component.to_owned(),
-        }),
-        Err(source) => Err(Error::io(path, source)),
-    }
+        })?;
+    Ok([all, runtime])
+}
+
+fn create_runtimes_dir(paths: &Paths) -> Result<()> {
+    let runtimes = paths.runtimes();
+    fs::create_dir_all(&runtimes).map_err(|source| Error::io(runtimes, source))
 }
 
 pub fn is_runtime_in_use(paths: &Paths, component: &str) -> Result<bool> {

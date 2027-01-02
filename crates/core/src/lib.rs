@@ -7,6 +7,7 @@ pub mod error;
 pub mod game_file;
 pub mod game_lock;
 pub mod game_process;
+pub mod game_run;
 pub mod install;
 pub mod instance;
 pub mod java;

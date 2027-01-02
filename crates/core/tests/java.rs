@@ -37,6 +37,7 @@ fn write_version_json(paths: &Paths, version: &str, java_version: Option<(&str, 
             "majorVersion": major,
         });
     }
+
     fs::write(file, body.to_string()).unwrap();
 }
 
@@ -232,7 +233,6 @@ fn remove_deletes_runtime_and_manifest_and_respects_guards() {
     write_file(&paths.runtime(comp).join("bin/java"), "binary");
     write_file(&paths.runtime_manifest(comp), "{}");
 
-    // Lock guard prevents removal
     let lock = kiri_core::game_lock::hold_runtime(&paths, comp).unwrap();
     assert!(matches!(
         java::remove(&paths, comp),
@@ -240,7 +240,6 @@ fn remove_deletes_runtime_and_manifest_and_respects_guards() {
     ));
     drop(lock);
 
-    // Live running instance record prevents removal even without lock
     let run_id = kiri_core::running::RunId::generate();
     let run_lock = kiri_core::running::hold_run_lock(&paths, &run_id).unwrap();
     kiri_core::running::register(
@@ -356,7 +355,6 @@ async fn check_instance_with_covers_all_resolution_statuses() {
     let broken = dir.join("broken/bin/java");
     write_java(&broken, "exit 1");
 
-    // Unknown version
     let unknown =
         java::check_instance_with(&paths, &Instance::new("u", "9.9"), &LINUX, None, None, &[])
             .await
@@ -364,7 +362,6 @@ async fn check_instance_with_covers_all_resolution_statuses() {
     assert_eq!(unknown.source, ResolutionSource::UnknownVersion);
     assert_eq!(unknown.status, CheckStatus::NotInstalled);
 
-    // Override OK
     let ok_override = java::check_instance_with(
         &paths,
         &Instance {
@@ -382,7 +379,6 @@ async fn check_instance_with_covers_all_resolution_statuses() {
     assert_eq!(ok_override.status, CheckStatus::Ok);
     assert_eq!(ok_override.detected_major_version, Some(21));
 
-    // Override mismatch
     let mismatch_override = java::check_instance_with(
         &paths,
         &Instance {
@@ -398,7 +394,6 @@ async fn check_instance_with_covers_all_resolution_statuses() {
     .unwrap();
     assert_eq!(mismatch_override.status, CheckStatus::Mismatch);
 
-    // Override missing & non-working
     let missing_override = java::check_instance_with(
         &paths,
         &Instance {
@@ -431,7 +426,6 @@ async fn check_instance_with_covers_all_resolution_statuses() {
     assert_eq!(broken_override.status, CheckStatus::Broken);
     assert!(broken_override.note.unwrap().contains("not a working Java"));
 
-    // Managed not installed with offline fallback
     let not_installed = java::check_instance_with(
         &paths,
         &Instance::new("m1", "1.21.4"),
@@ -451,7 +445,6 @@ async fn check_instance_with_covers_all_resolution_statuses() {
     );
     assert_eq!(not_installed.offline_fallback.unwrap().executable, java21);
 
-    // Unsupported platform -> system ok, mismatch, missing
     let arm_ok = java::check_instance_with(
         &paths,
         &Instance::new("a1", "1.21.4"),
@@ -495,7 +488,6 @@ async fn check_instance_with_covers_all_resolution_statuses() {
     assert_eq!(arm_missing.status, CheckStatus::Missing);
     assert_eq!(arm_missing.source, ResolutionSource::Missing);
 
-    // Managed broken then healthy
     let managed = paths.runtime("java-runtime-delta").join("bin/java");
     write_java(&managed, "exit 1");
     let managed_broken = java::check_instance_with(

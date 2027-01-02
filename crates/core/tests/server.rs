@@ -120,7 +120,6 @@ fn upsert_adds_updates_and_preserves_extra_fields_and_hidden_entries() {
         ]
     );
 
-    // Repeating the same upsert is a no-op and preserves icon + hidden entry.
     assert_eq!(
         server::upsert(&file, &server("Home", "new.local:25565")).unwrap(),
         UpsertOutcome::Unchanged

@@ -182,6 +182,7 @@ impl<'a> Launcher<'a> {
                 java_executable.display()
             );
         }
+
         stage.reset();
 
         let asset_index = self
@@ -255,6 +256,7 @@ impl<'a> Launcher<'a> {
                         .java_executable(instance, &target_version, offline)
                         .await?;
                 }
+
                 ServerLaunch {
                     version: &version,
                     target: ServerTarget::Profile(&profile),
@@ -453,6 +455,7 @@ impl<'a> Launcher<'a> {
                 })
                 .await;
             }
+
             Ok::<_, Error>(profile)
         };
         if offline {
@@ -465,6 +468,7 @@ impl<'a> Launcher<'a> {
                 if let Some(endpoints) = self.forge_endpoints.clone() {
                     installer = installer.with_endpoints(endpoints);
                 }
+
                 installer
                     .install_server(game_version, &loader.version, java_executable)
                     .await
@@ -475,6 +479,7 @@ impl<'a> Launcher<'a> {
                 if let Some(endpoints) = self.neoforge_endpoints.clone() {
                     installer = installer.with_endpoints(endpoints);
                 }
+
                 installer
                     .install_server(game_version, &loader.version, java_executable)
                     .await
@@ -485,6 +490,7 @@ impl<'a> Launcher<'a> {
                 if let Some(api_url) = self.paper_api_url {
                     installer = installer.with_api_url(api_url);
                 }
+
                 installer
                     .install(game_version, &loader.version)
                     .await

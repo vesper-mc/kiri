@@ -14,14 +14,9 @@ use crate::{
     manifest::{FileSpec, InstanceManifest, LoaderSpec, normalize_relative_path, resolve_relative},
     options::Options,
     paths::Paths,
+    registry::instance::LOCAL_SERVER,
     server::{self, Server, UpsertOutcome},
 };
-
-const LOCAL_SERVER_DEFAULTS: [(&str, &str); 3] = [
-    ("server-ip", "127.0.0.1"),
-    ("online-mode", "false"),
-    ("white-list", "false"),
-];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingChange {
@@ -191,6 +186,7 @@ pub fn plan_instance(
             to: fmt_opt_str(declared.description.as_deref()),
         });
     }
+
     if existing.version != declared.version {
         changes.push(SettingChange {
             field: "version",
@@ -198,6 +194,7 @@ pub fn plan_instance(
             to: declared.version.clone(),
         });
     }
+
     if existing.loader.as_ref() != resolved_loader {
         changes.push(SettingChange {
             field: "loader",
@@ -205,6 +202,7 @@ pub fn plan_instance(
             to: fmt_loader(resolved_loader),
         });
     }
+
     if existing.max_memory_mib != declared.memory {
         changes.push(SettingChange {
             field: "memory",
@@ -212,6 +210,7 @@ pub fn plan_instance(
             to: fmt_memory(declared.memory),
         });
     }
+
     if existing.java_path != declared.java {
         changes.push(SettingChange {
             field: "java",
@@ -219,6 +218,7 @@ pub fn plan_instance(
             to: fmt_path(declared.java.as_deref()),
         });
     }
+
     if existing.jvm_args != declared.jvm_args {
         changes.push(SettingChange {
             field: "jvm_args",
@@ -226,6 +226,7 @@ pub fn plan_instance(
             to: fmt_list(&declared.jvm_args),
         });
     }
+
     if existing.resolution != declared.resolution {
         changes.push(SettingChange {
             field: "resolution",
@@ -233,6 +234,7 @@ pub fn plan_instance(
             to: fmt_resolution(declared.resolution),
         });
     }
+
     if existing.demo != declared.demo {
         changes.push(SettingChange {
             field: "demo",
@@ -240,6 +242,7 @@ pub fn plan_instance(
             to: fmt_bool(declared.demo),
         });
     }
+
     if existing.quick_play != declared.quick_play {
         changes.push(SettingChange {
             field: "quick_play",
@@ -247,6 +250,7 @@ pub fn plan_instance(
             to: fmt_quick_play(declared.quick_play.as_ref()),
         });
     }
+
     if existing.quick_play_path != declared.quick_play_path {
         changes.push(SettingChange {
             field: "quick_play_path",
@@ -254,6 +258,7 @@ pub fn plan_instance(
             to: fmt_path(declared.quick_play_path.as_deref()),
         });
     }
+
     if existing.wrapper_command != declared.wrapper {
         changes.push(SettingChange {
             field: "wrapper",
@@ -261,6 +266,7 @@ pub fn plan_instance(
             to: fmt_list(&declared.wrapper),
         });
     }
+
     if existing.env != declared.env {
         changes.push(SettingChange {
             field: "env",
@@ -332,7 +338,7 @@ pub fn plan_options(
                 BTreeMap::new()
             }
         }
-        (None, Side::Server) => LOCAL_SERVER_DEFAULTS
+        (None, Side::Server) => LOCAL_SERVER
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect(),
@@ -377,12 +383,15 @@ pub fn apply_options(
                     changed += 1;
                 }
             }
+
             if changed > 0 {
                 if let Some(parent) = file.parent() {
                     fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
                 }
+
                 options.save(&file)?;
             }
+
             Ok(changed)
         }
         Side::Server => {
@@ -395,12 +404,15 @@ pub fn apply_options(
                     changed += 1;
                 }
             }
+
             if changed > 0 {
                 if let Some(parent) = file.parent() {
                     fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
                 }
+
                 properties.save(&file)?;
             }
+
             Ok(changed)
         }
     }
@@ -477,6 +489,7 @@ pub fn plan_files(
                 name: overrides_root.display().to_string(),
             });
         }
+
         collect_override_sources(&overrides_root, &overrides_root, &mut sources)?;
     }
 
@@ -504,6 +517,7 @@ pub fn plan_files(
                         ),
                     });
                 }
+
                 PlannedFileSource::Disk(resolved)
             }
             FileSpec::Content(content) => PlannedFileSource::Inline(content.clone()),
@@ -553,6 +567,7 @@ pub fn apply_files(game_dir: &Path, plan: &FilesSyncPlan) -> Result<FilesSyncOut
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
         }
+
         kiri_fs::write(&destination, bytes).map_err(|source| Error::io(&destination, source))?;
         match entry.action {
             FileSyncAction::Create => outcome.created += 1,
@@ -640,10 +655,12 @@ fn collect_override_sources(
         if file_type.is_symlink() {
             continue;
         }
+
         if file_type.is_dir() {
             collect_override_sources(root, &path, out)?;
             continue;
         }
+
         if !file_type.is_file() {
             continue;
         }
@@ -680,6 +697,7 @@ fn ensure_no_symlink_components(root: &Path, relative: &str) -> Result<()> {
                     }
                     .into());
                 }
+
                 if !is_last && !metadata.is_dir() {
                     return Err(Error::io(
                         &current,
@@ -689,6 +707,7 @@ fn ensure_no_symlink_components(root: &Path, relative: &str) -> Result<()> {
                         ),
                     ));
                 }
+
                 if is_last && metadata.is_dir() {
                     return Err(Error::io(
                         &current,

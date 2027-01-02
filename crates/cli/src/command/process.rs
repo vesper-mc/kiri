@@ -25,6 +25,7 @@ use crate::{
     context::Context,
     theme::Style,
     ui::{
+        error_message::describe,
         format,
         json::{self, path_string},
     },
@@ -158,26 +159,40 @@ pub async fn execute_stop(context: &Context, action: StopAction) -> Result<()> {
         return Ok(());
     }
 
-    let mut stopping: JoinSet<kiri_core::Result<(usize, StopOutcome)>> = JoinSet::new();
+    let mut stopping: JoinSet<(usize, kiri_core::Result<StopOutcome>)> = JoinSet::new();
     for (index, run) in targets.into_iter().enumerate() {
         let paths = paths.clone();
         let force = action.force;
         stopping.spawn(async move {
-            let outcome = running::stop(&paths, &run, force, EXIT_PATIENCE).await?;
-            kiri_core::Result::Ok((index, outcome))
+            let stopped = running::stop(&paths, &run, force, EXIT_PATIENCE).await;
+            (index, stopped)
         });
     }
 
-    let mut outcomes: Vec<(usize, StopOutcome)> = Vec::new();
-    while let Some(joined) = stopping.join_next().await {
-        outcomes.push(joined??);
+    let mut results = stopping.join_all().await;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    let mut outcomes = Vec::with_capacity(results.len());
+    let mut failures = Vec::new();
+    for (_, stopped) in results {
+        match stopped {
+            Ok(outcome) => outcomes.push(outcome),
+            Err(error) => failures.push(describe(&error.into())),
+        }
     }
-    outcomes.sort_unstable_by_key(|(index, _)| *index);
 
+    print_stopped(context, &outcomes)?;
+    if !failures.is_empty() {
+        bail!(failures.join("\n"));
+    }
+
+    Ok(())
+}
+
+fn print_stopped(context: &Context, outcomes: &[StopOutcome]) -> Result<()> {
     if context.is_json() {
         let stopped: Vec<StoppedJson<'_>> = outcomes
             .iter()
-            .map(|(_, outcome)| StoppedJson {
+            .map(|outcome| StoppedJson {
                 id: outcome.run.id.as_str(),
                 instance: &outcome.run.instance,
                 side: outcome.run.side,
@@ -189,8 +204,9 @@ pub async fn execute_stop(context: &Context, action: StopAction) -> Result<()> {
         return json::print(&StopResultJson { stopped });
     }
 
+    let theme = context.theme().current();
     let style = Style::stdout(&theme);
-    for (_, outcome) in &outcomes {
+    for outcome in outcomes {
         let verb = if outcome.forced {
             style.warning("killed")
         } else {
@@ -234,6 +250,7 @@ fn resolve_targets(
         if matching.is_empty() {
             bail!("client {client} of instance {} is not running", stored.name);
         }
+
         return Ok(matching);
     }
 
@@ -241,6 +258,7 @@ fn resolve_targets(
         if matching.is_empty() {
             bail!("instance {} is not running", stored.name);
         }
+
         return Ok(matching);
     }
 
@@ -508,6 +526,7 @@ fn scan_stop_flags(typed: &str) -> StopScanState {
                     state.expecting_client = true;
                     return state;
                 }
+
                 index += 2;
             }
             "--all" => {

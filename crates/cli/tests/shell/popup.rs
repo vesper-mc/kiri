@@ -20,6 +20,7 @@ fn plain(line: &str) -> String {
             _ => {}
         }
     }
+
     plain
 }
 

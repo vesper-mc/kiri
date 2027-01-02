@@ -1,4 +1,5 @@
 use kiri_cli::command::action::{KindFilter, LoaderChoice};
+use kiri_core::manifest::LoaderSpec;
 use kiri_meta::{loader::LoaderKind, manifest::VersionKind};
 
 #[test]
@@ -23,7 +24,13 @@ fn all_allows_every_kind() {
 
 #[test]
 fn a_loader_choice_names_its_loader_unless_it_is_vanilla() {
-    assert_eq!(LoaderChoice::Vanilla.kind(), None);
-    assert_eq!(LoaderChoice::Quilt(None).kind(), Some(LoaderKind::Quilt));
-    assert_eq!(LoaderChoice::Paper(None).kind(), Some(LoaderKind::Paper));
+    assert_eq!(LoaderChoice::Vanilla.into_spec(), None);
+    assert_eq!(
+        LoaderChoice::Quilt(None).into_spec(),
+        Some(LoaderSpec::unpinned(LoaderKind::Quilt))
+    );
+    assert_eq!(
+        LoaderChoice::Paper(None).into_spec(),
+        Some(LoaderSpec::unpinned(LoaderKind::Paper))
+    );
 }

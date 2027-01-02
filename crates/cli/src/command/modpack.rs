@@ -1,41 +1,26 @@
 use std::{
-    borrow::Cow,
     io::{self, IsTerminal, Write},
-    mem::DropGuard,
     path::{Path, PathBuf},
 };
 
 use anyhow::Result;
+use kiri_app::modpack::ImportedModpack;
 use kiri_command::{Command, Many, Word};
 use kiri_core::{
-    Error as CoreError,
-    game_lock::require_stopped,
-    instance::Instance,
-    registry::instance::{InstanceRegistry, validate_name},
-    time::StopWatch,
-};
-use kiri_meta::{
-    loader::{Loader, LoaderKind},
-    modrinth::select_version,
-    side::Side,
+    game_lock::require_stopped, registry::instance::InstanceRegistry, time::StopWatch,
 };
 use kiri_mods::{
-    Error as ModError,
     client::ModrinthClient,
     modpack::{self, ExportOptions},
-    store::Store,
 };
-use kiri_net::download::{Download, download_file};
-use kiri_registry::PersistedRegistry;
 use serde::Serialize;
-use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
+    app,
     command::{
         FilePath, Node,
-        action::{Action, LoaderChoice, ModpackAction},
-        content::{AdoptedContent, SearchHitJson, adopt_unmanaged},
-        install::{install, install_loader, spawn_summary},
+        action::{Action, ModpackAction},
+        content::{AdoptedContentJson, SearchHitJson, adopt_unmanaged},
         instance::InstanceJson,
         instance_names,
         registry::find,
@@ -55,7 +40,7 @@ struct ModpackImportJson {
     instance: InstanceJson,
     downloaded_files: usize,
     override_files: usize,
-    adopted: Vec<AdoptedContent>,
+    adopted: Vec<AdoptedContentJson>,
 }
 
 #[derive(Serialize)]
@@ -88,75 +73,27 @@ async fn import_archive(
     requested_name: Option<String>,
 ) -> Result<()> {
     let stopwatch = StopWatch::new();
-    let archive_path = file.to_path_buf();
-    let info = tokio::task::spawn_blocking(move || modpack::inspect(&archive_path)).await??;
-    let instance_name = requested_name.unwrap_or_else(|| info.index.name.trim().to_owned());
-    validate_name(&instance_name)?;
     let mut registry = InstanceRegistry::load(context.paths())?;
-    if registry.entries().get(&instance_name).is_some() {
-        return Err(CoreError::AlreadyExists {
-            what: "instance",
-            name: instance_name,
-        }
-        .into());
-    }
-
-    let status = context.status_output();
-    let vanilla = install(context, &info.mc_version, Side::Client, status).await?;
-    let loader_choice = loader_choice(info.loader.as_ref());
-    let loader = install_loader(
-        context,
-        &info.mc_version,
-        Side::Client,
-        &loader_choice,
-        Some(&vanilla),
-        None,
-        status,
-    )
-    .await?;
-    let instance = Instance {
-        loader,
-        ..Instance::new(&instance_name, info.mc_version)
-    };
-    let id = instance.id.clone();
-    let game_dir = context.paths().instance_game_dir(&id);
-    registry.add(instance.clone())?;
-
-    let theme = context.theme().current();
-    let (events, receiver) = unbounded_channel();
-    let summary = spawn_summary(receiver, theme.clone());
-    let result = modpack::import(
-        context.client()?,
-        file,
-        &game_dir,
-        &Store::new(context.paths().store()),
-        &events,
-    )
-    .await;
-    drop(events);
-    let outcome = match result {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            let _ = registry.remove(&instance_name);
-            let _ = summary.await;
-            return Err(error.into());
-        }
-    };
-    let _ = summary.await?;
-
+    let ImportedModpack { instance, outcome } =
+        app::run(context, context.status_output(), async |app| {
+            app.import_modpack(&mut registry, file, requested_name)
+                .await
+        })
+        .await?;
     if !context.is_json() {
+        let theme = context.theme().current();
         let style = Style::stdout(&theme);
         println!(
             "{} {} ({} files, {} overrides) in {:.1} s",
             style.info("imported modpack"),
-            style.accent(&instance_name),
+            style.accent(&instance.name),
             outcome.downloaded_files,
             outcome.override_files,
             stopwatch.elapsed().as_secs_f64(),
         );
     }
 
-    let adopted = adopt_unmanaged(context, &id, instance.side).await?;
+    let adopted = adopt_unmanaged(context, &instance.id, instance.side).await?;
     if context.is_json() {
         return json::print(&ModpackImportJson {
             instance: InstanceJson::from_instance(&instance, context.paths()),
@@ -254,62 +191,11 @@ async fn search(context: &Context, query: &str) -> Result<()> {
 }
 
 async fn install_remote(context: &Context, slug_or_id: &str, name: Option<String>) -> Result<()> {
-    let http = context.client()?;
-    let client = ModrinthClient::new(http);
-    let project = client.project(slug_or_id).await?;
-    if project.project_type != "modpack" {
-        return Err(ModError::NotAModpack {
-            slug: project.slug,
-            kind: project.project_type,
-        }
-        .into());
-    }
-
-    let versions = client.all_project_versions(&project.id).await?;
-    let version = select_version(&versions, None).ok_or_else(|| ModError::NoModpackVersion {
-        slug: project.slug.clone(),
-    })?;
-    let file = version
-        .primary_file()
-        .ok_or_else(|| ModError::NoVersionFile {
-            slug: project.slug.clone(),
-            version: version.version_number.clone(),
-        })?;
-
-    let temp_base = context.paths().cache().join("modpack.mrpack");
-    let temp_path = kiri_fs::temp_path(&temp_base, "mrpack");
-    let guard = DropGuard::new(temp_path, |path| {
-        let _ = std::fs::remove_file(path);
-    });
-
-    let theme = context.theme().current();
-    let (events, receiver) = unbounded_channel();
-    let summary = spawn_summary(receiver, theme.clone());
-    let download = Download {
-        url: Cow::Borrowed(&file.url),
-        path: (*guard).clone(),
-        sha1: Some(&file.hashes.sha1),
-        size: Some(file.size),
-    };
-    let downloaded = download_file(http, &download, &events).await;
-    drop(events);
-    downloaded?;
-    let _ = summary.await?;
-
-    import_archive(context, &guard, name).await
-}
-
-fn loader_choice(loader: Option<&Loader>) -> LoaderChoice {
-    match loader {
-        None => LoaderChoice::Vanilla,
-        Some(loader) => match loader.kind {
-            LoaderKind::Fabric => LoaderChoice::Fabric(Some(loader.version.clone())),
-            LoaderKind::Forge => LoaderChoice::Forge(Some(loader.version.clone())),
-            LoaderKind::Quilt => LoaderChoice::Quilt(Some(loader.version.clone())),
-            LoaderKind::NeoForge => LoaderChoice::NeoForge(Some(loader.version.clone())),
-            LoaderKind::Paper => LoaderChoice::Paper(Some(loader.version.clone())),
-        },
-    }
+    let downloaded = app::run(context, context.status_output(), async |app| {
+        app.download_modpack(slug_or_id).await
+    })
+    .await?;
+    import_archive(context, downloaded.path(), name).await
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {

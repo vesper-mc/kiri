@@ -74,6 +74,40 @@ pub fn validate_backup_name(name: &str) -> Result<()> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldBackup {
+    pub world: String,
+    pub backup: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceBackup {
+    pub worlds: Vec<WorldBackup>,
+    pub config: Option<String>,
+}
+
+pub fn backup_instance(paths: &Paths, instance: &Instance) -> Result<InstanceBackup> {
+    let worlds = world::list(paths, &instance.id, instance.side)?
+        .into_iter()
+        .map(|world| {
+            let backup = backup_world(paths, instance, &world.directory, None)?;
+            Ok(WorldBackup {
+                world: world.name,
+                backup: backup.name,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let config = match backup_config(paths, instance, None) {
+        Ok(backup) => Some(backup.name),
+        Err(Error::NotFound {
+            what: "config files",
+            ..
+        }) => None,
+        Err(error) => return Err(error),
+    };
+    Ok(InstanceBackup { worlds, config })
+}
+
 pub fn backup_world(
     paths: &Paths,
     instance: &Instance,

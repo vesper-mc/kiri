@@ -1,7 +1,7 @@
 use crate::common::*;
 use kiri_cli::{
-    command::action::LoaderChoice,
-    command::install::{StatusOutput, install, install_loader, require_version},
+    app,
+    command::install::{StatusOutput, require_version},
     context::Context,
 };
 use kiri_core::paths::Paths;
@@ -34,58 +34,15 @@ async fn a_missing_version_is_an_error_listing_the_latest_ones() {
 }
 
 #[tokio::test]
-async fn install_downloads_a_version_into_the_shared_store() {
-    let data_home = data_home_with_installable_version("cli-install-store");
-    let context = Context::new(Paths::new(data_home.join("kiri")));
-
-    install(&context, "1.0", Side::Client, StatusOutput::Stdout)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        std::fs::read_to_string(data_home.join("kiri/versions/1.0/1.0.jar")).unwrap(),
-        "client"
-    );
-}
-
-#[tokio::test]
-async fn install_is_idempotent() {
-    let context = context_for("cli-install-twice");
-
-    install(&context, "1.0", Side::Client, StatusOutput::Stdout)
-        .await
-        .unwrap();
-
-    install(&context, "1.0", Side::Client, StatusOutput::Stdout)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
 async fn install_of_an_unknown_version_suggests_similar_ones() {
     let context = context_for("cli-install-unknown");
 
-    let error = install(&context, "9.9", Side::Client, StatusOutput::Stdout)
-        .await
-        .unwrap_err();
-
-    assert!(error.to_string().starts_with("version not found: 9.9"));
-    assert!(error.to_string().contains("latest release 1.0"));
-}
-
-#[tokio::test]
-async fn paper_cannot_be_installed_for_a_client() {
-    let error = install_loader(
-        &Context::new(Paths::new("/nonexistent/kiri")),
-        "1.0",
-        Side::Client,
-        &LoaderChoice::Paper(None),
-        None,
-        None,
-        StatusOutput::Stdout,
-    )
+    let error = app::run(&context, StatusOutput::Stdout, async |app| {
+        app.install_version("9.9", Side::Client).await
+    })
     .await
     .unwrap_err();
 
-    assert!(error.to_string().contains("paper only runs as a server"));
+    assert!(error.to_string().starts_with("version not found: 9.9"));
+    assert!(error.to_string().contains("latest release 1.0"));
 }

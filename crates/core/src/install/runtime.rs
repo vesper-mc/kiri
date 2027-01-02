@@ -22,6 +22,7 @@ use kiri_net::{
 
 use crate::{
     error::{Error, Result},
+    game_lock::hold_runtimes,
     paths::Paths,
 };
 
@@ -242,6 +243,8 @@ impl<'a> RuntimeInstaller<'a> {
 
     pub async fn install(&self, component: &str) -> Result<PathBuf> {
         kiri_fs::safe_segment(component)?;
+        let paths = self.paths.clone();
+        let runtimes = tokio::task::spawn_blocking(move || hold_runtimes(&paths)).await??;
         let manifest = self.fetch_manifest(component).await?;
         let root = self.paths.runtime(component);
         let java =
@@ -255,7 +258,11 @@ impl<'a> RuntimeInstaller<'a> {
         let guard = DropGuard::new(Arc::clone(&cancelled), |flag| {
             flag.store(true, Ordering::Relaxed);
         });
-        tokio::task::spawn_blocking(move || materialize(&manifest, &root, &cancelled)).await??;
+        tokio::task::spawn_blocking(move || {
+            let _runtimes = runtimes;
+            materialize(&manifest, &root, &cancelled)
+        })
+        .await??;
         DropGuard::dismiss(guard);
         Ok(java)
     }

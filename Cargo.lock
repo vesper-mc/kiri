@@ -716,6 +716,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiri-app"
+version = "0.1.4"
+dependencies = [
+ "hex",
+ "kiri-auth",
+ "kiri-core",
+ "kiri-fs",
+ "kiri-loader",
+ "kiri-meta",
+ "kiri-mods",
+ "kiri-net",
+ "kiri-registry",
+ "sha1",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kiri-auth"
 version = "0.1.4"
 dependencies = [
@@ -739,6 +758,7 @@ dependencies = [
  "anyhow",
  "crossterm",
  "hex",
+ "kiri-app",
  "kiri-auth",
  "kiri-command",
  "kiri-core",

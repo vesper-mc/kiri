@@ -44,10 +44,6 @@ impl Paths {
         self.root.get(["versions"])
     }
 
-    pub fn version_dir(&self, id: &str) -> PathBuf {
-        self.root.get(["versions", id])
-    }
-
     pub fn version_json(&self, id: &str) -> PathBuf {
         self.root.get(["versions", id, &format!("{id}.json")])
     }
@@ -129,6 +125,10 @@ impl Paths {
 
     pub fn runtime(&self, component: &str) -> PathBuf {
         self.root.get(["runtimes", component])
+    }
+
+    pub fn runtimes_lock(&self) -> PathBuf {
+        self.root.get(["runtimes", ".lock"])
     }
 
     pub fn runtime_lock(&self, component: &str) -> PathBuf {

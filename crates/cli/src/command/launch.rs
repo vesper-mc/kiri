@@ -1,37 +1,30 @@
 use std::{
-    fs, future,
+    future,
     io::{self, IsTerminal, Write},
-    mem::DropGuard,
-    path::{Path, PathBuf},
+    path::Path,
     process::{ExitStatus, Stdio},
     time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail};
+use kiri_app::launch::{LaunchRequest, PreparedLaunch};
 use kiri_auth::account::{Account, Session};
 #[cfg(unix)]
 use kiri_core::launch::console::ConsoleSocket;
 use kiri_core::{
-    client,
     dedicated_server::{eula, log::ReadyWatcher},
-    game_lock::{hold_client, hold_runtime, hold_while_running},
-    game_process::GameProcess,
+    game_run::ReservedRun,
     instance::Instance,
-    java,
-    launch::{LaunchCommand, LaunchOptions},
-    launcher::{self, Launcher},
-    paths::Paths,
+    launch::LaunchCommand,
     registry::instance::InstanceRegistry,
-    running::{self, RunId, RunningInstance, StartedProcess},
-    time::{StopWatch, truncate_to_millis, unix_seconds},
+    time::{StopWatch, truncate_to_millis},
 };
-use kiri_fs::FileLock;
 use kiri_meta::side::Side;
 use kiri_registry::PersistedRegistry;
 use serde::Serialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
-    sync::{mpsc::unbounded_channel, oneshot},
+    sync::oneshot,
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -39,9 +32,10 @@ use tokio::{
 #[cfg(unix)]
 use crate::console;
 use crate::{
+    app,
     command::action::{InstanceAdd, LoaderChoice},
     command::confirm::confirm,
-    command::install::{StatusOutput, require_version, spawn_summary},
+    command::install::{StatusOutput, require_version},
     command::instance,
     command::launch_flags::LaunchFlags,
     command::launch_info::LaunchInfo,
@@ -55,6 +49,7 @@ use crate::{
     ui::game_log::GameLogFormatter,
     ui::json::{self, path_string},
     ui::render::{render_redacted, render_styled},
+    ui::summary::DownloadSummary,
 };
 
 #[cfg(unix)]
@@ -118,11 +113,6 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
     let preparation = StopWatch::new();
     let instances = InstanceRegistry::load(context.paths())?;
     let instance = find(&instances, name)?;
-    let mut effective = instance.clone();
-    if effective.max_memory_mib.is_none() {
-        effective.max_memory_mib = context.config().default_memory_mib;
-    }
-
     let theme = context.theme().current();
     let session = if instance.side.is_server() {
         if let Some(flag) = flags.for_clients_only() {
@@ -137,72 +127,30 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
     } else {
         Some(player_session(context, flags).await?)
     };
-    let mut run_lock_guard = None;
-    let running = if flags.dry_run {
-        None
-    } else {
-        let (run_id, locks) = hold_locks(context, instance, flags)?;
-        run_lock_guard = Some(DropGuard::new(
-            (context.paths().clone(), run_id.clone()),
-            |(paths, id)| {
-                let _ = fs::remove_file(paths.run_lock(&id));
-            },
-        ));
-        Some((run_id, locks))
+    let request = LaunchRequest {
+        instance,
+        session: session.as_ref(),
+        client: flags.client.as_deref(),
+        options: &flags.options,
+        default_memory_mib: context.config().default_memory_mib,
+        offline: flags.offline,
     };
-    let options = LaunchOptions {
-        game_directory: client_directory(context, instance, flags).await?,
-        ..flags.options.clone()
-    };
-
-    let (events, receiver) = unbounded_channel();
-    let summary = spawn_summary(receiver, theme.clone());
-    let launcher =
-        Launcher::new(context.client()?, context.paths(), &events).with_offline(flags.offline);
-    let prepared = match &session {
-        Some(session) => launcher.prepare(&effective, session, &options).await,
-        None => launcher.prepare_server(&effective, &options).await,
-    };
-    drop(events);
-    let command = prepared?;
-    let java_exe = launcher::java_executable_of(instance, &command);
-    let java_runtime = java::managed_component_of(context.paths(), &java_exe);
-    let summary = summary.await?;
-    if summary.downloaded_files > 0 {
-        let style = Style::stderr(&theme);
-        eprintln!(
-            "{}{}{}{}{}{}",
-            style.muted("downloaded "),
-            style.accent(&summary.downloaded_files.to_string()),
-            style.muted(" files ("),
-            style.accent(&format!("{:.1}", summary.downloaded_mib())),
-            style.muted(" MiB"),
-            style.muted(")"),
-        );
+    let status = StatusOutput::Stderr;
+    if flags.dry_run {
+        let (command, summary) = app::run_with_summary(context, status, async |app| {
+            app.preview_launch(request).await
+        })
+        .await?;
+        print_downloaded(&summary, &theme);
+        return print_command(context, instance, &command, &theme);
     }
 
-    let Some((run_id, mut running)) = running else {
-        if context.is_json() {
-            json::print(&DryRunJson {
-                instance: &instance.name,
-                executable: path_string(&command.executable),
-                arguments: &command.arguments,
-                working_directory: path_string(&command.working_directory),
-                env: &command.env,
-            })?;
-        } else {
-            println!(
-                "{}",
-                render_styled(&command, &theme, io::stdout().is_terminal())
-            );
-        }
-        return Ok(0);
-    };
-    if let Some(component) = &java_runtime {
-        running.push(hold_runtime(context.paths(), component)?);
-    }
-    let run_lock_guard = run_lock_guard.expect("run lock guard is set when running");
-
+    let (PreparedLaunch { run, command }, summary) =
+        app::run_with_summary(context, status, async |app| {
+            app.prepare_launch(request).await
+        })
+        .await?;
+    print_downloaded(&summary, &theme);
     if tracing::enabled!(tracing::Level::TRACE) {
         let secret = session
             .as_ref()
@@ -223,29 +171,8 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
     }
 
     if flags.background {
-        let output_log = context.paths().run_log(&run_id);
-        let process = GameProcess::spawn_background(&command, running, &output_log)
-            .with_context(|| format!("cannot start {}", command.executable.display()))?;
-        let pid = process.pid();
-        let record = RunningInstance {
-            id: run_id.clone(),
-            instance_id: instance.id.clone(),
-            instance: instance.name.clone(),
-            side: instance.side,
-            client: flags.client.clone(),
-            pid,
-            pgid: process.group_id(),
-            process: StartedProcess::of(instance),
-            background: true,
-            started_at: unix_seconds(),
-            game_directory: command.working_directory.clone(),
-            output_log: Some(output_log.clone()),
-            java_runtime: java_runtime.clone(),
-        };
-        running::register(context.paths(), &record)?;
-        DropGuard::dismiss(run_lock_guard);
-        process.detach();
-
+        let record = run.start_background(&command)?;
+        let pid = record.pid;
         let elapsed = preparation.elapsed();
         tracing::debug!(
             elapsed = ?truncate_to_millis(elapsed),
@@ -266,11 +193,11 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
             );
             json::print(&LaunchInfo::background(
                 instance,
-                run_id.as_str(),
+                record.id.as_str(),
                 pid,
                 flags.client.as_deref(),
                 &command.working_directory,
-                &output_log,
+                &context.paths().run_log(&record.id),
             ))?;
         } else {
             let out_style = Style::stdout(&theme);
@@ -290,6 +217,7 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
                 out_style.muted(&format!("(pid {pid})")),
             );
         }
+
         return Ok(0);
     }
 
@@ -309,16 +237,7 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
         command.working_directory.display(),
     );
     let playtime = StopWatch::new();
-    let code = run_game(
-        command,
-        run_id,
-        running,
-        run_lock_guard,
-        instance,
-        flags,
-        context,
-    )
-    .await?;
+    let code = run_game(run, command, instance, flags, context).await?;
     let elapsed = truncate_to_millis(playtime.elapsed());
     match code {
         0 => tracing::debug!(?elapsed, "game exited with code 0"),
@@ -328,6 +247,47 @@ pub async fn launch(context: &Context, name: &str, flags: &LaunchFlags) -> Resul
     }
 
     Ok(code)
+}
+
+fn print_downloaded(summary: &DownloadSummary, theme: &Theme) {
+    if summary.downloaded_files == 0 {
+        return;
+    }
+
+    let style = Style::stderr(theme);
+    eprintln!(
+        "{}{}{}{}{}{}",
+        style.muted("downloaded "),
+        style.accent(&summary.downloaded_files.to_string()),
+        style.muted(" files ("),
+        style.accent(&format!("{:.1}", summary.downloaded_mib())),
+        style.muted(" MiB"),
+        style.muted(")"),
+    );
+}
+
+fn print_command(
+    context: &Context,
+    instance: &Instance,
+    command: &LaunchCommand,
+    theme: &Theme,
+) -> Result<i32> {
+    if context.is_json() {
+        json::print(&DryRunJson {
+            instance: &instance.name,
+            executable: path_string(&command.executable),
+            arguments: &command.arguments,
+            working_directory: path_string(&command.working_directory),
+            env: &command.env,
+        })?;
+    } else {
+        println!(
+            "{}",
+            render_styled(command, theme, io::stdout().is_terminal())
+        );
+    }
+
+    Ok(0)
 }
 
 fn require_eula(game_directory: &Path, theme: &Theme) -> Result<()> {
@@ -360,54 +320,9 @@ async fn player_session(context: &Context, flags: &LaunchFlags) -> Result<Sessio
     }
 }
 
-fn hold_locks(
-    context: &Context,
-    instance: &Instance,
-    flags: &LaunchFlags,
-) -> Result<(RunId, Vec<FileLock>)> {
-    let running = hold_while_running(context.paths(), instance)?;
-    let client = flags
-        .client
-        .as_ref()
-        .map(|client| hold_client(context.paths(), instance, client))
-        .transpose()?;
-    let run_id = RunId::generate();
-    let run_lock = running::hold_run_lock(context.paths(), &run_id)?;
-    let locks = [running]
-        .into_iter()
-        .chain(client)
-        .chain([run_lock])
-        .collect();
-    Ok((run_id, locks))
-}
-
-async fn client_directory(
-    context: &Context,
-    instance: &Instance,
-    flags: &LaunchFlags,
-) -> Result<Option<PathBuf>> {
-    let Some(client) = &flags.client else {
-        return Ok(None);
-    };
-    if flags.dry_run {
-        let directory = context.paths().instance_client_dir(&instance.id, client)?;
-        return Ok(Some(directory));
-    }
-
-    let paths = context.paths().clone();
-    let instance = instance.clone();
-    let client = client.clone();
-    let directory =
-        tokio::task::spawn_blocking(move || client::prepare_directory(&paths, &instance, &client))
-            .await??;
-    Ok(Some(directory))
-}
-
 async fn run_game(
+    run: ReservedRun,
     #[cfg_attr(not(unix), expect(unused_mut))] mut command: LaunchCommand,
-    run_id: RunId,
-    running: Vec<FileLock>,
-    run_lock_guard: DropGuard<(Paths, RunId), impl FnOnce((Paths, RunId))>,
     instance: &Instance,
     flags: &LaunchFlags,
     context: &Context,
@@ -443,39 +358,9 @@ async fn run_game(
         None
     };
 
-    let unregister = DropGuard::new(None::<RunningInstance>, |record| {
-        if let Some(record) = record {
-            running::unregister(context.paths(), &record);
-        }
-    });
-    let mut game = GameProcess::spawn(&command, running, output)
-        .with_context(|| format!("cannot start {}", command.executable.display()))?;
-    let pid = game.id().expect("a game that was not waited for");
-    let record = RunningInstance {
-        id: run_id,
-        instance_id: instance.id.clone(),
-        instance: instance.name.clone(),
-        side: instance.side,
-        client: flags.client.clone(),
-        pid,
-        pgid: game.group_id(),
-        process: StartedProcess::of(instance),
-        background: false,
-        started_at: unix_seconds(),
-        game_directory: command.working_directory.clone(),
-        output_log: None,
-        java_runtime: java::managed_component_of(
-            context.paths(),
-            &launcher::java_executable_of(instance, &command),
-        ),
-    };
-    running::register(context.paths(), &record)?;
-    DropGuard::dismiss(run_lock_guard);
-    let mut unregister = unregister;
-    *unregister = Some(record);
-
+    let mut game = run.start(&command, output)?;
     if is_json {
-        let info = LaunchInfo::new(instance, pid, &command.working_directory);
+        let info = LaunchInfo::new(instance, game.record().pid, &command.working_directory);
         json::print(&info)?;
     }
 
@@ -504,7 +389,7 @@ async fn run_game(
         Some(prompt) => Box::new(prompt.text_writer()),
         None => sink(),
     };
-    if let Some(stdout) = game.take_stdout() {
+    if let Some(stdout) = game.process.take_stdout() {
         let sink = log_to(if reserves_stdout {
             || Box::new(io::stderr())
         } else {
@@ -520,7 +405,7 @@ async fn run_game(
         ));
     }
 
-    if let Some(stderr) = game.take_stderr() {
+    if let Some(stderr) = game.process.take_stderr() {
         forwarding.spawn(forward_stream(
             stderr,
             log_to(|| Box::new(io::stderr())),
@@ -532,7 +417,7 @@ async fn run_game(
     }
 
     let finished = async {
-        let status = game.wait().await?;
+        let status = game.process.wait().await?;
         running_game.take();
         finish_forwarding(&mut forwarding).await?;
         Ok(exit_code(status))
@@ -542,7 +427,6 @@ async fn run_game(
         request = next_request(&mut requests, &mut prompt) => StopCause::Request(request),
         code = finished => {
             drop(game);
-            drop(unregister);
             return code;
         }
         () = reach_limit(flags.time_limit) => StopCause::TimeLimit,
@@ -561,7 +445,7 @@ async fn run_game(
     }
 
     let stopped = async {
-        game.stop(EXIT_PATIENCE).await?;
+        game.process.stop(EXIT_PATIENCE).await?;
         running_game.take();
         let _ = timeout(EXIT_PATIENCE, finish_forwarding(&mut forwarding)).await;
         io::Result::Ok(())
@@ -569,13 +453,12 @@ async fn run_game(
     tokio::select! {
         result = stopped => result?,
         _ = next_request(&mut requests, &mut prompt) => {
-            game.kill().await?;
+            game.process.kill().await?;
         }
     }
 
     drop(prompt);
     drop(game);
-    drop(unregister);
     match cause {
         StopCause::Request(StopRequest::Interrupt) => Ok(INTERRUPTED),
         StopCause::Request(StopRequest::Terminate) => stop_request::exit_terminated(),

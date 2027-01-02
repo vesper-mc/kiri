@@ -11,6 +11,7 @@ pub fn substitute<'a>(template: &str, lookup: impl Fn(&str) -> Option<&'a str>) 
             Some(value) => result.push_str(value),
             None => result.push_str(&rest[start..placeholder_end]),
         }
+
         rest = &rest[placeholder_end..];
     }
 

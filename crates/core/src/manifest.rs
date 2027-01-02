@@ -268,6 +268,7 @@ impl Manifest {
                         "instance '{key}' declares a conflicting name '{explicit}'"
                     )));
                 }
+
                 let instance = spec.into_instance(key)?;
                 instances.push(instance);
             }
@@ -318,6 +319,7 @@ impl Manifest {
                     instance.name
                 )));
             }
+
             seen_names.push(&instance.name);
         }
 
@@ -339,6 +341,7 @@ impl Manifest {
                         SerializableInstance::from_manifest(instance, false),
                     );
                 }
+
                 let raw = SerializableMultiManifest { instances };
                 Ok(toml::to_string_pretty(&raw)?)
             }
@@ -394,6 +397,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
             instance.name, instance.version
         )));
     }
+
     kiri_fs::safe_segment(&instance.version)?;
 
     if let Some(loader) = &instance.loader {
@@ -405,6 +409,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                     instance.name, version
                 )));
             }
+
             kiri_fs::safe_segment(version)?;
         }
     }
@@ -439,6 +444,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                 instance.name
             )));
         }
+
         if resolution.width == 0 || resolution.height == 0 {
             return Err(invalid(format!(
                 "instance '{}': resolution dimensions must be greater than zero",
@@ -461,6 +467,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                 instance.name
             )));
         }
+
         let target = match quick_play {
             QuickPlay::Singleplayer(target)
             | QuickPlay::Multiplayer(target)
@@ -481,6 +488,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                 instance.name
             )));
         }
+
         if path.as_os_str().is_empty() {
             return Err(invalid(format!(
                 "instance '{}': quick_play_path cannot be empty",
@@ -576,6 +584,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                 instance.name
             )));
         }
+
         if let Some(existing) = seen_worlds
             .iter()
             .find(|existing| compare_names(existing, world).is_eq())
@@ -585,6 +594,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                 instance.name
             )));
         }
+
         seen_worlds.push(world);
         validate_content_map(
             &instance.name,
@@ -616,12 +626,14 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                 instance.name
             )));
         }
+
         if server.address.trim().is_empty() {
             return Err(invalid(format!(
                 "instance '{}': server '{}' has an empty address",
                 instance.name, server.name
             )));
         }
+
         if !seen_servers.insert(server.name.as_str()) {
             return Err(invalid(format!(
                 "instance '{}': duplicate server '{}'",
@@ -649,6 +661,7 @@ fn validate_instance(instance: &InstanceManifest) -> Result<()> {
                 instance.name
             )));
         }
+
         if let FileSpec::Source(path) = spec
             && path.as_os_str().is_empty()
         {
@@ -679,6 +692,7 @@ fn validate_content_map(
                 "instance '{instance_name}': invalid entry key {key:?} in [{section}]"
             )));
         }
+
         if let Some(existing) = seen
             .iter()
             .find(|existing| compare_names(existing, key).is_eq())
@@ -687,6 +701,7 @@ fn validate_content_map(
                 "instance '{instance_name}': duplicate entry '{key}' in [{section}] (conflicts with '{existing}')"
             )));
         }
+
         seen.push(key);
 
         match &spec.source {
@@ -696,6 +711,7 @@ fn validate_content_map(
                         "instance '{instance_name}': invalid Modrinth project {key:?} in [{section}]"
                     )));
                 }
+
                 if let Some(version) = version
                     && (version.trim().is_empty()
                         || version.trim() != version
@@ -712,6 +728,7 @@ fn validate_content_map(
                         "instance '{instance_name}': entry '{key}' in [{section}] has an empty file path"
                     )));
                 }
+
                 let valid_file = path
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -766,6 +783,7 @@ fn normalize_version_spec(raw: String) -> std::result::Result<Option<String>, St
     if trimmed.is_empty() {
         return Err("version cannot be empty (use \"*\" for latest)".to_owned());
     }
+
     if trimmed == "*" || trimmed.eq_ignore_ascii_case("latest") {
         Ok(None)
     } else {
@@ -790,10 +808,9 @@ fn parse_resolution_str(text: &str) -> std::result::Result<Resolution, String> {
     if width == 0 || height == 0 {
         return Err("resolution dimensions must be greater than zero".to_owned());
     }
+
     Ok(Resolution { width, height })
 }
-
-// --- Raw deserialization types ---
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -932,6 +949,7 @@ impl<'de> Deserialize<'de> for RawLoader {
                         "invalid loader '{value}': expected '<kind>' or '<kind> <version>'"
                     )));
                 }
+
                 match (kind, version_part) {
                     (None, None) => Ok(RawLoader(None)),
                     (None, Some(_)) => Err(E::custom("vanilla loader does not take a version")),
@@ -956,12 +974,14 @@ impl<'de> Deserialize<'de> for RawLoader {
                             if kind.is_some() {
                                 return Err(de::Error::duplicate_field("kind"));
                             }
+
                             kind = Some(map.next_value()?);
                         }
                         "version" => {
                             if version.is_some() {
                                 return Err(de::Error::duplicate_field("version"));
                             }
+
                             version = Some(map.next_value()?);
                         }
                         other => {
@@ -1021,12 +1041,14 @@ impl<'de> Deserialize<'de> for RawResolution {
                             if width.is_some() {
                                 return Err(de::Error::duplicate_field("width"));
                             }
+
                             width = Some(map.next_value()?);
                         }
                         "height" => {
                             if height.is_some() {
                                 return Err(de::Error::duplicate_field("height"));
                             }
+
                             height = Some(map.next_value()?);
                         }
                         other => {
@@ -1034,6 +1056,7 @@ impl<'de> Deserialize<'de> for RawResolution {
                         }
                     }
                 }
+
                 let width = width.ok_or_else(|| de::Error::missing_field("width"))?;
                 let height = height.ok_or_else(|| de::Error::missing_field("height"))?;
                 Ok(RawResolution(Resolution { width, height }))
@@ -1106,18 +1129,21 @@ impl<'de> Deserialize<'de> for RawContentSpec {
                             if version.is_some() {
                                 return Err(de::Error::duplicate_field("version"));
                             }
+
                             version = Some(map.next_value()?);
                         }
                         "file" => {
                             if file.is_some() {
                                 return Err(de::Error::duplicate_field("file"));
                             }
+
                             file = Some(map.next_value()?);
                         }
                         "enabled" => {
                             if enabled.is_some() {
                                 return Err(de::Error::duplicate_field("enabled"));
                             }
+
                             enabled = Some(map.next_value()?);
                         }
                         other => {
@@ -1187,6 +1213,7 @@ impl<'de> Deserialize<'de> for RawOptionValue {
                 if !v.is_finite() {
                     return Err(E::custom("option number must be finite"));
                 }
+
                 Ok(RawOptionValue(v.to_string()))
             }
         }
@@ -1231,12 +1258,14 @@ impl<'de> Deserialize<'de> for RawFileSpec {
                             if source.is_some() {
                                 return Err(de::Error::duplicate_field("source"));
                             }
+
                             source = Some(map.next_value()?);
                         }
                         "content" => {
                             if content.is_some() {
                                 return Err(de::Error::duplicate_field("content"));
                             }
+
                             content = Some(map.next_value()?);
                         }
                         other => {
@@ -1261,8 +1290,6 @@ impl<'de> Deserialize<'de> for RawFileSpec {
         deserializer.deserialize_any(FileVisitor)
     }
 }
-
-// --- Serialization types (scalars/strings strictly ordered before tables) ---
 
 #[derive(Serialize)]
 struct SerializableMultiManifest<'a> {
@@ -1393,11 +1420,13 @@ fn serialize_content_map<S: Serializer>(
             state.serialize_entry(key, &SerializableContentSpec(value))?;
         }
     }
+
     for (key, value) in map {
         if !value.is_compact_string() {
             state.serialize_entry(key, &SerializableContentSpec(value))?;
         }
     }
+
     state.end()
 }
 
@@ -1409,6 +1438,7 @@ fn serialize_datapacks_map<S: Serializer>(
     for (world, entries) in map {
         state.serialize_entry(world, &ContentMapRef(entries))?;
     }
+
     state.end()
 }
 
@@ -1427,6 +1457,7 @@ impl Serialize for SerializableContentSpec<'_> {
                     version: Option<&'a str>,
                     enabled: bool,
                 }
+
                 Entry {
                     version: version.as_deref(),
                     enabled: self.0.enabled,
@@ -1440,6 +1471,7 @@ impl Serialize for SerializableContentSpec<'_> {
                     #[serde(skip_serializing_if = "Option::is_none")]
                     enabled: Option<bool>,
                 }
+
                 Entry {
                     file: path.as_path(),
                     enabled: (!self.0.enabled).then_some(false),
@@ -1460,11 +1492,13 @@ fn serialize_file_map<S: Serializer>(
             state.serialize_entry(key, &SerializableFileSpec(value))?;
         }
     }
+
     for (key, value) in map {
         if !value.is_compact_string() {
             state.serialize_entry(key, &SerializableFileSpec(value))?;
         }
     }
+
     state.end()
 }
 
@@ -1479,6 +1513,7 @@ impl Serialize for SerializableFileSpec<'_> {
                 struct Entry<'a> {
                     content: &'a str,
                 }
+
                 Entry { content }.serialize(serializer)
             }
         }

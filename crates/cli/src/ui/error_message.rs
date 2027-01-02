@@ -23,22 +23,14 @@ pub fn describe(error: &anyhow::Error) -> String {
         return describe_mods(mods, error);
     }
 
-    let rendered = format!("{error:#}");
-    if rendered.starts_with("cannot start ")
-        && error
-            .root_cause()
-            .downcast_ref::<io::Error>()
-            .is_some_and(|source| {
-                matches!(
-                    source.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                )
-            })
-    {
-        return format!("{rendered}\ncheck the Java path with `instance edit <name> java <path>`");
-    }
+    format!("{error:#}")
+}
 
-    rendered
+fn is_unusable_program(source: &io::Error) -> bool {
+    matches!(
+        source.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    )
 }
 
 fn describe_core(core: &Error, error: &anyhow::Error) -> String {
@@ -47,6 +39,9 @@ fn describe_core(core: &Error, error: &anyhow::Error) -> String {
         Error::Auth(auth) => describe_auth(auth, error),
         Error::Loader(loader) => describe_loader(loader, error),
         Error::Io { path, source } => describe_io(path, source),
+        Error::CannotStart { source, .. } if is_unusable_program(source) => {
+            format!("{error:#}\ncheck the Java path with `instance edit <name> java <path>`")
+        }
         Error::JavaNotFound => {
             "no working Java found\ninstall Java, set JAVA_HOME, or set a path with `instance edit <name> java <path>`"
                 .to_owned()

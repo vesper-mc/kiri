@@ -87,8 +87,10 @@ async fn http_status_error_reports_status_and_url() {
             if read == 0 {
                 break;
             }
+
             request.extend_from_slice(&buffer[..read]);
         }
+
         let _ = socket
             .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .await;
@@ -136,14 +138,25 @@ async fn http_connect_error_reports_unreachable_url() {
 
 #[test]
 fn cannot_start_missing_java_adds_edit_hint() {
-    let error = Err::<(), _>(io::Error::from(io::ErrorKind::NotFound))
-        .context("cannot start /no/such/java")
-        .unwrap_err();
+    let error: anyhow::Error = Error::CannotStart {
+        executable: "/no/such/java".into(),
+        source: io::ErrorKind::NotFound.into(),
+    }
+    .into();
 
     assert!(describe(&error).starts_with("cannot start /no/such/java: "));
     assert!(
         describe(&error).ends_with("check the Java path with `instance edit <name> java <path>`")
     );
+}
+
+#[test]
+fn a_missing_editor_does_not_blame_java() {
+    let error = Err::<(), _>(io::Error::from(io::ErrorKind::NotFound))
+        .context("cannot start the editor nope; set EDITOR to another one")
+        .unwrap_err();
+
+    assert!(!describe(&error).contains("Java"));
 }
 
 #[test]

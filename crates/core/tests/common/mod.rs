@@ -134,6 +134,7 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
             if read == 0 {
                 return text.into_owned();
             }
+
             continue;
         };
         let expected = head

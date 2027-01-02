@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
+use kiri_app::content::ContentPlace;
 use kiri_command::HelpPage;
 use kiri_core::{
     game_file::GameFileKind,
     instance::{QuickPlay, Resolution},
+    manifest::LoaderSpec,
     other_launcher::OtherLauncher,
 };
 use kiri_meta::{loader::LoaderKind, manifest::VersionKind, side::Side};
-use kiri_mods::content::ContentKind;
 
 use crate::command::launch_flags::LaunchFlags;
 
@@ -196,15 +197,26 @@ pub enum LoaderChoice {
 }
 
 impl LoaderChoice {
-    pub fn kind(&self) -> Option<LoaderKind> {
-        match self {
-            Self::Vanilla => None,
-            Self::Fabric(_) => Some(LoaderKind::Fabric),
-            Self::Forge(_) => Some(LoaderKind::Forge),
-            Self::Quilt(_) => Some(LoaderKind::Quilt),
-            Self::NeoForge(_) => Some(LoaderKind::NeoForge),
-            Self::Paper(_) => Some(LoaderKind::Paper),
+    pub fn new(kind: LoaderKind, version: Option<String>) -> Self {
+        match kind {
+            LoaderKind::Fabric => Self::Fabric(version),
+            LoaderKind::Forge => Self::Forge(version),
+            LoaderKind::Quilt => Self::Quilt(version),
+            LoaderKind::NeoForge => Self::NeoForge(version),
+            LoaderKind::Paper => Self::Paper(version),
         }
+    }
+
+    pub fn into_spec(self) -> Option<LoaderSpec> {
+        let (kind, version) = match self {
+            Self::Vanilla => return None,
+            Self::Fabric(version) => (LoaderKind::Fabric, version),
+            Self::Forge(version) => (LoaderKind::Forge, version),
+            Self::Quilt(version) => (LoaderKind::Quilt, version),
+            Self::NeoForge(version) => (LoaderKind::NeoForge, version),
+            Self::Paper(version) => (LoaderKind::Paper, version),
+        };
+        Some(LoaderSpec { kind, version })
     }
 }
 
@@ -344,12 +356,6 @@ pub enum GameFileAction {
         output: Option<PathBuf>,
         client: Option<String>,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContentPlace {
-    pub kind: ContentKind,
-    pub world: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

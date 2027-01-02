@@ -110,31 +110,6 @@ fn native_artifact_is_missing_without_downloads() {
 }
 
 #[test]
-fn artifacts_are_the_main_jar_followed_by_the_native_jar() {
-    let library = library(json!({
-        "name": "a:b:1",
-        "downloads": {
-            "artifact": artifact("main.jar"),
-            "classifiers": { "natives-linux": artifact("linux.jar") },
-        },
-        "natives": { "linux": "natives-linux" },
-    }));
-
-    let paths: Vec<_> = libraries::artifacts(&library, &LINUX)
-        .map(|artifact| artifact.path.as_str())
-        .collect();
-
-    assert_eq!(paths, ["main.jar", "linux.jar"]);
-}
-
-#[test]
-fn artifacts_of_a_library_without_downloads_are_empty() {
-    let library = library(json!({ "name": "a:b:1" }));
-
-    assert_eq!(libraries::artifacts(&library, &LINUX).count(), 0);
-}
-
-#[test]
 fn main_artifact_ignores_the_native_classifiers() {
     let library = library(json!({
         "name": "a:b:1",

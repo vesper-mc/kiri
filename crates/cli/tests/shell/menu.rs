@@ -135,6 +135,7 @@ fn the_window_scrolls_to_keep_the_selected_row_visible() {
     for _ in 0..4 {
         menu.down();
     }
+
     let lines = menu.lines(100, 3, &default);
 
     assert_eq!(lines.len(), 3);

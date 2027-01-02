@@ -1,6 +1,7 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::Result;
+use kiri_app::content::{content_files, content_places};
 use kiri_command::Command;
 use kiri_core::{instance::InstanceId, paths::Paths, registry::instance::InstanceRegistry};
 use kiri_meta::side::Side;
@@ -9,11 +10,7 @@ use kiri_registry::PersistedRegistry;
 use serde::Serialize;
 
 use crate::{
-    command::{
-        Node,
-        action::Action,
-        content::{content_files, content_places},
-    },
+    command::{Node, action::Action},
     context::Context,
     theme::Style,
     ui::{format::file_size, json},

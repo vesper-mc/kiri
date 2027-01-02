@@ -410,12 +410,14 @@ pub(crate) async fn install_modern(
     let data = build_data_map(
         paths,
         modern,
-        target.game_version,
-        target.installer_path,
-        target.data_dir,
-        loader,
-        Side::Client,
-        &minecraft_jar,
+        ProcessorInputs {
+            game_version: target.game_version,
+            installer_path: target.installer_path,
+            data_dir: target.data_dir,
+            loader,
+            side: Side::Client,
+            minecraft_jar: &minecraft_jar,
+        },
     )
     .await?;
     let client_processors: Vec<&Processor> = modern
@@ -501,12 +503,14 @@ pub(crate) async fn install_modern_server(
     let data = build_data_map(
         paths,
         modern,
-        target.game_version,
-        target.installer_path,
-        target.data_dir,
-        loader,
-        Side::Server,
-        minecraft_jar,
+        ProcessorInputs {
+            game_version: target.game_version,
+            installer_path: target.installer_path,
+            data_dir: target.data_dir,
+            loader,
+            side: Side::Server,
+            minecraft_jar,
+        },
     )
     .await?;
     let server_processors: Vec<&Processor> = modern
@@ -520,6 +524,7 @@ pub(crate) async fn install_modern_server(
         for processor in &server_processors {
             run_processor(paths, processor, &data, target.java_executable, loader).await?;
         }
+
         write_file(target.marker_path, b"ok")?;
     }
 
@@ -537,6 +542,7 @@ pub(crate) async fn install_modern_server(
     for processor in &server_processors {
         processor_outputs.extend(resolve_outputs(processor, &data, paths)?);
     }
+
     let files = collect_server_files(
         paths,
         environment,
@@ -577,6 +583,7 @@ async fn detect_server_launch(
             return Ok(ServerLaunchSpec::ShimJar { library: rel });
         }
     }
+
     if let Some(shim) = extracted.iter().find(|entry| {
         entry.starts_with("net/minecraftforge/forge/") && entry.ends_with("-shim.jar")
     }) && paths.safe_library(shim)?.is_file()
@@ -592,9 +599,11 @@ async fn detect_server_launch(
     {
         fallback_dirs.push(parent.to_owned());
     }
+
     if let Some(dir) = default_server_dir {
         fallback_dirs.push(dir.to_owned());
     }
+
     let find_args = |filename: &str| -> Result<Option<String>> {
         if let Some(entry) = extracted
             .iter()
@@ -603,12 +612,14 @@ async fn detect_server_launch(
         {
             return Ok(Some(entry.clone()));
         }
+
         for dir in &fallback_dirs {
             let candidate = format!("{dir}/{filename}");
             if paths.safe_library(&candidate)?.is_file() {
                 return Ok(Some(candidate));
             }
         }
+
         Ok(None)
     };
     let unix = find_args("unix_args.txt")?;
@@ -666,12 +677,15 @@ fn stage_server_jar(source: &Path, target: &Path) -> Result<()> {
     if source == target || !source.is_file() {
         return Ok(());
     }
+
     if target.is_file() && files_equal(source, target) {
         return Ok(());
     }
+
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|source| Error::io(parent, source))?;
     }
+
     kiri_fs::link_or_copy(source, target).map_err(|source| Error::io(target, source))
 }
 
@@ -682,6 +696,7 @@ fn files_equal(left: &Path, right: &Path) -> bool {
     if !left_meta.is_file() || !right_meta.is_file() || left_meta.len() != right_meta.len() {
         return false;
     }
+
     let (Ok(mut left_file), Ok(mut right_file)) = (File::open(left), File::open(right)) else {
         return false;
     };
@@ -694,6 +709,7 @@ fn files_equal(left: &Path, right: &Path) -> bool {
         if n == 0 {
             return true;
         }
+
         if right_file.read_exact(&mut right_buf[..n]).is_err() || left_buf[..n] != right_buf[..n] {
             return false;
         }
@@ -766,9 +782,11 @@ fn collect_server_files(
             if existing.sha256.is_none() {
                 existing.sha256 = entry.sha256.take();
             }
+
             if existing.sha1.is_none() {
                 existing.sha1 = entry.sha1.take();
             }
+
             if existing.size.is_none() {
                 existing.size = entry.size.take();
             }
@@ -844,6 +862,7 @@ fn collect_server_files(
             if let Some(unix) = unix {
                 add_library_file(unix)?;
             }
+
             if let Some(windows) = windows {
                 add_library_file(windows)?;
             }
@@ -866,17 +885,28 @@ async fn write_server_profile(profile_path: &Path, profile: &ServerProfile) -> R
     tokio::task::spawn_blocking(move || write_file(&path, &bytes)).await?
 }
 
-#[expect(clippy::too_many_arguments)]
+struct ProcessorInputs<'a> {
+    game_version: &'a str,
+    installer_path: &'a Path,
+    data_dir: &'a Path,
+    loader: &'static str,
+    side: Side,
+    minecraft_jar: &'a Path,
+}
+
 async fn build_data_map(
     paths: &LoaderPaths,
     modern: &ModernInstallProfile,
-    game_version: &str,
-    installer_path: &Path,
-    data_dir: &Path,
-    loader: &'static str,
-    side: Side,
-    minecraft_jar: &Path,
+    inputs: ProcessorInputs<'_>,
 ) -> Result<HashMap<String, String>> {
+    let ProcessorInputs {
+        game_version,
+        installer_path,
+        data_dir,
+        loader,
+        side,
+        minecraft_jar,
+    } = inputs;
     let side_name = match side {
         Side::Client => "client",
         Side::Server => "server",
@@ -1253,6 +1283,7 @@ fn substitute_data(text: &str, data: &HashMap<String, String>) -> String {
                 result.push('}');
             }
         }
+
         rest = &after_open[close + 1..];
     }
 

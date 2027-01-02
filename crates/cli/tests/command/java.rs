@@ -121,7 +121,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
     );
     assert!(stdout(&avail).contains("available"), "{}", stdout(&avail));
 
-    // Unknown target suggests available runtimes
     let bad = kiri_in(&data_home, &["java", "install", "java-runtime-delt"]);
     assert!(!bad.status.success());
     assert!(
@@ -130,7 +129,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
         stderr(&bad)
     );
 
-    // Install by major version
     let installed = kiri_in(&data_home, &["java", "install", "21"]);
     assert!(installed.status.success(), "{}", stderr(&installed));
     let install_out = stdout(&installed);
@@ -140,7 +138,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
     );
     assert!(install_out.contains("21.0.13"), "{install_out}");
 
-    // List shows managed runtime
     let list_out = kiri_in(&data_home, &["java", "list"]);
     assert!(list_out.status.success(), "{}", stderr(&list_out));
     assert!(
@@ -154,7 +151,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
         stdout(&list_out)
     );
 
-    // Install a second runtime and repair a corrupted file
     let install_legacy = kiri_in(&data_home, &["java", "install", "jre-legacy"]);
     assert!(
         install_legacy.status.success(),
@@ -169,7 +165,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
         assert_eq!(fs::read_to_string(&legacy_java).unwrap(), JAVA_SCRIPT);
     }
 
-    // Create an instance using java-runtime-delta
     let add_inst = kiri_in(&data_home, &["instance", "add", "main", "1.0"]);
     assert!(add_inst.status.success(), "{}", stderr(&add_inst));
     let ver_json = data_home.join("kiri/versions/1.0/1.0.json");
@@ -184,7 +179,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
     )
     .unwrap();
 
-    // Check single and all instances
     let check_all = kiri_in(&data_home, &["java", "check"]);
     assert!(check_all.status.success(), "{}", stderr(&check_all));
     assert!(
@@ -200,7 +194,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
     assert!(detail.contains("managed (java-runtime-delta)"), "{detail}");
     assert!(detail.contains("21.0.13 (Microsoft)"), "{detail}");
 
-    // Prune removes jre-legacy and keeps java-runtime-delta
     let prune_no_tty = kiri_in(&data_home, &["java", "prune"]);
     assert!(!prune_no_tty.status.success());
     assert!(
@@ -219,7 +212,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
     assert!(!data_home.join("kiri/runtimes/jre-legacy").exists());
     assert!(data_home.join("kiri/runtimes/java-runtime-delta").is_dir());
 
-    // Remove missing runtime gives helpful suggestion (NOT offline download hint)
     let missing = kiri_in(
         &data_home,
         &["java", "remove", "java-runtime-delt", "--yes"],
@@ -236,7 +228,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
     );
     assert!(!missing_err.contains("--offline"), "{missing_err}");
 
-    // Remove requires --yes without tty, then succeeds with --yes
     let no_yes = kiri_in(&data_home, &["java", "remove", "java-runtime-delta"]);
     assert!(!no_yes.status.success());
     assert!(stderr(&no_yes).contains("--yes"), "{}", stderr(&no_yes));
@@ -253,7 +244,6 @@ fn available_install_repair_list_remove_and_prune_work_end_to_end() {
     assert!(removed.status.success(), "{}", stderr(&removed));
     assert!(!data_home.join("kiri/runtimes/java-runtime-delta").exists());
 
-    // Check detects not installed managed runtime now
     let check_after = kiri_in(&data_home, &["java", "check", "main", "--json"]);
     assert!(check_after.status.success(), "{}", stderr(&check_after));
     let parsed: Value = serde_json::from_str(&stdout(&check_after)).unwrap();

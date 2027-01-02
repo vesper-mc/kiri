@@ -5,9 +5,9 @@ use std::fs;
 use kiri_core::{
     Error,
     backup::{
-        backup_config, backup_world, config_restore_conflicts, list_config_backups,
-        list_world_backups, remove_config_backup, remove_world_backup, restore_config,
-        restore_world, validate_backup_name,
+        backup_config, backup_instance, backup_world, config_restore_conflicts,
+        list_config_backups, list_world_backups, remove_config_backup, remove_world_backup,
+        restore_config, restore_world, validate_backup_name,
     },
     game_lock::hold_while_running,
     instance::Instance,
@@ -445,4 +445,32 @@ fn server_config_backup_captures_server_properties() {
         fs::read_to_string(paths.instance_server_properties(&other.id)).unwrap(),
         "server-port=25570\n"
     );
+}
+
+#[test]
+fn an_instance_backup_covers_every_world_and_the_config_if_there_is_one() {
+    let paths = Paths::new(common::fresh_dir("backup_instance"));
+    seed_instance(&paths, "main");
+    let instance = common::stored(&paths, "main");
+    for world in ["a", "b"] {
+        let directory = paths.instance_saves_dir(&instance.id).join(world);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("level.dat"), "level").unwrap();
+    }
+
+    let without_config = backup_instance(&paths, &instance).unwrap();
+    fs::write(
+        paths.instance_game_dir(&instance.id).join("options.txt"),
+        "fov:0.5",
+    )
+    .unwrap();
+    let with_config = backup_instance(&paths, &instance).unwrap();
+
+    assert_eq!(without_config.worlds.len(), 2);
+    assert_eq!(without_config.config, None);
+    assert!(with_config.config.is_some());
+    for world in ["a", "b"] {
+        let backups = list_world_backups(&paths, &instance.id, Some(world)).unwrap();
+        assert_eq!(backups.len(), 2);
+    }
 }

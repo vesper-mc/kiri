@@ -130,6 +130,7 @@ fn replacing_until_the_cursor_keeps_the_text_after_it() {
     for _ in 0..7 {
         editor.move_right();
     }
+
     editor.replace_until_cursor(4, "1.20.1");
 
     assert_eq!(editor.text(), "run 1.20.1 --yes");

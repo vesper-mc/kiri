@@ -272,6 +272,7 @@ pub async fn execute_log_tail(context: &Context, action: LogTailAction) -> Resul
         for line in tailed.split_inclusive('\n') {
             out.write_all(formatter.format_line(line).as_bytes())?;
         }
+
         out.flush()?;
         return Ok(());
     }
@@ -397,9 +398,11 @@ async fn follow_log(
             if path.is_file() {
                 break;
             }
+
             if !running::is_alive(paths, run)? {
                 return Ok(());
             }
+
             tokio::time::sleep(FOLLOW_POLL_INTERVAL).await;
         }
     }
@@ -458,10 +461,12 @@ async fn follow_log(
                     pending.extend_from_slice(&buffer);
                     emit_complete_lines(&mut pending, &mut formatter, is_json)?;
                 }
+
                 if !pending.is_empty() {
                     emit_line(&pending, &mut formatter, is_json)?;
                     pending.clear();
                 }
+
                 break;
             }
 
@@ -488,6 +493,7 @@ fn emit_complete_lines(
     for line in complete.split_inclusive(|&byte| byte == b'\n') {
         write_log_line(&mut out, line, formatter, is_json)?;
     }
+
     out.flush()?;
     Ok(())
 }
@@ -517,6 +523,7 @@ fn write_log_line(
     } else {
         out.write_all(formatter.format_line(&text).as_bytes())?;
     }
+
     Ok(())
 }
 
@@ -702,12 +709,14 @@ impl Argument<Candidates, Action> for LogTailFlagsArg {
                         "Stream new lines as they are written",
                     ));
                 }
+
                 if !state.lines {
                     out.push(Suggestion::described(
                         "--lines",
                         "Show only the last N lines",
                     ));
                 }
+
                 if !state.client {
                     out.push(Suggestion::described(
                         "--client",
@@ -777,6 +786,7 @@ fn scan_log_tail_flags(typed: &str, allow_follow: bool) -> Option<LogTailScanSta
                     state.expecting = LogTailExpecting::Lines;
                     return Some(state);
                 }
+
                 index += 2;
             }
             "--client" => {
@@ -785,6 +795,7 @@ fn scan_log_tail_flags(typed: &str, allow_follow: bool) -> Option<LogTailScanSta
                     state.expecting = LogTailExpecting::Client;
                     return Some(state);
                 }
+
                 index += 2;
             }
             _ => return None,

@@ -484,6 +484,7 @@ mod background {
             if output.status.success() && text.contains(needle) {
                 return text;
             }
+
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for {needle:?} in logs: stdout={text:?} stderr={:?}",
@@ -547,7 +548,6 @@ mod background {
         let empty_ps = kiri_in(&data_home, &["ps"]);
         assert!(stdout(&empty_ps).contains("no running instances"));
 
-        // Archived background output log remains readable after stop.
         let after_logs = kiri_in(&data_home, &["logs", "server"]);
         assert!(after_logs.status.success(), "{}", stderr(&after_logs));
         assert!(
@@ -633,17 +633,31 @@ mod background {
     fn logs_follow_streams_lines_and_exits_when_process_ends() {
         let data_home = data_home_with_game(
             "cli-bg-logs-follow",
-            "echo first; echo second; sleep 0.4; echo third; sleep 0.1",
+            "echo first; echo second; while [ ! -e release ]; do sleep 0.05; done; echo third",
         );
         let _guard = StopAllGuard(data_home.clone());
 
         let launched = kiri_in(&data_home, &["launch", "main", "--background"]);
         assert!(launched.status.success(), "{}", stderr(&launched));
 
-        let followed = kiri_in(&data_home, &["log", "follow", "main", "--lines", "1"]);
-        assert!(followed.status.success(), "{}", stderr(&followed));
-        let out = stdout(&followed);
-        assert!(out.contains("third"), "{out}");
+        wait_for_log_containing(&data_home, "main", "second");
+        let mut follow = start(&data_home, &["log", "follow", "main", "--lines", "1"]);
+        let mut lines = BufReader::new(follow.stdout.take().unwrap()).lines();
+        let existing = lines.next().unwrap().unwrap();
+        assert!(existing.contains("second"), "{existing}");
+
+        fs::write(
+            instance_dir(&data_home, "main").join(".minecraft/release"),
+            "",
+        )
+        .unwrap();
+
+        let streamed: Vec<String> = lines.map(Result::unwrap).collect();
+        assert!(
+            matches!(streamed.as_slice(), [line] if line.contains("third")),
+            "{streamed:?}"
+        );
+        assert!(follow.wait().unwrap().success());
     }
 
     #[test]
@@ -677,7 +691,6 @@ mod background {
         let stopped = kiri_in(&data_home, &["stop", "server", "--force"]);
         assert!(stopped.status.success(), "{}", stderr(&stopped));
 
-        // Foreground launch appears in `ps` and can be stopped via `stop`.
         let fg_home = data_home_with_game("cli-fg-ps-stop", "echo ok > ready; sleep 30");
         let _fg_guard = StopAllGuard(fg_home.clone());
         let mut fg = start(&fg_home, &["launch", "main", "--json"]);

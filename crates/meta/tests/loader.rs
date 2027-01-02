@@ -29,6 +29,7 @@ fn supports_side_and_plugin_loader_classification() {
         assert!(kind.supports(Side::Server));
         assert!(!kind.is_plugin_loader());
     }
+
     assert!(!LoaderKind::Paper.supports(Side::Client));
     assert!(LoaderKind::Paper.supports(Side::Server));
     assert!(LoaderKind::Paper.is_plugin_loader());

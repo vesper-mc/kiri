@@ -108,15 +108,6 @@ pub fn main_artifact(library: &Library) -> Option<&LibraryArtifact> {
     library.downloads.as_ref()?.artifact.as_ref()
 }
 
-pub fn artifacts<'a>(
-    library: &'a Library,
-    environment: &Environment<'_>,
-) -> impl Iterator<Item = &'a LibraryArtifact> {
-    main_artifact(library)
-        .into_iter()
-        .chain(native_artifact(library, environment))
-}
-
 pub fn resolve_main<'a>(
     library: &'a Library,
     libraries_dir: &Path,

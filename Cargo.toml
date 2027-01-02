@@ -26,6 +26,10 @@ explicit_iter_loop = "warn"
 semicolon_if_nothing_returned = "warn"
 use_self = "warn"
 
+[workspace.lints.cargo]
+unused_dependencies = "warn"
+unused_workspace_dependencies = "deny"
+
 [workspace.dependencies]
 kiri-fs = { path = "crates/fs" }
 kiri-registry = { path = "crates/registry" }
@@ -34,6 +38,7 @@ kiri-auth = { path = "crates/auth" }
 kiri-loader = { path = "crates/loader" }
 kiri-mods = { path = "crates/mods" }
 kiri-core = { path = "crates/core" }
+kiri-app = { path = "crates/app" }
 kiri-meta = { path = "crates/meta" }
 kiri-command = { path = "crates/command" }
 

@@ -4,31 +4,26 @@ use std::{
 };
 
 use anyhow::Result;
+use kiri_app::content::{ContentPlace, content_files, mod_loader, require_stopped_for_mods};
 use kiri_command::{Command, Many, Suggestion, Word};
 use kiri_core::{
-    game_lock::require_stopped,
-    instance::{Instance, InstanceId},
-    paths::Paths,
-    registry::instance::InstanceRegistry,
-    world,
+    game_lock::require_stopped, instance::InstanceId, registry::instance::InstanceRegistry,
 };
-use kiri_fs::FileLock;
-use kiri_meta::{loader::LoaderKind, modrinth::SearchHit, side::Side};
+use kiri_meta::{modrinth::SearchHit, side::Side};
 use kiri_mods::{
-    Error as ModError,
     client::ModrinthClient,
-    content::{ContentFiles, ContentKind},
+    content::ContentKind,
     manager::{InstallOutcome, ModManager, list_mods},
     manifest::InstalledMod,
-    store::Store,
 };
 use serde::Serialize;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
+    app,
     command::{
         Ctx, FilePath, Node, Words,
-        action::{Action, ContentAction, ContentPlace},
+        action::{Action, ContentAction},
         install::spawn_summary,
         instance_names,
         registry::find,
@@ -42,7 +37,7 @@ use crate::{
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AdoptedContent {
+pub struct AdoptedContentJson {
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world: Option<String>,
@@ -212,143 +207,39 @@ pub async fn execute(context: &Context, place: &ContentPlace, action: ContentAct
     }
 }
 
-pub fn content_files(
-    paths: &Paths,
-    id: &InstanceId,
-    side: Side,
-    place: &ContentPlace,
-) -> kiri_core::Result<ContentFiles> {
-    let (directory, manifest) = match (place.kind, &place.world) {
-        (ContentKind::Mod, _) => (paths.instance_mods_dir(id), paths.instance_mods_json(id)),
-        (ContentKind::Plugin, _) => (
-            paths.instance_plugins_dir(id),
-            paths.instance_plugins_json(id),
-        ),
-        (ContentKind::ResourcePack, _) => (
-            paths.instance_game_dir(id).join("resourcepacks"),
-            paths.instance_dir(id).join("resourcepacks.json"),
-        ),
-        (ContentKind::ShaderPack, _) => (
-            paths.instance_game_dir(id).join("shaderpacks"),
-            paths.instance_dir(id).join("shaderpacks.json"),
-        ),
-        (ContentKind::DataPack, world) => {
-            let world = world::find(paths, id, side, world.as_deref().unwrap_or_default())?;
-            let directory = paths.instance_worlds_dir(id, side).join(world.directory);
-            (
-                directory.join("datapacks"),
-                directory.join("kiri-datapacks.json"),
-            )
-        }
-    };
-    Ok(ContentFiles {
-        kind: place.kind,
-        directory,
-        manifest,
-        store: Store::new(paths.store()),
-    })
-}
-
-pub fn content_places(
-    paths: &Paths,
-    id: &InstanceId,
-    side: Side,
-) -> kiri_core::Result<Vec<ContentPlace>> {
-    let shared = [
-        ContentKind::Mod,
-        ContentKind::Plugin,
-        ContentKind::ResourcePack,
-        ContentKind::ShaderPack,
-    ]
-    .map(|kind| ContentPlace { kind, world: None });
-    let datapacks = world::list(paths, id, side)?
-        .into_iter()
-        .map(|world| ContentPlace {
-            kind: ContentKind::DataPack,
-            world: Some(world.directory),
-        });
-    Ok(shared.into_iter().chain(datapacks).collect())
-}
-
-/// Only warns when Modrinth cannot be asked, because the files work without it.
 pub async fn adopt_unmanaged(
     context: &Context,
     id: &InstanceId,
     side: Side,
-) -> Result<Vec<AdoptedContent>> {
-    let theme = context.theme().current();
-    let style = Style::stdout(&theme);
-    let is_json = context.is_json();
-    let (events, _receiver) = unbounded_channel();
-    let mut results = Vec::new();
-    for place in content_places(context.paths(), id, side)? {
-        let files = content_files(context.paths(), id, side, &place)?;
-        let adopted = ModManager::new(context.client()?, files, &events)
-            .adopt_unmanaged()
-            .await;
-        match adopted {
-            Ok(adopted) if adopted.is_empty() => {}
-            Ok(adopted) => {
-                if !is_json {
-                    println!(
-                        "{} {}",
-                        style.info(&format!(
-                            "recognized {} {}(s)",
-                            adopted.len(),
-                            place.kind.name()
-                        )),
-                        style.muted("(they can be updated)"),
-                    );
-                }
-                results.push(AdoptedContent {
-                    kind: place.kind.id(),
-                    world: place.world,
-                    count: adopted.len(),
-                });
-            }
-            Err(error) => {
-                tracing::warn!(%error, "could not look up the imported files, they will not get updates");
-                return Ok(results);
-            }
+) -> Result<Vec<AdoptedContentJson>> {
+    let adopted = app::run(context, context.status_output(), async |app| {
+        app.adopt_unmanaged(id, side).await
+    })
+    .await?;
+    if !context.is_json() {
+        let theme = context.theme().current();
+        let style = Style::stdout(&theme);
+        for content in &adopted {
+            println!(
+                "{} {}",
+                style.info(&format!(
+                    "recognized {} {}(s)",
+                    content.count,
+                    content.place.kind.name()
+                )),
+                style.muted("(they can be updated)"),
+            );
         }
     }
 
-    Ok(results)
-}
-
-/// The game can pick up new packs while it runs, but not new mods.
-fn require_stopped_for_mods(
-    paths: &Paths,
-    kind: ContentKind,
-    instance: &Instance,
-) -> kiri_core::Result<Option<FileLock>> {
-    matches!(kind, ContentKind::Mod | ContentKind::Plugin)
-        .then(|| require_stopped(paths, instance))
-        .transpose()
-}
-
-fn mod_loader(kind: ContentKind, instance: &Instance) -> Result<Option<LoaderKind>, ModError> {
-    let loader = instance.loader.as_ref().map(|loader| loader.kind);
-    match kind {
-        ContentKind::Mod => match loader {
-            None => Err(ModError::VanillaInstance {
-                instance: instance.name.clone(),
-            }),
-            Some(kind) if kind.is_plugin_loader() => Err(ModError::ModsUnsupported {
-                instance: instance.name.clone(),
-                loader: kind,
-            }),
-            Some(kind) => Ok(Some(kind)),
-        },
-        ContentKind::Plugin => match loader {
-            Some(kind) if kind.is_plugin_loader() => Ok(Some(kind)),
-            other => Err(ModError::PluginsUnsupported {
-                instance: instance.name.clone(),
-                loader: other,
-            }),
-        },
-        _ => Ok(loader),
-    }
+    Ok(adopted
+        .into_iter()
+        .map(|content| AdoptedContentJson {
+            kind: content.place.kind.id(),
+            world: content.place.world,
+            count: content.count,
+        })
+        .collect())
 }
 
 async fn search(context: &Context, kind: ContentKind, query: &str) -> Result<()> {

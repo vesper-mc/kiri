@@ -5,6 +5,7 @@ pub mod neoforge;
 pub mod paper;
 pub mod paths;
 pub mod quilt;
+pub mod version;
 
 use std::{
     borrow::Cow,

@@ -68,6 +68,7 @@ impl GameProcess {
                 _running: running,
             })
         }
+
         #[cfg(not(unix))]
         Ok(Self {
             child: process.spawn()?,
@@ -120,6 +121,7 @@ impl GameProcess {
                 _running: running,
             })
         }
+
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -138,6 +140,7 @@ impl GameProcess {
                 _running: running,
             })
         }
+
         #[cfg(not(any(unix, windows)))]
         {
             let child = process.spawn()?;
@@ -164,6 +167,7 @@ impl GameProcess {
             self.group
                 .map(|pid| pid.as_raw_nonzero().get().cast_unsigned())
         }
+
         #[cfg(not(unix))]
         {
             None
@@ -266,6 +270,7 @@ impl Drop for BackgroundProcess {
             if let Some(pgid) = self.pgid.and_then(to_pid) {
                 let _ = kill_process_group(pgid, Signal::KILL);
             }
+
             let _ = child.start_kill();
         }
     }

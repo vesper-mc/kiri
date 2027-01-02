@@ -24,3 +24,15 @@ async fn client_identifies_itself_as_kiri() {
         env!("CARGO_PKG_REPOSITORY").to_ascii_lowercase()
     )));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_never_answers_times_out() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+
+    let request = http::client().unwrap().get(url).send();
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(600), request).await;
+
+    let error = answer.expect("the client gives up by itself").unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+}

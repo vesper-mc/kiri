@@ -25,7 +25,7 @@ use crate::{
 
 const WHAT: &str = "instance";
 const EULA_FILE: &str = ".minecraft/eula.txt";
-const LOCAL_SERVER: [(&str, &str); 3] = [
+pub(crate) const LOCAL_SERVER: [(&str, &str); 3] = [
     ("server-ip", "127.0.0.1"),
     ("online-mode", "false"),
     ("white-list", "false"),

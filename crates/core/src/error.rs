@@ -5,6 +5,8 @@ use kiri_meta::{
     libraries::LibraryError, loader::LoaderKind, maven::InvalidMavenCoordinate, nbt::NbtError,
 };
 
+use crate::launch::LaunchCommand;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
@@ -106,6 +108,9 @@ pub enum Error {
     #[error("instance {name} is being changed by another command; try again when it is done")]
     InstanceBusy { name: String },
 
+    #[error("instance {name} could not be stopped; it is still running (pid {pid})")]
+    StillRunning { name: String, pid: u32 },
+
     #[error("client {client} of instance {name} is already running")]
     ClientRunning { name: String, client: String },
 
@@ -133,8 +138,17 @@ pub enum Error {
     #[error("Java runtime {component} is in use by a running instance; close the game first")]
     RuntimeInUse { component: String },
 
+    #[error("a game is being launched or Java is being installed; try again when it is done")]
+    RuntimesBusy,
+
     #[error("unsafe path in Java runtime manifest: {path}")]
     InvalidRuntimePath { path: String },
+
+    #[error("cannot start {}", executable.display())]
+    CannotStart {
+        executable: PathBuf,
+        source: io::Error,
+    },
 
     #[error("could not determine the data directory")]
     NoDataDir,
@@ -144,6 +158,13 @@ impl Error {
     pub fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
         Self::Io {
             path: path.into(),
+            source,
+        }
+    }
+
+    pub(crate) fn cannot_start(command: &LaunchCommand, source: io::Error) -> Self {
+        Self::CannotStart {
+            executable: command.executable.clone(),
             source,
         }
     }

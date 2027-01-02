@@ -1,21 +1,20 @@
 use anyhow::{Result, anyhow, bail};
+use kiri_app::App;
 use kiri_command::{Command, Suggestion, Word};
 use kiri_core::{
-    install::versions,
-    instance::Instance,
     other_launcher::{ForeignInstance, OtherLauncher},
-    registry::instance::{InstanceRegistry, validate_name},
+    registry::instance::InstanceRegistry,
 };
 use kiri_meta::loader::Loader;
 use kiri_registry::nameable::compare_names;
 use serde::Serialize;
 
 use crate::{
+    app,
     command::{
         Ctx, Node, Words,
         action::{Action, InstanceAction},
-        content::{AdoptedContent, adopt_unmanaged},
-        install::verify_version,
+        content::{AdoptedContentJson, adopt_unmanaged},
         instance::InstanceJson,
         listed::loader_name,
         print_listing, string,
@@ -38,12 +37,12 @@ struct ForeignInstanceJson<'a> {
 #[serde(rename_all = "camelCase")]
 struct ImportFromJson {
     instance: InstanceJson,
-    adopted: Vec<AdoptedContent>,
+    adopted: Vec<AdoptedContentJson>,
 }
 
 pub async fn import(
     context: &Context,
-    mut registry: InstanceRegistry,
+    registry: InstanceRegistry,
     launcher: OtherLauncher,
     instance: Option<&str>,
     name: Option<String>,
@@ -89,18 +88,8 @@ pub async fn import(
     }
 
     let name = name.unwrap_or_else(|| foreign.name.trim().to_owned());
-    validate_name(&name)?;
-    let version = resolve_version(context, foreign.version).await?;
-    let instance = Instance {
-        loader: foreign.loader,
-        jvm_args: foreign.jvm_args,
-        max_memory_mib: foreign.max_memory_mib,
-        ..Instance::new(name, version)
-    };
-    let game_dir = foreign.game_dir;
-    let imported =
-        tokio::task::spawn_blocking(move || registry.add_with_game_dir(instance, &game_dir))
-            .await??;
+    let foreign_import = async |app: App<'_>| app.import_foreign(registry, foreign, name).await;
+    let imported = app::run(context, context.status_output(), foreign_import).await?;
     if !context.is_json() {
         let style = Style::stdout(&theme);
         println!(
@@ -124,22 +113,6 @@ pub async fn import(
     }
 
     Ok(())
-}
-
-async fn resolve_version(context: &Context, version: String) -> Result<String> {
-    if !matches!(version.as_str(), "latest-release" | "latest-snapshot") {
-        verify_version(context, &version).await?;
-        return Ok(version);
-    }
-
-    let latest = versions::fetch_manifest(context.client()?, context.paths())
-        .await?
-        .latest;
-    Ok(if version == "latest-release" {
-        latest.release
-    } else {
-        latest.snapshot
-    })
 }
 
 fn instances(launcher: OtherLauncher) -> kiri_core::Result<Vec<ForeignInstance>> {

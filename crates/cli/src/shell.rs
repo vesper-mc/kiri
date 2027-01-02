@@ -194,6 +194,7 @@ async fn run_line(
                 "this server would need stdin for its commands; start it outside the shell with `kiri launch`",
             );
         }
+
         Ok((Action::Launch { flags, .. } | Action::Run { flags, .. }, line_json))
             if flags.has_console() && (context.is_json() || line_json || !interactive) =>
         {

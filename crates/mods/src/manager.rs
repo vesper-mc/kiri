@@ -725,6 +725,13 @@ impl<'a> ModManager<'a> {
             .map_err(|source| Error::io(target, source))
     }
 
+    pub(crate) fn is_in_store(&self, entry: &InstalledMod) -> Result<bool> {
+        let Ok(path) = self.files.store.path(&entry.sha1) else {
+            return Ok(false);
+        };
+        Ok(path.is_file() && hash_file(&path)?.sha1.eq_ignore_ascii_case(&entry.sha1))
+    }
+
     pub(crate) fn commit_planned(
         &self,
         manifest: &mut ModManifest,
@@ -733,29 +740,25 @@ impl<'a> ModManager<'a> {
         let mut installed = Vec::with_capacity(planned.len());
         for item in planned {
             let new_filename = kiri_fs::safe_segment(&item.entry.filename)?.to_owned();
+            let disabled_path = self.files.directory.join(disabled_filename(&new_filename));
             if item.preserve_disabled {
                 let enabled_path = self.files.directory.join(&new_filename);
-                let disabled_path = self.files.directory.join(disabled_filename(&new_filename));
                 #[cfg(windows)]
                 let _ = remove_if_present(&disabled_path);
                 fs::rename(&enabled_path, &disabled_path)
                     .map_err(|source| Error::io(&enabled_path, source))?;
+            } else if manifest.get_by_filename(&new_filename).is_some()
+                || hash_file(&disabled_path).is_ok_and(|hash| hash.sha1 == item.entry.sha1)
+            {
+                remove_replaced(&disabled_path);
             }
 
             if let Some(previous) = manifest.upsert(item.entry.clone()) {
-                let prev_filename = kiri_fs::safe_segment(&previous.filename)?;
-                if prev_filename != new_filename {
-                    let old_file = self.files.directory.join(prev_filename);
-                    if let Err(error) = remove_if_present(&old_file) {
-                        tracing::warn!(path = %old_file.display(), %error, "could not remove replaced mod jar");
-                    }
-                }
-
-                if prev_filename != new_filename || !item.preserve_disabled {
-                    let old_disabled = self.files.directory.join(disabled_filename(prev_filename));
-                    if let Err(error) = remove_if_present(&old_disabled) {
-                        tracing::warn!(path = %old_disabled.display(), %error, "could not remove replaced disabled mod jar");
-                    }
+                let previous_filename = kiri_fs::safe_segment(&previous.filename)?;
+                if previous_filename != new_filename {
+                    let directory = &self.files.directory;
+                    remove_replaced(&directory.join(previous_filename));
+                    remove_replaced(&directory.join(disabled_filename(previous_filename)));
                 }
             }
 
@@ -825,6 +828,12 @@ pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(Error::io(path, source)),
+    }
+}
+
+fn remove_replaced(path: &Path) {
+    if let Err(error) = remove_if_present(path) {
+        tracing::warn!(path = %path.display(), %error, "could not remove replaced file");
     }
 }
 

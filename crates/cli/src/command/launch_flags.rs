@@ -117,18 +117,21 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                     if parsed.dry_run {
                         return Err("duplicate flag --dry-run".to_owned());
                     }
+
                     parsed.dry_run = true;
                 }
                 "--offline" => {
                     if parsed.offline {
                         return Err("duplicate flag --offline".to_owned());
                     }
+
                     parsed.offline = true;
                 }
                 "--background" => {
                     if parsed.background {
                         return Err("duplicate flag --background".to_owned());
                     }
+
                     parsed.background = true;
                 }
                 "--headless" => {
@@ -142,6 +145,7 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                     if parsed.player.is_some() {
                         return Err("duplicate flag --player".to_owned());
                     }
+
                     parsed.player = Some(read_non_empty(reader, "--player")?);
                 }
                 "--client" => {
@@ -177,6 +181,7 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                     if parsed.options.resolution.is_some() {
                         return Err("duplicate flag --resolution".to_owned());
                     }
+
                     let first = read_value(reader, "--resolution")?;
                     if first.eq_ignore_ascii_case("auto") {
                         parsed.options.resolution = Some(ResolutionOverride::Auto);
@@ -204,15 +209,18 @@ impl Argument<Candidates, Action> for LaunchFlagsArg {
                     if parsed.options.quick_play_path.is_some() {
                         return Err("duplicate flag --quick-play-path".to_owned());
                     }
+
                     let path = read_non_empty(reader, "--quick-play-path")?;
                     parsed.options.quick_play_path = Some(PathBuf::from(path));
                 }
                 other => return Err(format!("unknown launch flag: {other}")),
             }
         }
+
         if parsed.client.is_some() && parsed.player.is_some() {
             return Err("--client and --player cannot be used together".to_owned());
         }
+
         if parsed.background && parsed.time_limit.is_some() {
             return Err("--background and --time-limit cannot be used together".to_owned());
         }
@@ -294,6 +302,7 @@ fn set_demo(options: &mut LaunchOptions, demo: bool) -> Result<(), String> {
             "--demo and --no-demo cannot be used together".to_owned()
         });
     }
+
     options.demo = Some(demo);
     Ok(())
 }
@@ -304,6 +313,7 @@ fn set_quick_play(options: &mut LaunchOptions, target: QuickPlay) -> Result<(), 
             "--singleplayer, --multiplayer, and --realms cannot be used together".to_owned(),
         );
     }
+
     options.quick_play = Some(target);
     Ok(())
 }
@@ -313,6 +323,7 @@ fn read_value(reader: &mut Reader, label: &str) -> Result<String, String> {
     if reader.is_at_end() {
         return Err(format!("expected a value for {label}"));
     }
+
     reader.read_token().map_err(|error| error.to_string())
 }
 
@@ -321,6 +332,7 @@ fn read_non_empty(reader: &mut Reader, label: &str) -> Result<String, String> {
     if value.trim().is_empty() {
         return Err(format!("{label} cannot be empty"));
     }
+
     Ok(value)
 }
 
@@ -331,6 +343,7 @@ fn parse_dimension(raw: &str, name: &str) -> Result<u32, String> {
     if value == 0 {
         return Err(format!("invalid {name} '0': must be greater than zero"));
     }
+
     Ok(value)
 }
 
@@ -476,6 +489,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                     };
                     return state;
                 }
+
                 index += 2;
             }
             "--demo" | "--no-demo" => {
@@ -488,6 +502,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                     state.expecting = Expecting::ResolutionFirst;
                     return state;
                 }
+
                 if complete[index + 1].0.eq_ignore_ascii_case("auto") {
                     index += 2;
                 } else if index + 2 >= complete.len() {
@@ -503,6 +518,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                     state.expecting = Expecting::Value;
                     return state;
                 }
+
                 index += 2;
             }
             "--quick-play-path" => {
@@ -511,6 +527,7 @@ fn scan_state(typed: &str) -> ScanState<'_> {
                     state.expecting = Expecting::QuickPlayPath;
                     return state;
                 }
+
                 index += 2;
             }
             _ => {

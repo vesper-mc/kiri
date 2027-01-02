@@ -129,10 +129,6 @@ pub fn client_id(configured: Option<&str>) -> &str {
         .unwrap_or(BORROWED_CLIENT_ID)
 }
 
-pub fn sign_in_prompt(code: &DeviceCode) -> String {
-    sign_in_prompt_styled(code, &Theme::default(), false)
-}
-
 pub fn sign_in_prompt_styled(code: &DeviceCode, theme: &Theme, colored: bool) -> String {
     let style = theme.style(colored);
     format!(
@@ -194,6 +190,7 @@ async fn refresh(
                         out_style.accent(&refreshed_name)
                     );
                 }
+
                 if login
                     .current_name()
                     .is_some_and(|current| current.eq_ignore_ascii_case(name))

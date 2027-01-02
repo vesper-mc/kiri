@@ -1149,10 +1149,8 @@ fn mask_json_flags_only_strips_unquoted_json_tokens() {
 
 #[test]
 fn parse_line_accepts_json_in_any_position_including_help_and_search() {
-    use kiri_cli::command::{
-        action::{ContentAction, ContentPlace},
-        parse_line,
-    };
+    use kiri_app::content::ContentPlace;
+    use kiri_cli::command::{action::ContentAction, parse_line};
     use kiri_mods::content::ContentKind;
 
     let parsed = |input| parse_line(&build(), &candidates(), input).unwrap();

@@ -176,6 +176,7 @@ impl<S, O, A: Argument<S, O>> Argument<S, O> for Many<A> {
 
             reader.skip_whitespace();
         }
+
         Ok(values)
     }
 

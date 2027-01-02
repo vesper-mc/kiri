@@ -821,7 +821,6 @@ fn background_ps_logs_and_stop_emit_json() {
         json!({"stopped": []})
     );
 
-    // Follow in JSON mode emits NDJSON lines and exits cleanly once finished.
     let short_java = write_script(&data_home, "java-short", "echo alpha; echo beta");
     json_line(
         &data_home,
@@ -1182,7 +1181,6 @@ fn java_commands_emit_json() {
     assert_eq!(removed["removed"], "java-runtime-delta");
     assert!(removed["size"].as_u64().unwrap() > 0);
 
-    // Prune removes an unused runtime
     json_line(
         &data_home,
         &["java", "install", "java-runtime-delta", "--json"],

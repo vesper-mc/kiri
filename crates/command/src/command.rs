@@ -57,6 +57,7 @@ impl<S, O> Command<S, O> {
             NodeType::Literal { aliases, .. } => aliases.push(alias.into()),
             NodeType::Argument { .. } => panic!("only literal commands can have aliases"),
         }
+
         self
     }
 

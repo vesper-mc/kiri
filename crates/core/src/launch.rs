@@ -193,18 +193,22 @@ impl Launch<'_> {
         if effective.demo {
             push("is_demo_user");
         }
+
         if effective.resolution.is_some() {
             push("has_custom_resolution");
         }
+
         if effective.quick_play_path.is_some() {
             push("has_quick_plays_support");
         }
+
         match effective.quick_play {
             Some(QuickPlay::Singleplayer(_)) => push("is_quick_play_singleplayer"),
             Some(QuickPlay::Multiplayer(_)) => push("is_quick_play_multiplayer"),
             Some(QuickPlay::Realms(_)) => push("is_quick_play_realms"),
             None => {}
         }
+
         features
     }
 
@@ -227,16 +231,19 @@ impl Launch<'_> {
         if self.version.arguments.is_some() {
             return Vec::new();
         }
+
         let mut arguments = Vec::new();
         if effective.demo {
             arguments.push("--demo".to_owned());
         }
+
         if let Some(resolution) = effective.resolution {
             arguments.push("--width".to_owned());
             arguments.push(resolution.width.to_string());
             arguments.push("--height".to_owned());
             arguments.push(resolution.height.to_string());
         }
+
         if let Some(QuickPlay::Multiplayer(address)) = effective.quick_play {
             let (host, port) = split_host_port(address);
             arguments.push("--server".to_owned());
@@ -246,6 +253,7 @@ impl Launch<'_> {
                 arguments.push(port.to_owned());
             }
         }
+
         arguments
     }
 
@@ -313,9 +321,11 @@ impl Launch<'_> {
             placeholders.push(("resolution_width", resolution.width.to_string()));
             placeholders.push(("resolution_height", resolution.height.to_string()));
         }
+
         if let Some(path) = effective.quick_play_path {
             placeholders.push(("quickPlayPath", text(path)));
         }
+
         match effective.quick_play {
             Some(QuickPlay::Singleplayer(world)) => {
                 placeholders.push(("quickPlaySingleplayer", world.clone()));
@@ -328,6 +338,7 @@ impl Launch<'_> {
             }
             None => {}
         }
+
         placeholders
     }
 }
@@ -356,6 +367,7 @@ fn split_host_port(address: &str) -> (&str, Option<&str>) {
     {
         return (host, after.strip_prefix(':'));
     }
+
     match address.rsplit_once(':') {
         Some((host, port)) if !host.contains(':') => (host, Some(port)),
         _ => (address, None),

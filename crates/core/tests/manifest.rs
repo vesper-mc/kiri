@@ -167,7 +167,6 @@ address = "127.0.0.1:25565"
         }]
     );
 
-    // Round-trip through to_toml (specifically exercises mixed compact & table entries without ValueAfterTable).
     let encoded = manifest.to_toml().unwrap();
     let reparsed = Manifest::parse(&encoded).unwrap();
     assert_eq!(reparsed, manifest);
@@ -473,7 +472,6 @@ fn plans_and_applies_settings_options_servers_and_files_idempotently() {
     .unwrap();
     assert_eq!(initial_files.created().count(), 3);
 
-    // Create instance and apply all changes.
     let mut registry = InstanceRegistry::load(&paths).unwrap();
     let created = new_instance(&declared, resolved_loader.clone());
     registry.add(created.clone()).unwrap();
@@ -507,7 +505,6 @@ fn plans_and_applies_settings_options_servers_and_files_idempotently() {
         }
     );
 
-    // Verify [files] took precedence over overrides for shared.toml.
     assert_eq!(
         fs::read_to_string(game_dir.join("config/shared.toml")).unwrap(),
         "from_files\n"
@@ -521,7 +518,6 @@ fn plans_and_applies_settings_options_servers_and_files_idempotently() {
         "extra-bytes"
     );
 
-    // Second pass is completely unchanged (idempotent).
     let stored = registry.entries().get("survival").unwrap().clone();
     assert_eq!(
         plan_instance(Some(&stored), &declared, resolved_loader.as_ref()).unwrap(),
@@ -547,7 +543,6 @@ fn plans_and_applies_settings_options_servers_and_files_idempotently() {
     assert!(!second_files.has_changes());
     assert_eq!(second_files.unchanged_count(), 3);
 
-    // Mutate manifest and verify diff + update works cleanly.
     declared.memory = Some(6144);
     declared.options.insert("fov".to_owned(), "0.75".to_owned());
     declared.servers[0].address = "127.0.0.1:25566".to_owned();
@@ -563,6 +558,7 @@ fn plans_and_applies_settings_options_servers_and_files_idempotently() {
         }
         other => panic!("expected update, got {other:?}"),
     }
+
     let mut updated_instance = stored.clone();
     apply_settings(&mut updated_instance, &declared, resolved_loader);
     assert_eq!(updated_instance.max_memory_mib, Some(6144));
@@ -626,7 +622,6 @@ fn server_options_and_side_mismatch_and_export_work() {
         .options
         .insert("online-mode".to_owned(), "false".to_owned());
 
-    // Local server defaults already include online-mode=false, so only server-port is a change on create!
     let opt_plan = plan_options(&paths, None, Side::Server, &srv_spec.options).unwrap();
     assert_eq!(opt_plan.changes.len(), 1);
     assert_eq!(opt_plan.changes[0].key, "server-port");
@@ -642,7 +637,6 @@ fn server_options_and_side_mismatch_and_export_work() {
     assert_eq!(props.get("server-port").as_deref(), Some("25570"));
     assert_eq!(props.get("server-ip").as_deref(), Some("127.0.0.1"));
 
-    // Side mismatch is rejected cleanly.
     let client_spec = InstanceManifest::new("local", "1.21.4");
     assert!(matches!(
         ensure_matching_side(&created, &client_spec),
@@ -653,7 +647,6 @@ fn server_options_and_side_mismatch_and_export_work() {
         })
     ));
 
-    // Export with and without options & pinning.
     let exported_pinned = export_instance(&paths, &created, true, true).unwrap();
     assert_eq!(exported_pinned.side, Side::Server);
     assert_eq!(

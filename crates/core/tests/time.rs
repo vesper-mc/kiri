@@ -7,8 +7,10 @@ fn reset_restarts_the_watch() {
     let mut watch = StopWatch::new();
     std::thread::sleep(Duration::from_millis(5));
     assert!(watch.passed(Duration::from_millis(5)));
+    let before_reset = watch;
     watch.reset();
-    assert!(!watch.passed(Duration::from_millis(5)));
+    let since_reset = watch.elapsed();
+    assert!(since_reset < before_reset.elapsed());
 }
 
 #[test]

@@ -1,47 +1,46 @@
-use kiri_core::launch::java::{parse_major_version, parse_vendor, parse_version};
+use kiri_core::launch::java::{parse_vendor, parse_version};
 
 #[test]
-fn legacy_version_numbers_start_after_the_leading_one() {
+fn legacy_version_is_read() {
     assert_eq!(
-        parse_major_version("java version \"1.8.0_292\"\nJava(TM) SE Runtime Environment"),
-        Some(8)
+        parse_version("java version \"1.8.0_292\"\nJava(TM) SE Runtime Environment"),
+        Some("1.8.0_292")
     );
 }
 
 #[test]
-fn modern_version_numbers_start_with_the_major_version() {
+fn modern_version_is_read() {
     assert_eq!(
-        parse_major_version("openjdk version \"17.0.1\" 2021-10-19"),
-        Some(17)
+        parse_version("openjdk version \"17.0.1\" 2021-10-19"),
+        Some("17.0.1")
     );
     assert_eq!(
-        parse_major_version("openjdk version \"25.0.4.1\" 2026-08-18"),
-        Some(25)
+        parse_version("openjdk version \"25.0.4.1\" 2026-08-18"),
+        Some("25.0.4.1")
     );
 }
 
 #[test]
 fn version_without_minor_part_is_read() {
     assert_eq!(
-        parse_major_version("openjdk version \"21\" 2023-09-19"),
-        Some(21)
+        parse_version("openjdk version \"21\" 2023-09-19"),
+        Some("21")
     );
 }
 
 #[test]
-fn pre_release_suffix_is_ignored() {
+fn pre_release_suffix_is_kept() {
     assert_eq!(
-        parse_major_version("openjdk version \"22-ea\" 2024-03-19"),
-        Some(22)
+        parse_version("openjdk version \"22-ea\" 2024-03-19"),
+        Some("22-ea")
     );
-    assert_eq!(parse_major_version("openjdk version \"21+35\""), Some(21));
+    assert_eq!(parse_version("openjdk version \"21+35\""), Some("21+35"));
 }
 
 #[test]
 fn output_without_a_quoted_version_is_rejected() {
-    assert_eq!(parse_major_version("command not found"), None);
-    assert_eq!(parse_major_version(""), None);
-    assert_eq!(parse_major_version("version \"abc\""), None);
+    assert_eq!(parse_version(""), None);
+    assert_eq!(parse_version("version \"abc\""), None);
     assert_eq!(parse_version("command not found"), None);
     assert_eq!(parse_version("version \"0.1\""), None);
 }

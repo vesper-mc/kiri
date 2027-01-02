@@ -1,0 +1,29 @@
+[package]
+name = "kiri-app"
+version.workspace = true
+edition.workspace = true
+description = "Complete operations on Kiri instances, shared by every front end"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kiri-auth.workspace = true
+kiri-core.workspace = true
+kiri-fs.workspace = true
+kiri-loader.workspace = true
+kiri-meta.workspace = true
+kiri-mods.workspace = true
+kiri-net.workspace = true
+kiri-registry.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+sha1.workspace = true
